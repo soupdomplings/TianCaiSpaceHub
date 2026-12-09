@@ -6692,6 +6692,13 @@ fn update_dashboard(handles: &UiHandles, snapshot: &DashboardSnapshot, daemon_st
 
     set_actions_enabled(handles, true);
 
+    codex_tab::refresh_context_settings(
+        &handles.codex_tab,
+        snapshot
+            .codex_app
+            .as_ref()
+            .and_then(|status| status.context_settings.as_ref()),
+    );
     if let Some(codex_status) = &snapshot.codex_app {
         codex_tab::refresh_configured(
             &handles.codex_tab,

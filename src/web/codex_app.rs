@@ -783,6 +783,30 @@ pub(super) async fn codex_app_status(
     Json(codex_app_status_snapshot(&state).await)
 }
 
+pub(super) async fn save_context_settings(
+    Json(request): Json<codex_app_config::ContextSettingsRequest>,
+) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || codex_app_config::save_codex_context_settings(request))
+        .await
+    {
+        Ok(Ok(settings)) => (StatusCode::OK, Json(json!(settings))),
+        Ok(Err(error)) => {
+            let status = if error.is::<codex_app_config::ContextSettingsConflict>() {
+                StatusCode::CONFLICT
+            } else if error.is::<codex_app_config::InvalidContextSettings>() {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, Json(json!({ "error": format!("{error:#}") })))
+        }
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "未能完成保存，请重新读取配置后再试。" })),
+        ),
+    }
+}
+
 pub(super) async fn codex_app_status_snapshot(
     state: &SharedState,
 ) -> codex_app_config::CodexAppConfigStatus {

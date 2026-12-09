@@ -1,5 +1,9 @@
 # 二开功能总表
 
+V1.0.70 · TC-002 / TC-006 / TC-018 / TC-027。ChatGPT 接入设置支持修改当前配置的上下文大小和自动压缩阈值。WorkBuddy 模型增加上下文大小，新建预填 272000 token 或已知较小的天工来源上限。小程序源码补齐连接码和 iPhone 风格界面。桌面构建与实机状态见交付记录。[ChatGPT](../dynamic-codex-models.zh-CN.md#codex-上下文设置v1070) · [WorkBuddy](../workbuddy.md#设置上下文大小) · [小程序](wechat-mini.md) · [V1.0.70](../releases/v1.0.70.md)
+
+V1.0.69 · TC-007 / TC-009 / TC-019。更新自动检查改为每次启动后一次。API 密钥导入完整成功后关闭窗口，主窗口显示 3 秒悬浮提醒，新建且取得模型的渠道默认启用。Windows 本地测试包已完成，待用户验收。[正式版更新](desktop-and-packaging.md#hub-正式版更新) · [导入反馈与默认启用](../hub-external-import.md#导入完成反馈与默认启用v1069) · [本批交付](../releases/v1.0.69.md)。
+
 V1.0.68 · TC-016 / TC-018。返回客户端的「新建模型」草稿后，模型下拉跟随已保存的渠道目录，保留仍可用的选择及草稿参数。[客户端适配](desktop-client-adapters.md#新建模型草稿跟随渠道更新v1068) · [正式版交付](../releases/v1.0.68.md)。
 
 V1.0.67 · TC-007：Hub 自动检查 GitHub 正式版，也可从「帮助」手动检查。经用户确认下载并校验安装包，Windows 再退出并打开 MSI，macOS 打开 DMG。[Hub 正式版更新](desktop-and-packaging.md#hub-正式版更新) · [Windows 测试交付](../releases/v1.0.67.md)

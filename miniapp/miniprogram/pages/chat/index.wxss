@@ -1,12 +1,18 @@
 .tools {
   border-bottom: 1px solid var(--border);
-  padding: 0 14px;
+  padding: 0 16px;
   background: var(--chrome);
+  flex: none;
 }
-.display-source {
-  padding: 6px 16px 10px;
-  background: var(--chrome);
-  flex-shrink: 0;
+.connection {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.notice-inline {
+  color: var(--sub);
+  font-size: 0.82em;
+  padding: 8px 16px;
 }
 .messages {
   display: flex;
@@ -35,20 +41,30 @@
 .pending {
   max-height: 21vh;
 }
-.request {
+button.request {
   border: 1px solid var(--border);
   border-radius: 12px;
   margin: 0 0 6px;
+  padding: 8px 12px;
 }
 .compose {
   display: flex;
   align-items: flex-end;
+  gap: 8px;
 }
 .draft {
   flex: 1;
   min-width: 0;
   max-height: 23vh;
+  border-radius: 16px;
 }
-.compose .control {
+.compose button.control {
+  flex: none;
+  padding: 6px 14px;
   font-weight: 600;
+  border-radius: 16px;
+  background: var(--tint);
+}
+.sheet-close {
+  flex: none;
 }

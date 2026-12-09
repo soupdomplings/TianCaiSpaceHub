@@ -1,8 +1,13 @@
 mod cc_switch;
+mod context_settings;
 mod history_location;
 mod project_membership;
 mod sidebar_projects;
 pub(crate) use cc_switch::{CatalogConnection, prepare_model_catalog};
+pub(crate) use context_settings::{
+    ContextSettings, ContextSettingsConflict, ContextSettingsRequest, ContextSettingsStatus,
+    InvalidContextSettings, save_codex_context_settings,
+};
 pub(crate) use history_location::repair_history_location;
 pub(crate) use project_membership::{
     LocalProjectCandidate, ThreadAssignment, local_project_owner, repair_thread_memberships,
@@ -188,6 +193,7 @@ pub struct CodexAppConfigStatus {
     pub providers: Vec<CodexAppProviderStatus>,
     pub image_generation_enabled: bool,
     pub connection_mode: LocalConnectionMode,
+    pub(crate) context_settings: ContextSettingsStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -518,7 +524,8 @@ pub fn inspect_codex_app_config_for_mode(
 
     let (config_ok, config_error) = inspect_config_toml(&config_path, backend_url);
     let (auth_ok, auth_error) = inspect_auth_json(&auth_path);
-    let (provider, providers, image_generation_enabled) = inspect_provider_catalog(&config_path);
+    let (provider, providers, image_generation_enabled, context_settings) =
+        inspect_provider_catalog(&config_path);
     let provider_ok = inspect_managed_ai_gateway_provider(&config_path, backend_url);
     let connection_mode = inspect_connection_mode(&config_path, backend_url);
 
@@ -547,6 +554,7 @@ pub fn inspect_codex_app_config_for_mode(
         providers,
         image_generation_enabled,
         connection_mode,
+        context_settings,
     }
 }
 
@@ -1702,15 +1710,15 @@ fn inspect_provider_catalog(
     Option<CodexAppProviderStatus>,
     Vec<CodexAppProviderStatus>,
     bool,
+    ContextSettingsStatus,
 ) {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(_) => return (None, Vec::new(), true),
-    };
-    let doc = match raw.parse::<toml_edit::DocumentMut>() {
+    let doc = match context_settings::read_document(path) {
         Ok(doc) => doc,
-        Err(_) => return (None, Vec::new(), true),
+        Err(error) => {
+            return (None, Vec::new(), true, ContextSettingsStatus::failed(path, error));
+        }
     };
+    let context_settings = ContextSettingsStatus::from_document(path, &doc);
     let image_generation_enabled = doc
         .get("features")
         .and_then(|item| item.as_table())
@@ -1740,7 +1748,7 @@ fn inspect_provider_catalog(
                 .unwrap_or_else(|| provider_status_from_table(name, None))
         });
 
-    (provider, providers, image_generation_enabled)
+    (provider, providers, image_generation_enabled, context_settings)
 }
 
 fn provider_status_from_table(

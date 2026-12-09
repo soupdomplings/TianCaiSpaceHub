@@ -1,5 +1,4 @@
-use super::controls::Button;
-use crate::gui::controls::Choice;
+use super::controls::{Button, Choice, TextCtrl};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -18,8 +17,8 @@ use crate::{
     ai_gateway::config::{ProviderConfig, ProviderType, provider_display_base_url},
     config::AppConfig,
     workbuddy_config::{
-        self, WorkBuddyConfigStatus, WorkBuddyEntryRequest, WorkBuddyModelConfig,
-        WorkBuddyReasoningConfig, WorkBuddySaveRequest,
+        self, WORKBUDDY_CONTEXT_WINDOW_FIELD, WorkBuddyConfigStatus, WorkBuddyEntryRequest,
+        WorkBuddyModelConfig, WorkBuddyReasoningConfig, WorkBuddySaveRequest,
     },
 };
 
@@ -28,7 +27,9 @@ use super::{
     show_error, show_info,
     text::{GuiLocale, GuiText},
     theme,
-    widgets::{card_section, connection_choice_row, connection_field_theme},
+    widgets::{
+        card_section, connection_choice_row, connection_field_theme, connection_text_field_row,
+    },
 };
 
 #[derive(Clone, Debug)]
@@ -41,6 +42,7 @@ pub(super) struct WorkBuddyProviderOption {
     models: Vec<String>,
     model_aliases: BTreeMap<String, String>,
     compatibility: Option<String>,
+    initial_context_window: u64,
     copy: Option<(String, String)>,
 }
 
@@ -55,6 +57,7 @@ pub(super) struct WorkBuddyTab {
     model: Choice,
     protocol: Choice,
     default_effort: Choice,
+    context_window: TextCtrl,
     text: GuiText,
     save_button: Button,
     delete_button: Button,
@@ -67,8 +70,14 @@ pub(super) struct WorkBuddyTab {
     refresh_pending: Rc<RefCell<super::configuration_refresh::PendingRefresh>>,
     provider_options: WorkBuddyProviderOptions,
     selection: Rc<RefCell<WorkBuddySelection>>,
-    draft: Rc<RefCell<Option<(WorkBuddyModelConfig, String)>>>,
+    draft: Rc<RefCell<Option<WorkBuddyDraft>>>,
     editor_base: Rc<RefCell<Option<(serde_json::Value, String)>>>,
+}
+
+struct WorkBuddyDraft {
+    model: WorkBuddyModelConfig,
+    revision: String,
+    context_window: Option<String>,
 }
 
 #[derive(Default)]
@@ -129,7 +138,7 @@ pub(super) fn create_with_settings(
     hint.set_foreground_color(theme::theme().ink_muted);
     hint.hide();
     let grid = FlexGridSizer::builder(0, 2)
-        .with_vgap(page.from_dip(10))
+        .with_vgap(page.from_dip(6))
         .with_hgap(page.from_dip(16))
         .build();
     grid.add_growable_col(1, 1);
@@ -165,11 +174,29 @@ pub(super) fn create_with_settings(
         "未指定思考强度的请求使用此设置。",
         "Used when a request does not specify a reasoning effort.",
     ));
+    let context_window = connection_text_field_row(
+        &section,
+        &grid,
+        tr(text, "上下文大小（token）", "Context window (tokens)"),
+        "",
+    );
+    context_window.set_min_size(super::visual::dip_size(&context_window, 0, 36));
+    context_window.set_hint(tr(
+        text,
+        "留空沿用当前设置",
+        "Leave blank to keep current settings",
+    ));
+    context_window.set_tooltip(tr(
+        text,
+        "填写正整数。新模型初始不超过 272000，可按实际支持的大小修改。",
+        "Enter a positive integer. New models start at 272000 tokens or less. Use a size supported by the model.",
+    ));
+    section_sizer.add_spacer(page.from_dip(theme::SPACE_XS));
     section_sizer.add_sizer(
         &grid,
         0,
-        SizerFlag::Expand | SizerFlag::All,
-        page.from_dip(12),
+        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
+        page.from_dip(theme::SPACE_MD),
     );
     let editor = BoxSizer::builder(Orientation::Horizontal).build();
     editor.add(
@@ -256,6 +283,7 @@ pub(super) fn create_with_settings(
         model,
         protocol,
         default_effort,
+        context_window,
         text,
         save_button,
         delete_button,
@@ -306,6 +334,9 @@ fn bind_editor_events(tab: &WorkBuddyTab) {
             provider_tab.model.clear();
             refresh_model_settings(&provider_tab);
         }
+        if is_draft(&provider_tab) {
+            apply_draft_context_window(&provider_tab);
+        }
         update_controls(&provider_tab);
     });
     let model_tab = tab.clone();
@@ -316,6 +347,14 @@ fn bind_editor_events(tab: &WorkBuddyTab) {
     let protocol_tab = tab.clone();
     tab.protocol
         .on_selection_changed(move |_| refresh_model_settings(&protocol_tab));
+    let context_tab = tab.clone();
+    tab.context_window.on_text_changed(move |_| {
+        if selected_entry_id(&context_tab).is_none()
+            && let Some(draft) = context_tab.draft.borrow_mut().as_mut()
+        {
+            draft.context_window = Some(context_tab.context_window.get_value());
+        }
+    });
 }
 
 pub(super) fn bind_actions(
@@ -532,7 +571,7 @@ pub(super) fn apply_result(
             *tab.provider_options.borrow_mut() = options;
             if rebase {
                 if let Some(draft) = tab.draft.borrow_mut().as_mut() {
-                    draft.1 = status.revision.clone();
+                    draft.revision = status.revision.clone();
                 }
             }
             apply_status(tab, status);
@@ -557,6 +596,8 @@ pub(super) fn apply_result(
                     values["effort"].as_str().unwrap_or_default().into();
                 model.upstream_default_reasoning_effort = model.reasoning.default_effort.clone();
                 apply_provider_options(tab, &model, false);
+                tab.context_window
+                    .change_value(values["contextWindow"].as_str().unwrap_or_default());
                 {
                     let mut selection = tab.selection.borrow_mut();
                     selection.fresh &= !changed && !removed;
@@ -753,6 +794,7 @@ fn provider_option(provider: &ProviderConfig) -> Option<WorkBuddyProviderOption>
         models,
         model_aliases: provider.model_aliases.clone(),
         compatibility: provider.compatibility.clone(),
+        initial_context_window: workbuddy_config::initial_context_window(provider),
     })
 }
 
@@ -775,7 +817,12 @@ fn apply_provider_options(tab: &WorkBuddyTab, model: &WorkBuddyModelConfig, draf
     if let Some(index) = selected {
         tab.provider.set_selection(index as u32 + 1);
         apply_provider_option_for_model(tab, index, Some(&model.provider_model));
-        if !draft && !tab.model.get_value().eq_ignore_ascii_case(&model.provider_model) {
+        if !draft
+            && !tab
+                .model
+                .get_value()
+                .eq_ignore_ascii_case(&model.provider_model)
+        {
             tab.model.set_value(&model.provider_model);
         } else if !draft && model.provider_model.is_empty() && tab.model.get_count() > 0 {
             tab.model.set_selection(0);
@@ -954,6 +1001,27 @@ fn build_model(tab: &WorkBuddyTab) -> Result<WorkBuddyModelConfig, String> {
             .unwrap_or_default(),
     );
     model.upstream_default_reasoning_effort = model.reasoning.default_effort.clone();
+    model.extra.remove(WORKBUDDY_CONTEXT_WINDOW_FIELD);
+    let context_window = tab.context_window.get_value();
+    if !context_window.trim().is_empty() {
+        let tokens = context_window
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|tokens| (1..=workbuddy_config::MAX_WORKBUDDY_CONTEXT_WINDOW).contains(tokens))
+            .ok_or_else(|| {
+                tab.context_window.set_focus();
+                tr(
+                    tab.text,
+                    "上下文大小需填写有效的正整数 token，例如 272000。",
+                    "Enter a valid positive token count for the context window, such as 272000.",
+                )
+                .to_string()
+            })?;
+        model
+            .extra
+            .insert(WORKBUDDY_CONTEXT_WINDOW_FIELD.into(), tokens.into());
+    }
     model.extra.remove("cacheKey");
     model.extra.remove("cache_key");
     if workbuddy_config::uses_prompt_cache_key(&model.upstream_protocol) {
@@ -1003,7 +1071,7 @@ fn capture_draft(tab: &WorkBuddyTab) {
         return;
     }
     let mut draft = tab.draft.borrow_mut();
-    let (model, _) = draft.as_mut().unwrap();
+    let model = &mut draft.as_mut().unwrap().model;
     model.provider_model = tab.model.get_value();
     model.upstream_provider = tab
         .provider
@@ -1041,7 +1109,11 @@ pub(super) fn begin_model_draft(tab: &WorkBuddyTab) {
         model.name.clear();
         model.provider_model.clear();
         model.url.clear();
-        *tab.draft.borrow_mut() = Some((model, status.revision.clone()));
+        *tab.draft.borrow_mut() = Some(WorkBuddyDraft {
+            model,
+            revision: status.revision.clone(),
+            context_window: None,
+        });
     }
     select_status_entry(&mut status, None);
     apply_status(tab, status);
@@ -1058,7 +1130,7 @@ fn current_revision(tab: &WorkBuddyTab) -> Result<String, String> {
                 tab.draft
                     .borrow()
                     .as_ref()
-                    .map(|d| d.1.clone())
+                    .map(|draft| draft.revision.clone())
                     .unwrap_or_else(|| status.revision.clone())
             } else {
                 status.revision.clone()
@@ -1120,6 +1192,7 @@ fn update_controls(tab: &WorkBuddyTab) {
     tab.model.enable(editable && provider.is_some());
     tab.protocol.enable(editable && provider.is_some());
     tab.default_effort.enable(editable && provider.is_some());
+    tab.context_window.enable(editable && provider.is_some());
     tab.save_button.enable(editable && model_valid);
     tab.delete_button.enable(
         editable
@@ -1150,6 +1223,7 @@ fn update_controls(tab: &WorkBuddyTab) {
         connection_field_theme(choice, choice.is_enabled());
     }
     connection_field_theme(&tab.model, tab.model.is_enabled());
+    connection_field_theme(&tab.context_window, tab.context_window.is_enabled());
 }
 
 fn apply_status(tab: &WorkBuddyTab, mut status: WorkBuddyConfigStatus) {
@@ -1188,7 +1262,7 @@ fn apply_status(tab: &WorkBuddyTab, mut status: WorkBuddyConfigStatus) {
         tab.draft
             .borrow()
             .as_ref()
-            .map(|d| d.0.clone())
+            .map(|draft| draft.model.clone())
             .unwrap_or_else(|| status.model.clone())
     } else {
         status.model.clone()
@@ -1200,6 +1274,9 @@ fn apply_status(tab: &WorkBuddyTab, mut status: WorkBuddyConfigStatus) {
     apply_model(tab, &model);
     let draft = status.selected_entry_id.is_none() && tab.draft.borrow().is_some();
     apply_provider_options(tab, &model, draft);
+    if draft {
+        apply_draft_context_window(tab);
+    }
     show_configuration_status(tab, &status);
     let revision = status.revision.clone();
     *tab.selection.borrow_mut() = WorkBuddySelection {
@@ -1255,7 +1332,8 @@ fn editor_values(tab: &WorkBuddyTab) -> serde_json::Value {
                 .map(|provider| provider.name.clone())
         });
     serde_json::json!({"provider":provider,"model":tab.model.get_value(),"protocol":selected_protocol(tab),
-        "effort":tab.default_effort.get_string_selection().unwrap_or_default()})
+        "effort":tab.default_effort.get_string_selection().unwrap_or_default(),
+        "contextWindow":tab.context_window.get_value()})
 }
 
 fn preserved_editor(
@@ -1276,8 +1354,36 @@ fn preserved_editor(
 }
 
 fn apply_model(tab: &WorkBuddyTab, model: &WorkBuddyModelConfig) {
+    let context_window = model
+        .context_window()
+        .map(|count| count.to_string())
+        .unwrap_or_default();
+    tab.context_window.change_value(&context_window);
     tab.model.set_value(&model.provider_model);
     apply_saved_model_settings(tab, model);
+}
+
+fn apply_draft_context_window(tab: &WorkBuddyTab) {
+    let draft = tab.draft.borrow();
+    let Some(draft) = draft.as_ref() else {
+        return;
+    };
+    if let Some(value) = &draft.context_window {
+        tab.context_window.change_value(value);
+        return;
+    }
+    let tokens = tab
+        .provider
+        .get_selection()
+        .and_then(|index| index.checked_sub(1))
+        .and_then(|index| {
+            tab.provider_options
+                .borrow()
+                .get(index as usize)
+                .map(|option| option.initial_context_window)
+        })
+        .unwrap_or(workbuddy_config::DEFAULT_WORKBUDDY_CONTEXT_WINDOW);
+    tab.context_window.change_value(&tokens.to_string());
 }
 
 fn apply_saved_model_settings(tab: &WorkBuddyTab, model: &WorkBuddyModelConfig) {
@@ -1344,6 +1450,9 @@ pub(super) fn review_inline_draft(
     let mut saved = WorkBuddyModelConfig::default();
     saved.provider_model = "gpt-6".into();
     saved.upstream_provider = "synthetic-source".into();
+    saved
+        .extra
+        .insert("maxInputTokens".into(), 128_000u64.into());
     let status = WorkBuddyConfigStatus {
         path: "C:/Synthetic/workbuddy/models.json".into(),
         exists: true,
@@ -1362,10 +1471,12 @@ pub(super) fn review_inline_draft(
         error: None,
     };
     apply_status(&tab, status.clone());
+    assert_eq!(tab.context_window.get_value(), "128000");
     let original_options = tab.provider_options.borrow().clone();
     tab.protocol.set_selection(1);
     refresh_model_settings(&tab);
     tab.default_effort.set_value("max");
+    tab.context_window.change_value("400000");
     let edited = editor_values(&tab);
     let mut latest = status.clone();
     latest.revision = "assistant-saved-revision".into();
@@ -1412,6 +1523,7 @@ pub(super) fn review_inline_draft(
         "assistant-saved-revision"
     );
     assert_ne!(editor_values(&tab), edited);
+    assert_eq!(tab.context_window.get_value(), "128000");
     assert!(!tab.reload_button.is_shown());
     tab.protocol.set_selection(1);
     refresh_model_settings(&tab);
@@ -1435,7 +1547,7 @@ pub(super) fn review_inline_draft(
     assert!(tab.reload_button.is_shown());
     *tab.provider_options.borrow_mut() = original_options;
     apply_status(&tab, status);
-    for _ in 0..4 {
+    for index in 0..4 {
         begin_model_draft(&tab);
         begin_model_draft(&tab);
         assert_eq!(tab.entry.get_selection(), Some(1));
@@ -1450,11 +1562,18 @@ pub(super) fn review_inline_draft(
         assert!(draft.entry_id.is_none());
         assert_eq!(draft.model.upstream_protocol, "openai-chat");
         assert_eq!(draft.model.reasoning.default_effort, "max");
+        assert_eq!(
+            draft.model.context_window(),
+            Some(if index == 0 { 272_000 } else { 400_000 })
+        );
+        tab.context_window.set_value("400000");
         super::native_model_review::click(
             &tab.entry.find_window_by_name("client-model-0").unwrap(),
         );
         assert_eq!(selected_entry_id(&tab).as_deref(), Some("saved-entry"));
+        assert_eq!(tab.context_window.get_value(), "128000");
         begin_model_draft(&tab);
+        assert_eq!(tab.context_window.get_value(), "400000");
         assert_eq!(selected_protocol(&tab), "openai-chat");
         assert_eq!(
             tab.default_effort.get_string_selection().as_deref(),
@@ -1510,6 +1629,7 @@ pub(super) fn review_inline_draft(
     let request = build_request(&tab).unwrap();
     assert_eq!(request.model.upstream_provider, source.name);
     assert_eq!(request.model.provider_model, "gpt-6");
+    assert_eq!(request.model.context_window(), Some(400_000));
     assert_eq!(request.revision, "original-revision");
     assert_eq!(tab.model.get_string(0).as_deref(), Some("gpt-6.1"));
     assert_eq!(
@@ -1518,7 +1638,9 @@ pub(super) fn review_inline_draft(
     );
 
     latest.revision = "later-external-revision".into();
-    copy_config.ai_gateway.providers[1].models.retain(|m| m != "gpt-6");
+    copy_config.ai_gateway.providers[1]
+        .models
+        .retain(|m| m != "gpt-6");
     apply_result(
         &tab,
         frame,
@@ -1531,7 +1653,9 @@ pub(super) fn review_inline_draft(
         ),
     );
     assert!(tab.model.get_selection().is_none());
-    assert!((0..tab.model.get_count()).all(|i| tab.model.get_string(i).as_deref() != Some("gpt-6")));
+    assert!(
+        (0..tab.model.get_count()).all(|i| tab.model.get_string(i).as_deref() != Some("gpt-6"))
+    );
     assert!(build_request(&tab).is_err());
     tab.model.set_selection(0);
     assert_eq!(build_request(&tab).unwrap().revision, "original-revision");
@@ -1555,6 +1679,7 @@ pub(super) fn review_inline_draft(
     assert_eq!(loaded.revision, "later-external-revision");
     assert_eq!(loaded.model.upstream_protocol, "openai-chat");
     assert_eq!(loaded.model.reasoning.default_effort, "max");
+    assert_eq!(loaded.model.context_window(), Some(400_000));
     assert_eq!(
         copy_request(&tab, &loaded).unwrap()["revision"],
         "explicitly-loaded-source-revision"
@@ -1571,6 +1696,7 @@ pub(super) fn review_inline_draft(
             && tab.model.is_shown()
             && tab.protocol.is_shown()
             && tab.default_effort.is_shown()
+            && tab.context_window.is_shown()
     );
     assert!(tab.save_button.get_position().y + tab.save_button.get_size().height <= bounds.height);
     assert!(

@@ -2,16 +2,18 @@
   <view class="title">天才小分队</view>
   <view wx:if="{{loading && !account}}" class="note">正在读取…</view>
   <block wx:if="{{account}}">
-    <view wx:if="{{account.bound}}" class="group pad">
-      <view class="sub">个人余额</view>
-      <view class="big">{{account.balance==null?'—':'¥'+account.balance}}</view>
-      <button wx:if="{{canPay}}" class="control" bindtap="recharge">
-        个人充值 ›
+    <view wx:if="{{account.bound}}" class="group">
+      <view class="pad balance">
+        <view class="sub">可用余额</view>
+        <view class="big">{{account.balance==null?'—':'¥'+account.balance}}</view>
+      </view>
+      <button wx:if="{{canPay}}" class="row balance-action" bindtap="recharge">
+        <text class="grow accent">充值</text><text class="chev">›</text>
       </button>
     </view>
     <view wx:else class="group pad">
-      <view class="strong">绑定小分队账户</view>
-      <view class="sub section">输入已登录小分队站点中生成的绑定码。</view>
+      <view class="strong">绑定账户</view>
+      <view class="sub section">在小分队网站的个人资料中获取绑定码。</view>
       <input
         class="input section"
         placeholder="一次性绑定码"
@@ -20,24 +22,23 @@
         aria-label="绑定码"
       />
       <button class="primary" bindtap="bind" disabled="{{binding || !code}}">
-        绑定账户
+        {{binding?'绑定中…':'确认绑定'}}
       </button>
     </view>
-    <view class="caption">公告与活动</view>
-    <view class="group">
-      <block wx:for="{{account.announcements}}" wx:key="id">
-        <button class="row" data-id="{{item.id}}" bindtap="expand">
-          <text class="grow">{{item.title}}</text>
-          <text class="chev">{{expanded===item.id?'⌄':'›'}}</text>
-        </button>
-        <view wx:if="{{expanded===item.id}}" class="pad bodytext">
-          {{item.content}}
-        </view>
-      </block>
-      <view class="row sub" wx:if="{{!account.announcements.length}}">
-        暂无公告
+    <block wx:if="{{account.announcements.length}}">
+      <view class="caption">公告与活动</view>
+      <view class="group">
+        <block wx:for="{{account.announcements}}" wx:key="id">
+          <button class="row" data-id="{{item.id}}" bindtap="expand">
+            <text class="grow">{{item.title}}</text>
+            <text class="chev">{{expanded===item.id?'⌄':'›'}}</text>
+          </button>
+          <view wx:if="{{expanded===item.id}}" class="pad bodytext detail">
+            {{item.content}}
+          </view>
+        </block>
       </view>
-    </view>
+    </block>
     <block wx:if="{{account.bound}}">
       <view class="caption">近期用量</view>
       <view class="group">
@@ -49,8 +50,8 @@
       </view>
     </block>
   </block>
-  <view wx:if="{{error}}" class="error">
-    {{error}}
+  <view wx:if="{{error}}" class="notice error">
+    <text class="grow">{{error}}</text>
     <button class="control" bindtap="load">重试</button>
   </view>
 </view>

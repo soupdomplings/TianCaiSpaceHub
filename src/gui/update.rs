@@ -31,7 +31,6 @@ use super::{
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
-const CHECK_INTERVAL_MS: i32 = 6 * 60 * 60 * 1000;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
 const PROGRESS_SCALE: i32 = 1000;
@@ -176,17 +175,6 @@ impl Updater {
         let Some(platform) = Platform::current() else {
             return;
         };
-        let store: FrameTimerStore = Rc::new(RefCell::new(None));
-        let timer = Timer::new(&self.0.frame);
-        let weak = Rc::downgrade(&self.0);
-        timer.on_tick(move |_| {
-            if let Some(state) = weak.upgrade() {
-                Updater(state).check(platform, false);
-            }
-        });
-        timer.start(CHECK_INTERVAL_MS, false);
-        store.replace(Some(timer));
-        self.0.timers.track(&store);
         self.check(platform, false);
     }
 

@@ -14,7 +14,11 @@ Page({
     devices: [],
     font: 17,
     loading: false,
-    error: ''
+    error: '',
+    showCode: false,
+    code: '',
+    codeError: '',
+    pairing: false
   },
   onShow() {
     this.visible = true;
@@ -64,22 +68,54 @@ Page({
     } finally {
       this.loading = false;
       if (this.visible) this.setData({ loading: false });
+      if (this.reloadAfterPair) {
+        this.reloadAfterPair = false;
+        if (this.visible) this.load();
+      }
     }
   },
+  openCode() {
+    if (!this.data.pairing) this.setData({ showCode: true });
+  },
+  closeCode() {
+    if (!this.data.pairing)
+      this.setData({ showCode: false, code: '', codeError: '' });
+  },
+  typeCode(e) {
+    this.setData({ code: e.detail.value, codeError: '' });
+  },
+  async submitCode() {
+    const code = this.data.code.trim();
+    if (this.data.pairing || !code) return;
+    this.setData({ pairing: true, codeError: '' });
+    try {
+      await this.requestPairing(code, 'code');
+    } catch (e) {
+      this.setData({ codeError: failure(e) });
+    } finally {
+      this.setData({ pairing: false });
+    }
+  },
+  async requestPairing(invite, method) {
+    await pair(invite, method);
+    this.setData({ showCode: false, code: '', codeError: '' });
+    if (!this.visible) return;
+    if (this.loading) this.reloadAfterPair = true;
+    else await this.load();
+  },
   async scan() {
-    if (this.pairing) return;
-    this.pairing = true;
+    if (this.data.pairing) return;
+    this.setData({ pairing: true });
     try {
       const { result } = await invoke('scanCode', {
         onlyFromCamera: true,
         scanType: ['qrCode']
       });
-      await pair(result);
-      await this.load();
+      await this.requestPairing(result, 'qr');
     } catch (e) {
       if (!failure(e).includes('cancel')) this.setData({ error: failure(e) });
     } finally {
-      this.pairing = false;
+      this.setData({ pairing: false });
     }
   },
   open(e) {

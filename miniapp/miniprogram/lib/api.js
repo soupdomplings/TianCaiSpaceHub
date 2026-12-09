@@ -52,20 +52,20 @@ async function cloud(path, method = 'GET', data, readOnly = method === 'GET') {
     return call(path, method, data, await login());
   }
 }
-async function pair(raw) {
-  const qr = crypt.qr(raw);
+async function pair(raw, method) {
+  const invite = method === 'code' ? crypt.pairingCode(raw) : crypt.qr(raw);
   const result = await cloud('/pair', 'POST', {
-    deviceId: qr.deviceId,
-    inviteId: qr.inviteId,
+    deviceId: invite.deviceId,
+    inviteId: invite.inviteId,
     name: '我的微信'
   });
   if (!result.bindingId) throw Error('配对服务未返回设备标识');
-  set('key.' + result.bindingId, qr.key, true);
+  set('key.' + result.bindingId, invite.key, true);
   return result;
 }
 async function rpc(binding, method, path, body, extra = {}) {
   const key = get('key.' + binding, true);
-  if (!key) throw Error('当前手机没有这台电脑的配对密钥，请重新扫码');
+  if (!key) throw Error('当前手机没有这台电脑的配对密钥，请重新配对');
   const id = await crypt.uuid();
   const req = await crypt.seal(key, binding, id, {
     method,

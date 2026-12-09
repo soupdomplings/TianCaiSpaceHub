@@ -1,5 +1,9 @@
 # TianCaiSpaceHub 文档总入口
 
+[V1.0.70 交付记录](releases/v1.0.70.md) · [ChatGPT 上下文设置](dynamic-codex-models.zh-CN.md#codex-上下文设置v1070) · [WorkBuddy 模型上下文](workbuddy.md#设置上下文大小)。随新版交付每次启动检查更新和小分队导入反馈。
+
+[V1.0.69 Windows 本地测试交付](releases/v1.0.69.md) · [导入反馈与默认启用](hub-external-import.md#导入完成反馈与默认启用v1069) · [每次启动后检查更新](customizations/desktop-and-packaging.md#hub-正式版更新)。18 项定向检查、release 构建及 MSI 核验通过，待用户安装验收。
+
 [V1.0.68 正式版交付](releases/v1.0.68.md) · [客户端模型草稿刷新](customizations/desktop-client-adapters.md#新建模型草稿跟随渠道更新v1068) · [从 V1.0.67 检查更新](customizations/desktop-and-packaging.md#hub-正式版更新)。
 
 [V1.0.67 Windows 本地测试](releases/v1.0.67.md)：[Hub 正式版更新](customizations/desktop-and-packaging.md#hub-正式版更新)，自动检查 GitHub Latest，确认后下载并校验安装包。

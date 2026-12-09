@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const {randomBytes,createCipheriv}=require('node:crypto');
 const config=require.resolve('../miniprogram/config');
 require.cache[config]={exports:'https://example.invalid'};
-const {rpc}=require('../miniprogram/lib/api');
+const {rpc,pair}=require('../miniprogram/lib/api');
 test('long-poll RPC refreshes expired WeChat login once; the same expiry never replays a submitted turn',async()=>{
  const key=randomBytes(32);
  let logins=0, calls=0, rejectFirst=true;
@@ -28,4 +28,35 @@ test('long-poll RPC refreshes expired WeChat login once; the same expiry never r
  rejectFirst=true;
  await assert.rejects(()=>rpc('pc','POST','/clients/demo/sessions/example/turns',{text:'once'}),/过期/);
  assert.equal(logins,2);assert.equal(calls,3);
+});
+
+test('pasted mobile code redeems the QR invite without transmitting its key', async () => {
+ const deviceId = randomBytes(32).toString('base64url');
+ const inviteId = randomBytes(32).toString('base64url');
+ const key = randomBytes(32).toString('base64url');
+ const code = ['HUB-PHONE1', deviceId, inviteId, key].join('.');
+ const qr = JSON.stringify({ v: 1, deviceId, inviteId, key });
+ const requests = [];
+ const stored = [];
+ global.wx = {
+   base64ToArrayBuffer: value => Uint8Array.from(Buffer.from(value, 'base64')).buffer,
+   setStorageSync: (...args) => stored.push(args),
+   login: ({ success }) => success({ code: 'fixture' }),
+   request: ({ url, data, success }) => {
+     if (url.endsWith('/login')) return success({ statusCode: 200, data: { token: 'fixture' } });
+     assert.ok(url.endsWith('/pair'));
+     requests.push(data);
+     if (requests.length === 1)
+       return success({ statusCode: 200, data: { bindingId: 'fixture-phone', state: 'pending' } });
+     success({ statusCode: 410, data: { message: '配对码过期或已经使用' } });
+   }
+ };
+ await assert.rejects(() => pair('desktop-connection-code', 'code'), /手机连接码无效/);
+ await assert.rejects(() => pair(code.slice(0, -1), 'code'), /手机连接码无效/);
+ assert.equal(requests.length, 0);
+ const result = await pair('  ' + code + '\n', 'code');
+ assert.equal(result.state, 'pending');
+ await assert.rejects(() => pair(qr), /已经使用/);
+ assert.deepEqual(requests, Array(2).fill({ deviceId, inviteId, name: '我的微信' }));
+ assert.deepEqual(stored, [['hub.v1.key.fixture-phone', key, true]]);
 });

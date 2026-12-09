@@ -1,8 +1,10 @@
-# TianCaiSpaceHub V1.0.68
+# TianCaiSpaceHub V1.0.70
 
-- 刷新并保存渠道模型后，返回客户端的「新建模型」草稿即可使用最新候选。表单输入和仍可用的模型会保留，移除的模型需要重选。
-- Windows 和 macOS 的 Hub 支持检查正式版并在前台提示。已装 V1.0.67 试用版的用户可以从「帮助 → 版本与维护 → 检查更新」安装本版。
-- Windows 修复主窗口最大化与还原，增强启动遇到 ChatGPT 后台进程时可选择「完全退出 ChatGPT」并查看诊断结果。
-- XshellB-MCP 支持登记项目的完整巡检命令并在 Agent 里验证接入。修复天才小分队在 macOS 切换部分列表时触发的弹窗。
+- 「ChatGPT (Codex) → 接入设置」可查看和修改当前客户端的上下文大小及自动压缩阈值。清空单项并保存可恢复该项的客户端默认值。
+- 「WorkBuddy → 模型」可修改每个自定义模型的上下文大小。新建时通常预填 272000 token，天工来源提供了更小上限时按该上限预填，保存前可调整。
+- Hub 每次启动后自动检查一次正式版更新。仍可在「帮助 → 版本与维护」手动检查。
+- 小分队 API 密钥和网页导入成功后，主窗口显示 3 秒倒计时悬浮提醒。新建且取得模型的渠道默认启用，部分失败时显示逐项结果。
 
-[交付和实机验收](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.0.68/docs/releases/v1.0.68.md)
+Windows 可使用 x64 MSI 安装或更新。macOS 可使用 Universal DMG 替换旧应用。
+
+[交付记录与验收步骤](https://github.com/soupdomplings/TianCaiSpaceHub/blob/main/docs/releases/v1.0.70.md)

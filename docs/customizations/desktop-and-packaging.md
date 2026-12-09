@@ -2,13 +2,15 @@
 
 ## Hub 正式版更新
 
-Windows x64 和 macOS 的 Hub 打开后会在后台检查，此后运行期间每 6 小时再查一次。也可在「帮助 → 版本与维护 → 检查更新」立即检查。只查询 [GitHub Latest Release](https://github.com/soupdomplings/TianCaiSpaceHub/releases/latest) 的平台清单。相同或更旧的版本不提示安装，后台无更新或查询失败保持安静；手动操作显示版本或失败原因。窗口隐藏、最小化或不在前台时，新版提示等回到 Hub 再显示；一次运行内，同版本自动提示一次。
+Windows x64 和 macOS 的 Hub 每次启动后在后台自动检查一次更新，也可在「帮助 → 版本与维护 → 检查更新」立即检查。V1.0.69 起取消运行期间每 6 小时的定时检查。只查询 [GitHub Latest Release](https://github.com/soupdomplings/TianCaiSpaceHub/releases/latest) 的平台清单。相同或更旧的版本不提示安装，后台无更新或查询失败保持安静。手动操作显示版本或失败原因。窗口隐藏、最小化或不在前台时，新版提示等回到 Hub 再显示，一次运行内同版本自动提示一次。
 
 提示列出当前版本、新版和最多四条更新说明。点「稍后」或关闭可继续工作。Windows 点「下载并安装」后，Hub 下载并校验 MSI，经正常退出流程停止自身后台，再由系统打开有界面的安装器。更新会暂时断开 Hub 的远程连接，安装是否完成以安装器为准；正常完成页只有主动点击「打开」才启动新版。macOS 点「下载并打开 DMG」后自行退出旧 Hub，拖动新版到「应用程序」覆盖。没有后台强制安装或重启。
 
 更新器只接受本仓库同一正式标签下对应平台的 MSI 或 Universal DMG，要求清单的字节数和 SHA-256 都匹配。取消、下载失败或校验失败会丢弃临时文件并保留当前 Hub。系统的安装、签名和权限策略仍适用。Windows 和 macOS 工作流都核对发布标签与 Cargo 版本一致。等两端的包及各自清单都齐全后再设为 Latest；测试 Release 应标记为 Pre-release。现有未带更新入口的版本需先手动覆盖安装一次。
 
 实现：[更新检查、校验与启动](../../src/gui/update.rs)、[帮助入口](../../src/gui/preferences.rs)、[主窗口生命周期](../../src/gui.rs)、[Windows 发布](../../.github/workflows/release-windows.yml) 和 [macOS 发布](../../.github/workflows/release-macos.yml)。沿用 Hub 出站代理和脱敏检查日志，无用户配置格式迁移；可改回旧版应用恢复原行为，已保存的配置无需回退。
+
+V1.0.69 已移除周期检查计时器，主窗口启动入口调用一次后台检查。Windows GUI 测试目标离线编译及更新器 12 项定向检查通过，release 和 MSI 核验通过，启动后的实际提示由用户验收。[本批包身份与验收](../releases/v1.0.69.md)
 
 Windows GUI 测试构建的 12 项定向检查和 Windows 工作流版本匹配检查通过。V1.0.67 构建时的 Latest 是 V1.0.61，因此当时检查应显示「没有可用更新」。可用 [V1.0.67 Windows 测试包](../releases/v1.0.67.md) 验收 [V1.0.68 正式版](../releases/v1.0.68.md) 的提示、下载及安装。macOS 原生安装同样由用户验收。
 

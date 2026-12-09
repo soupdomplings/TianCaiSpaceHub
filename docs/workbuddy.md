@@ -1,5 +1,15 @@
 # WorkBuddy 多模型接入
 
+## 设置上下文大小
+
+在「WorkBuddy → 模型」点击「添加模型」或选择已保存的 Hub 模型，可以在右侧编辑「上下文大小（token）」。新模型初始填入 `272000`，来源已有更小的上下文上限时采用较小值。可以按所选模型的实际能力填写正整数。切换来源、切回草稿或重新读取渠道列表时，手填值会保留在新建草稿里。
+
+点击「保存模型」后，Hub 把数值写入目标条目的 `models.json` → `maxInputTokens`。已保存的值优先回显，只有旧 `contextWindow` 时沿用其数值。两项均未设置的旧条目显示为空。留空保存已有条目会沿用当前设置，新建留空则使用默认值。模型的输出上限由原有规则管理。保存后在 WorkBuddy 中重新加载配置并选择该模型。
+
+本机 WorkBuddy 5.11.3 的程序资源显示，自定义模型表单保存 `maxInputTokens`，其上下文用量也读取该字段。Hub 使用原有模型配置写入、冲突检查和备份，可在「接入设置 → 恢复配置」按原规则撤销最近一次保存。代码入口为[模型表单](../src/gui/workbuddy.rs)和[配置保存](../src/workbuddy_config.rs)。
+
+Windows 离线验证通过 34 项配置回归及 1 项隐藏界面夹具，覆盖默认值、手动覆盖、旧配置保留、恢复、草稿和最小窗口布局。WorkBuddy 实际载入及使用待用户验收。
+
 ## 请求日志中的模型名
 
 WorkBuddy 可能发送本地条目 ID（如 `tiancaispacehub-<entryId>`）。新请求命中专用渠道后，请求日志、模型筛选和用量统计显示该条目已核对的所选模型；例如选择 `my-gpt`、渠道将其映射到 `gpt-a`，列表显示 `my-gpt`。条目文件缺失或无法核对所选模型时，显示本次路由解析出的模型。没有选中渠道的失败请求保留客户端请求值。
@@ -62,7 +72,7 @@ MCP 路径优先 `WORKBUDDY_CONFIG_DIR` / `CODEBUDDY_CONFIG_DIR`，否则为用�
 
 1. 在“模型与渠道”保存并启用渠道，填写厂商地址、凭据和模型列表。
 2. 打开“WorkBuddy → 模型”，自动读取已有项；新增点击“添加模型”，在同一窗口选择渠道或其他端来源并保存。这里只管理对应Hub条目，其他自建模型保留。
-3. 选择“大模型接入渠道”和“模型”。“接口类型”跟随渠道，特殊兼容服务可调整；“思考强度”已放入同一连接卡片。
+3. 选择“大模型接入渠道”和“模型”。可在同一张卡片调整接口类型、思考强度和上下文大小。
 4. 点击“保存模型”，在 WorkBuddy 中重新加载配置并选择该模型。地址、本机 Key、上游 URL/Key、内部渠道和配置路径不显示，也无需在此填写。
 5. “删除所选模型”只删除当前项及其专用渠道；有备份时“恢复配置”恢复最近保存/删除，保留其他条目和后改保护。启动和自动读取不保存模型。
 
@@ -112,7 +122,7 @@ macOS/Linux: $HOME/.workbuddy/models.json
 | 入口 | 字段与行为 |
 | --- | --- |
 | `GET /api/workbuddy/config` | 可选 `entryId`；无参优先旧条目、其次首个管理条目，空字符串表示新增 |
-| `POST /api/workbuddy/config` | `{ entryId?, revision, model }`；省略/空 ID 新增，已有 ID 更新；来源及模型按最新普通渠道复核，不信任提交的上游 URL/Key |
+| `POST /api/workbuddy/config` | 请求体为 `{ entryId?, revision, model }`，`model.maxInputTokens` 接受正整数。省略或传空 ID 时新增，已有 ID 时更新。来源、模型、上游地址和密钥按最新普通渠道核对。 |
 | `POST /api/workbuddy/config/delete` | `{ entryId, revision }`；删除单个模型和专用渠道 |
 | `POST /api/workbuddy/config/restore` | `{ revision }`；撤销最近操作或兼容旧备份 |
 | `POST /api/workbuddy/runtime/start` | JSON `{ "launch": true }`；仅显式启动桌面，返回 `detail/running/launched`；不接入 IM 任务 |

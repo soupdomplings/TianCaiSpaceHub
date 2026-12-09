@@ -187,6 +187,10 @@ pub fn router(state: SharedState) -> Router {
         )
         .route("/api/codex-app/status", get(codex_app::codex_app_status))
         .route(
+            "/api/codex-app/context-settings",
+            post(codex_app::save_context_settings),
+        )
+        .route(
             "/api/codex-app/models/refresh",
             post(codex_app::refresh_codex_app_models),
         )

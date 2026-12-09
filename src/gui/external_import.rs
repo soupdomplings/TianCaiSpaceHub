@@ -310,7 +310,7 @@ mod tests {
         worker.join().unwrap();
         let saved = AppConfig::load_or_default(&path).unwrap();
         assert_eq!(saved.ai_gateway.providers.len(), 1);
-        assert!(!saved.ai_gateway.providers[0].enabled);
+        assert!(saved.ai_gateway.providers[0].enabled);
         assert_eq!(saved.ai_gateway.providers[0].models.len(), 2);
         assert!(saved.ai_gateway.codex_visible_models.is_empty());
     }
@@ -695,7 +695,7 @@ impl ImportPreview {
         if draft.provider.models.is_empty() {
             let empty = note(
                 &model_card,
-                "暂未获取到模型，可先保存渠道，再到渠道页补充。",
+                "暂未获取到模型，可先停用保存渠道，再到渠道页补充。",
             );
             wrapped.push((empty, empty.get_label()));
             empty.wrap(wrap_width);
@@ -745,9 +745,10 @@ impl ImportPreview {
             SizerFlag::Expand | SizerFlag::Bottom,
             advanced_card.from_dip(12),
         );
+        let new_channel_enabled = !draft.provider.models.is_empty();
         let enabled = CheckBox::builder(&advanced_panel)
             .with_label("保存后启用渠道")
-            .with_value(matching.is_some_and(|i| channels[i].enabled))
+            .with_value(matching.map_or(new_channel_enabled, |i| channels[i].enabled))
             .build();
         let manual_enabled = Rc::new(Cell::new(enabled.is_checked()));
         {
@@ -765,7 +766,7 @@ impl ImportPreview {
                     .and_then(|index| index.checked_sub(1))
                     .and_then(|i| enabled_channels.get(i as usize));
                 name.change_value(selected.map_or(&new_name, |p| &p.0));
-                preference.set(selected.is_some_and(|p| p.1));
+                preference.set(selected.map_or(new_channel_enabled, |p| p.1));
                 enabled.set_value(
                     preference.get() || rows.borrow().iter().any(|(_, c)| c.is_checked()),
                 );
@@ -974,7 +975,10 @@ impl ImportPreview {
         self.chrome.status.show(true);
         self.chrome.dialog.layout();
     }
-    fn complete(&self, report: &batch::Report) {
+    fn complete(&self, report: &batch::Report) -> Option<String> {
+        if report.save_error.is_none() && report.outcomes.iter().all(|o| o.result.is_ok()) {
+            return Some(report.message());
+        }
         self.close.enable(true);
         self.close.set_label("完成");
         self.save.hide();
@@ -983,17 +987,9 @@ impl ImportPreview {
         }
         self.chrome.status.set_label("");
         self.chrome.status.hide();
-        if report.save_error.is_some() || report.outcomes.iter().any(|o| o.result.is_err()) {
-            super::feedback::error(&self.chrome.dialog, &report.message());
-        } else {
-            super::feedback::success(&self.chrome.dialog, &report.message());
-        }
-        if report.save_error.is_none() && report.outcomes.is_empty() {
-            self.results
-                .detail
-                .change_value("来源渠道已保存，可在渠道页继续管理。");
-        }
+        super::feedback::error(&self.chrome.dialog, &report.message());
         self.layout();
+        None
     }
     fn layout(&self) {
         self.chrome.dialog.layout();
@@ -1014,6 +1010,7 @@ fn preview_with_config(parent: &Frame, api: &ApiClient, draft: ImportDraft, conf
     let (event_tx, event_rx) = mpsc::channel::<ImportEvent>();
     let saving = Rc::new(Cell::new(false));
     let total = Rc::new(Cell::new(0usize));
+    let success_message: Rc<RefCell<Option<String>>> = Default::default();
     {
         let api = api.clone();
         let saving = saving.clone();
@@ -1062,6 +1059,7 @@ fn preview_with_config(parent: &Frame, api: &ApiClient, draft: ImportDraft, conf
     {
         let saving = saving.clone();
         let total = total.clone();
+        let success_message = success_message.clone();
         let u = ui.clone();
         let finished = Cell::new(0usize);
         timer.on_tick(move |_| {
@@ -1081,7 +1079,10 @@ fn preview_with_config(parent: &Frame, api: &ApiClient, draft: ImportDraft, conf
                     }
                     ImportEvent::Complete(report) => {
                         saving.set(false);
-                        u.complete(&report);
+                        if let Some(message) = u.complete(&report) {
+                            success_message.replace(Some(message));
+                            dialog.end_modal(ID_OK);
+                        }
                     }
                 }
             }
@@ -1103,6 +1104,9 @@ fn preview_with_config(parent: &Frame, api: &ApiClient, draft: ImportDraft, conf
     dialog.show_modal();
     timer.stop();
     dialog.destroy();
+    if let Some(message) = success_message.take() {
+        super::feedback::success(parent, &message);
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -1203,6 +1207,21 @@ mod native_import_review {
                         .build();
                     parent.set_client_size(crate::gui::visual::dip_size(&parent, width, height));
                     let draft = draft();
+                    let fresh = ImportPreview::new(&parent, draft.clone(), AppConfig::default());
+                    fresh.load_targets(Ok(vec![]));
+                    let (request, chosen, _) = fresh.request().unwrap();
+                    assert!(request.enabled && chosen.is_empty());
+                    assert_eq!(
+                        fresh.complete(&batch::Report {
+                            save_error: None,
+                            outcomes: vec![],
+                        }),
+                        Some("渠道已保存，可在渠道页继续管理。".into())
+                    );
+                    fresh.enabled.set_value(false);
+                    assert!(!fresh.request().unwrap().0.enabled);
+                    footer_inside(&fresh);
+                    fresh.chrome.dialog.destroy();
                     let mut config = AppConfig::default();
                     let previously_enabled = width > 760;
                     config
@@ -1257,6 +1276,17 @@ mod native_import_review {
                     assert!(!request.visible_models);
                     assert_eq!(chosen.len(), 5);
                     assert_eq!(request.models.len(), 2);
+                    assert_eq!(
+                        ui.complete(&batch::Report {
+                            save_error: None,
+                            outcomes: vec![batch::Outcome {
+                                target: "ChatGPT / Codex".into(),
+                                model: "model-a".into(),
+                                result: Ok("已接入合成模型".into()),
+                            }],
+                        }),
+                        Some("渠道已保存，已配置 1 项客户端模型。".into())
+                    );
                     footer_inside(&ui);
                     let body_width = ui.chrome.body.get_client_size().width;
                     for control in [
@@ -1299,10 +1329,13 @@ mod native_import_review {
                     for outcome in &outcomes {
                         ui.results.outcome(outcome);
                     }
-                    ui.complete(&batch::Report {
-                        save_error: None,
-                        outcomes,
-                    });
+                    assert!(
+                        ui.complete(&batch::Report {
+                            save_error: None,
+                            outcomes,
+                        })
+                        .is_none()
+                    );
                     assert_eq!(ui.results.table.get_item_count(), 3);
                     assert_eq!(ui.results.table.get_item_text(1, 2), "已配置");
                     assert_eq!(ui.results.table.get_item_text(2, 2), "未完成");
@@ -1312,10 +1345,13 @@ mod native_import_review {
                     assert!(ui.close.is_enabled());
                     capture(&ui, &format!("import-partial-results-{width}-{suffix}"));
                     ui.start();
-                    ui.complete(&batch::Report {
-                        save_error: Some("合成保存超时，结果未知".into()),
-                        outcomes: vec![],
-                    });
+                    assert!(
+                        ui.complete(&batch::Report {
+                            save_error: Some("合成保存超时，结果未知".into()),
+                            outcomes: vec![],
+                        })
+                        .is_none()
+                    );
                     assert_eq!(ui.results.table.get_item_text(0, 2), "未确认");
                     capture(&ui, &format!("import-unknown-save-{width}-{suffix}"));
                     ui.chrome.dialog.destroy();

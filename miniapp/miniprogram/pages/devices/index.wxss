@@ -1,0 +1,43 @@
+.tile-icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--tint);
+  color: var(--blue);
+}
+.device-icon {
+  position: relative;
+  width: 17px;
+  height: 11px;
+  margin-bottom: 2px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+}
+.device-icon::after {
+  content: "";
+  position: absolute;
+  bottom: -5px;
+  left: 5px;
+  width: 7px;
+  border-bottom: 1.5px solid currentColor;
+}
+.device-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+}
+.recent {
+  margin-top: 3px;
+}
+.invite-input {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.invite-error {
+  margin: 8px 0 0;
+}

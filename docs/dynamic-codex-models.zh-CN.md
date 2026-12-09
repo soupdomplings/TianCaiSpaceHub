@@ -6,6 +6,16 @@
 
 如果要改变对话中出图或改图用的型号，见[默认生图模型](ai-gateway-image-generation-5.5-5.6.zh-CN.md)。无需把图片模型加入聊天模型列表。
 
+## Codex 上下文设置（V1.0.70）
+
+「ChatGPT / Codex → 接入设置」显示当前接入目录 `config.toml` 的「上下文大小（Token）」和「自动压缩阈值（Token）」。前者对应 `model_context_window`，后者对应 `model_auto_compact_token_limit`。两项都接受十进制正整数，各项留空并保存可删除对应的顶层键，沿用模型默认值。保存后完全退出并重新打开 ChatGPT / Codex，使客户端重新读取配置。字段含义见 [Codex 官方配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)。
+
+Hub 读取实际文件预填。常规刷新保留草稿；如果磁盘上的这两项有变化，「载入磁盘值」可以用最新的值替换草稿。保存时再次核对磁盘值，文件有冲突时可重新读取后再修改。保存保留其他设置和分组，成功提示以前会回读这两项。可用界面逐项清空或填回原值，也可在核对后参考同目录 `config.toml.bak` 手动恢复原设置。
+
+设置界面和配置读写分别记录在 [Codex 设置界面](../src/gui/codex_tab/context_settings.rs) 和 [Codex 配置读写](../src/codex_app_config/context_settings.rs)。
+
+V1.0.70 已通过 Windows GUI 测试编译。离线验证了读取与回写、清空单项、保留其他配置及注释、拒绝无效或过期保存，以及原有渠道状态读取。真实客户端重启和新会话上下文表现待用户验收。
+
 ## 当前行为：模型列表与渠道
 
 ChatGPT / Codex 客户端只保存希望展示的模型 ID（`codexVisibleModels`）。「模型与渠道」保存每个厂商的地址、认证、协议、模型和别名。同一个 ID 只需添加一次，模型页、天才搭档和小分队导入均不会因为添加普通 Codex 模型而复制渠道或凭据。

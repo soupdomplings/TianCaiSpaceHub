@@ -1,5 +1,17 @@
 # 二开变更记录
 
+## V1.0.70 · 2026-12-09 · ChatGPT 和 WorkBuddy 上下文设置
+
+TC-002 / TC-006 / TC-018。ChatGPT「接入设置」读取当前客户端 `config.toml`，支持保存 `model_context_window` 和 `model_auto_compact_token_limit`，清空某项可恢复该项默认行为。WorkBuddy 新建模型可设置 `maxInputTokens`，通常预填 272000 token，已知较小的天工来源上限用于预填。包含 V1.0.69 的启动更新检查及导入反馈。[ChatGPT](../dynamic-codex-models.zh-CN.md#codex-上下文设置v1070) · [WorkBuddy](../workbuddy.md#设置上下文大小) · [验证与交付](../releases/v1.0.70.md)
+
+TC-027。独立小程序工程补齐手机连接码输入，并更新设备、会话、对话、小分队与充值页的浅深色界面。连接码和扫码沿用同一配对流程。正式体验版仍需 AppID 与统一连接服务。[小程序专题](wechat-mini.md)
+
+## V1.0.69 · 2026-12-09 · 导入反馈与启动更新检查
+
+TC-007 / TC-009 / TC-019，基于 `main/f9b6963` 加本批改动。Hub 每次启动后自动检查一次更新，取消运行期间每 6 小时的检查计时器。API 密钥导入完整成功后自动关闭窗口，在主窗口显示已有的 3 秒倒计时悬浮提醒。新建且取得模型的渠道默认启用，用户可在更多设置取消。部分失败和保存结果未确认时展示逐项结果，空模型渠道按停用状态保存。
+
+Windows GUI 测试目标离线编译通过，5 项导入合成批次、1 项隐藏原生窗口和 12 项更新器检查通过。Windows release 及唯一 MSI 的版本、升级和五项实际载荷核验通过。真实导入、启动提示和安装由用户验收，macOS 本批待构建，正式发布待授权。[账户入口](tiancai-squad-account.md#api-密钥导入-hubv1069) · [导入实现与兼容](../hub-external-import.md#导入完成反馈与默认启用v1069) · [更新检查](desktop-and-packaging.md#hub-正式版更新) · [包身份与验收](../releases/v1.0.69.md)。
+
 ## V1.0.68 · 2026-12-09 · 客户端模型草稿刷新
 
 TC-016 / TC-018。渠道模型刷新并保存后，返回客户端草稿会显示最新候选，并按标识恢复仍有效的选择。被移除的模型需要重选。草稿参数和保存时的配置校验继续有效。变更随 Windows 和 macOS 正式版交付，实际更新及客户端操作由用户验收。[客户端适配](desktop-client-adapters.md#新建模型草稿跟随渠道更新v1068) · [交付记录](../releases/v1.0.68.md)。

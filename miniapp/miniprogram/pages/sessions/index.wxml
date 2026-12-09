@@ -1,7 +1,6 @@
 <view class="page" style="font-size:{{font}}px">
   <view class="title">{{name}}</view>
-  <view class="caption">客户端</view>
-  <view class="group">
+  <view wx:if="{{clients.length}}" class="group">
     <button
       class="row"
       wx:for="{{clients}}"
@@ -9,11 +8,13 @@
       data-index="{{index}}"
       bindtap="change"
     >
-      <text class="grow">{{item.name}}</text>
-      <text class="sub">{{item.ready?'就绪':'未就绪'}}</text>
-      <text class="accent" wx:if="{{client.id===item.id}}">✓</text>
+      <text class="grow strong">{{item.name}}</text>
+      <text class="sub" wx:if="{{!item.ready}}">未就绪</text>
+      <text class="accent" wx:if="{{client.id===item.id}}" aria-label="当前客户端">✓</text>
     </button>
   </view>
+  <view wx:elif="{{loading}}" class="note">正在读取…</view>
+  <view wx:elif="{{!error}}" class="note">没有可用客户端</view>
   <view wx:if="{{client && !client.ready}}" class="note">
     {{client.reason || '请在目标电脑启动客户端'}}
   </view>
@@ -45,27 +46,30 @@
       新建会话
     </button>
   </block>
-  <view wx:if="{{createOpen}}" class="group section">
-    <view class="row strong">选择项目</view>
-    <button
-      class="row"
-      wx:for="{{projects}}"
-      wx:key="id"
-      data-index="{{index}}"
-      bindtap="create"
-    >
-      {{item.name || item.path}}
-    </button>
-    <view wx:if="{{!projects.length}}" class="row sub">
-      请先在目标电脑添加项目目录
+  <block wx:if="{{createOpen}}">
+    <view class="caption">选择项目</view>
+    <view class="group">
+      <button
+        class="row"
+        wx:for="{{projects}}"
+        wx:key="id"
+        data-index="{{index}}"
+        bindtap="create"
+      >
+        <text class="grow">{{item.name || item.path}}</text>
+        <text class="chev">›</text>
+      </button>
+      <view wx:if="{{!projects.length}}" class="row sub">
+        请先在目标电脑添加项目目录
+      </view>
+      <button wx:if="{{projectCursor}}" class="action" bindtap="moreProjects">
+        更多项目
+      </button>
+      <button class="action" bindtap="cancel">取消</button>
     </view>
-    <button wx:if="{{projectCursor}}" class="action" bindtap="moreProjects">
-      更多项目
-    </button>
-    <button class="action" bindtap="cancel">取消</button>
-  </view>
-  <view class="error" wx:if="{{error}}">
-    {{error}}
+  </block>
+  <view class="notice error" wx:if="{{error}}">
+    <text class="grow">{{error}}</text>
     <button class="control" bindtap="refresh">重试</button>
   </view>
 </view>

@@ -156,6 +156,44 @@ impl Default for WorkBuddyModelConfig {
     }
 }
 
+pub const DEFAULT_WORKBUDDY_CONTEXT_WINDOW: u64 = 272_000;
+// WorkBuddy reads this JSON number as a JavaScript integer.
+pub const MAX_WORKBUDDY_CONTEXT_WINDOW: u64 = 9_007_199_254_740_991;
+pub const WORKBUDDY_CONTEXT_WINDOW_FIELD: &str = "maxInputTokens";
+
+impl WorkBuddyModelConfig {
+    pub fn context_window(&self) -> Option<u64> {
+        self.extra
+            .get(WORKBUDDY_CONTEXT_WINDOW_FIELD)
+            .or_else(|| self.extra.get("contextWindow"))
+            .and_then(Value::as_u64)
+            .filter(|tokens| *tokens > 0)
+    }
+}
+
+pub fn initial_context_window(provider: &ProviderConfig) -> u64 {
+    provider
+        .tiangong_builtin
+        .as_ref()
+        .and_then(|binding| binding.parameters.as_ref())
+        .map(|parameters| parameters.context_window)
+        .or_else(|| {
+            provider
+                .workbuddy_builtin
+                .as_ref()
+                .and_then(|binding| binding.capabilities["contextWindow"].as_u64())
+        })
+        .or_else(|| {
+            provider
+                .desktop_binding
+                .as_ref()
+                .and_then(|binding| binding.capabilities["contextWindow"].as_u64())
+        })
+        .filter(|tokens| *tokens > 0)
+        .unwrap_or(DEFAULT_WORKBUDDY_CONTEXT_WINDOW)
+        .min(DEFAULT_WORKBUDDY_CONTEXT_WINDOW)
+}
+
 /// Builds the stable cache namespace used by the WorkBuddy compatibility
 /// route.  The provider, rather than the selected model, identifies the
 /// upstream prompt prefix so switching models within one provider keeps the
@@ -1145,7 +1183,7 @@ fn prepare_model(
         !(is_local_url(&url) && url.port_or_known_default() == config.local_listen_port()),
         "来源渠道指向 Hub 自身，会形成循环请求"
     );
-    // The UI edits source/model/protocol/reasoning only. Preserve WorkBuddy's
+    // The UI edits source/model/protocol/reasoning/context. Preserve WorkBuddy's
     // other known fields as well as unknown nested fields on an existing row.
     let mut model: WorkBuddyModelConfig = previous
         .cloned()
@@ -1179,7 +1217,24 @@ fn prepare_model(
         &request.upstream_default_reasoning_effort,
     );
     model.upstream_default_reasoning_effort = model.reasoning.default_effort.clone();
-    if let Some(parameters) = crate::desktop::tiangong_models::parameters_for_provider(&source) {
+    let tiangong_parameters = crate::desktop::tiangong_models::parameters_for_provider(source);
+    if let Some(tokens) = request.extra.get(WORKBUDDY_CONTEXT_WINDOW_FIELD) {
+        ensure!(
+            tokens
+                .as_u64()
+                .is_some_and(|tokens| (1..=MAX_WORKBUDDY_CONTEXT_WINDOW).contains(&tokens)),
+            "上下文大小需为有效的正整数 token，例如 272000"
+        );
+        model
+            .extra
+            .insert(WORKBUDDY_CONTEXT_WINDOW_FIELD.into(), tokens.clone());
+    } else if previous.is_none() {
+        model.extra.insert(
+            WORKBUDDY_CONTEXT_WINDOW_FIELD.into(),
+            initial_context_window(source).into(),
+        );
+    }
+    if let Some(parameters) = tiangong_parameters {
         // These are native defaults, not generic GPT/Claude capabilities.
         model.supports_images = parameters.supports_images.unwrap_or(false);
         model.supports_reasoning = parameters.generation.contains_key("reasoning_effort")
@@ -1874,6 +1929,71 @@ mod tests {
     }
 
     #[test]
+    fn context_window_round_trips_and_preserves_other_model_settings() {
+        let (_directory, path, hub_path, mut config) = multi_fixture();
+        let native = json!({
+            "id": "native-custom",
+            "url": "https://native.example/v1",
+            "maxInputTokens": 51200,
+            "maxOutputTokens": 4096
+        });
+        let legacy = json!({
+            "id": "friendly",
+            "url": DEFAULT_WORKBUDDY_URL,
+            "upstreamProvider": "source-a",
+            "providerModel": "friendly",
+            "maxInputTokens": 128000,
+            "contextWindow": 160000,
+            "maxOutputTokens": 16384
+        });
+        fs::write(&path, json!([native, legacy]).to_string()).unwrap();
+        assert_eq!(
+            current_status(&path, &config).model.context_window(),
+            Some(128_000)
+        );
+
+        let create = save_request(&path, &config, None, "source-b");
+        let created = save_entry_at(&path, &create, &mut config, &hub_path).unwrap();
+        let new_id = created.selected_entry_id.unwrap();
+        let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+        let saved = read();
+        assert_eq!(saved[0], native);
+        assert_eq!(saved[1], legacy);
+        assert_eq!(saved[2]["maxInputTokens"], 272000);
+        assert_eq!(created.model.context_window(), Some(272_000));
+
+        let mut edit = save_request(&path, &config, Some(WORKBUDDY_LEGACY_ENTRY_ID), "source-a");
+        let updated = save_entry_at(&path, &edit, &mut config, &hub_path).unwrap();
+        assert_eq!(updated.model.context_window(), Some(128_000));
+        edit.revision = updated.revision;
+        edit.model
+            .extra
+            .insert("maxInputTokens".into(), json!(400000));
+        let updated = save_entry_at(&path, &edit, &mut config, &hub_path).unwrap();
+        assert_eq!(updated.model.context_window(), Some(400_000));
+        let saved = read();
+        assert_eq!(saved[0], native);
+        assert_eq!(saved[1]["maxInputTokens"], 400000);
+        assert_eq!(saved[1]["contextWindow"], 160000);
+        assert_eq!(saved[1]["maxOutputTokens"], 16384);
+        assert_eq!(saved[2]["id"], format!("tiancaispacehub-{new_id}"));
+        assert_eq!(saved[2]["maxInputTokens"], 272000);
+
+        edit.revision = updated.revision;
+        let before = fs::read(&path).unwrap();
+        let hub_before = fs::read(&hub_path).unwrap();
+        for invalid in [json!(0), json!("272000"), json!(9_007_199_254_740_992u64)] {
+            edit.model.extra.insert("maxInputTokens".into(), invalid);
+            assert!(save_entry_at(&path, &edit, &mut config, &hub_path).is_err());
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read(&hub_path).unwrap(), hub_before);
+        let restored = restore_entry_at(&path, &edit.revision, &mut config, &hub_path).unwrap();
+        assert_eq!(restored.model.context_window(), Some(128_000));
+        assert_eq!(read()[2], saved[2]);
+    }
+
+    #[test]
     fn tiangong_builtin_copy_keeps_authorization_in_hub_and_rejects_wrong_upstream_protocol() {
         let (_directory, path, hub_path, mut config) = multi_fixture();
         let mut source = config.ai_gateway.providers[0].clone();
@@ -1884,7 +2004,13 @@ mod tests {
             model_id: "tiangong-builtin".into(),
             upstream_model: "same-model".into(),
             credential_ref: uuid::Uuid::new_v4().to_string(),
-            parameters: None,
+            parameters: Some(crate::desktop::tiangong_models::Parameters {
+                context_window: 128_000,
+                generation: [("max_tokens".into(), json!(8192))].into(),
+                stream: true,
+                timeout_secs: 60,
+                supports_images: None,
+            }),
         });
         let mut pending = save_request(&path, &config, None, &source.name);
         let before = read_optional(&path).unwrap();
@@ -1908,6 +2034,10 @@ mod tests {
         assert!(!native.contains(&source.tiangong_builtin.unwrap().credential_ref));
         assert!(!native.contains("ignored-request-key"));
         assert!(native.contains("127.0.0.1"));
+        let rows: Value = serde_json::from_str(&native).unwrap();
+        assert_eq!(rows[0]["maxInputTokens"], 128000);
+        assert_eq!(rows[0]["contextWindow"], 128000);
+        assert_eq!(rows[0]["maxTokens"], 8192);
     }
 
     #[test]
@@ -2329,6 +2459,7 @@ mod tests {
         let current: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert!(current.is_object());
         assert_eq!(current["nativeUnknown"], 13);
+        assert!(current.get("maxInputTokens").is_none());
         assert!(provider_position(&config, "legacy").unwrap().is_some());
         fs::remove_file(metadata_path(&path)).unwrap();
         fs::write(&path, "{broken").unwrap();

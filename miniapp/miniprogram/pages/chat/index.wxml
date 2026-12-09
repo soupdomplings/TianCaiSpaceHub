@@ -3,10 +3,15 @@
   style="font-size:{{font}}px;padding-bottom:{{keyHeight}}px"
 >
   <view class="head tools">
-    <text class="sub">{{connection}}</text>
-    <button class="control" bindtap="showArtifacts">本会话产物</button>
+    <view class="sub connection">
+      <view class="status-dot {{connection==='已连接'?'online':''}}" aria-hidden="true"></view>
+      <text>{{connection}}</text>
+    </view>
+    <button class="control" aria-label="本会话产物" bindtap="showArtifacts">产物</button>
   </view>
-  <view class="display-source sub">{{displayManaged?'显示内容由会话所在电脑 Hub（发送端）的「远程连接 → 设置」统一管理。':'请更新会话所在电脑 Hub（发送端），在「远程连接 → 设置」管理显示内容。'}}</view>
+  <view wx:if="{{connection==='已连接' && !displayManaged}}" class="notice-inline">
+    更新目标 Hub 后可查看实时过程。
+  </view>
   <scroll-view
     class="thread"
     scroll-y
@@ -27,7 +32,7 @@
         class="bubble {{item.role}}"
       >
         <view wx:if="{{item.title}}" class="sub">{{item.title}}</view>
-        <text selectable class="bodytext">{{item.text}}</text>
+        <text user-select class="bodytext">{{item.text}}</text>
         <button
           wx:for="{{item.files}}"
           wx:for-item="file"
@@ -41,8 +46,8 @@
           下载 {{file.name}}
         </button>
       </view>
-      <view wx:if="{{waiting}}" class="note">请回目标电脑处理当前请求。</view>
-      <view wx:if="{{error}}" class="error">{{error}}</view>
+      <view wx:if="{{waiting}}" class="notice-inline">请在目标电脑处理待办。</view>
+      <view wx:if="{{error && sheet!=='artifacts'}}" class="error">{{error}}</view>
       <view id="end"></view>
     </view>
   </scroll-view>
@@ -96,25 +101,26 @@
   <view wx:if="{{sheet}}" class="sheet-mask" bindtap="dismiss">
     <view class="sheet" catchtap="noop">
       <view class="head">
-        <text class="strong">
+        <text class="strong grow">
           {{sheet==='artifacts'?'本会话产物':activeForm.title}}
         </text>
-        <button class="control" bindtap="dismiss">收起</button>
+        <button class="control sheet-close" bindtap="dismiss">关闭</button>
       </view>
       <scroll-view class="sheet-scroll" scroll-y>
         <block wx:if="{{sheet==='artifacts'}}">
           <button class="row" wx:for="{{artifacts}}" wx:key="id" data-file-id="{{item.id}}" bindtap="file"><text class="grow">{{item.name}}</text><text class="accent">下载</text></button>
-          <view wx:if="{{!artifacts.length}}" class="note">当前已读取的消息没有产物。</view>
+          <view wx:if="{{!artifacts.length}}" class="note">暂无产物</view>
+          <view wx:if="{{error}}" class="error">{{error}}</view>
         </block>
         <block wx:elif="{{activeForm}}">
           <view wx:if="{{activeForm.message}}" class="bodytext pad">
             {{activeForm.message}}
           </view>
           <view wx:if="{{activeForm.desktopOnly}}" class="note">
-            请回目标电脑处理这项请求。
+            请在目标电脑处理。
           </view>
           <view wx:elif="{{activeForm.submitted}}" class="note">
-            已提交，正在同步目标电脑。
+            已提交，正在同步…
           </view>
           <block wx:else>
             <view
@@ -151,7 +157,7 @@
             <button
               wx:for="{{activeForm.actions}}"
               wx:key="value"
-              class="action"
+              class="action {{item.value==='decline' || item.value==='cancel'?'destructive':''}}"
               data-index="{{index}}"
               bindtap="respond"
               disabled="{{answering || item.disabled}}"

@@ -28,7 +28,9 @@ test('compiled WeChat templates follow Hub settings without local switches and r
  const base={font:17,connection:'已连接',flags:{},caps:{liveActivity:true},items:[],approvals:[],anchor:'end'};
  const view=(extra)=>JSON.stringify(render({...base,...extra}));
  const managed=view({displayManaged:true});assert.equal((managed.match(/"tag":"wx-switch"/g)||[]).length,0);
- assert.match(managed,/显示内容由会话所在电脑 Hub（发送端）/);assert.doesNotMatch(managed,/bindtap.*settings/);
+ assert.doesNotMatch(managed,/更新目标 Hub|bindtap.*settings/);
+ assert.match(view({displayManaged:false}),/更新目标 Hub/);
+ assert.doesNotMatch(view({displayManaged:false,connection:'连接中'}),/更新目标 Hub/);
  const assets=view({sheet:'artifacts',artifacts:[{id:'c',name:'diagram.png'}]});assert.match(assets,/diagram.png/);assert.match(assets,/下载/);
  const approval=view({sheet:'approval',activeForm:{title:'权限请求',questions:[],actions:[{label:'拒绝',value:'decline'}]}});
  assert.match(approval,/权限请求/);assert.match(approval,/拒绝/);

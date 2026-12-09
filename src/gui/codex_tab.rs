@@ -1,3 +1,4 @@
+mod context_settings;
 mod image_model;
 #[cfg(windows)]
 mod client_restart;
@@ -48,6 +49,7 @@ pub(super) struct CodexTab {
     websocket_enabled: Rc<Cell<bool>>,
     websocket_saving: Rc<Cell<bool>>,
     image_model: image_model::Picker,
+    context_settings: context_settings::Editor,
     save_models_button: Button,
     fetch_models_button: Button,
     model_provider: Choice,
@@ -128,6 +130,8 @@ pub(super) fn create_with_settings(
         10,
     );
     let image_model = image_model::Picker::new(&local_config_box, &local_config_section, text);
+    let context_settings =
+        context_settings::Editor::new(&local_config_box, &local_config_section, text);
     let local_config_actions = BoxSizer::builder(Orientation::Horizontal).build();
     local_config_actions.add_stretch_spacer(1);
     if header_actions.is_none() {
@@ -327,6 +331,7 @@ pub(super) fn create_with_settings(
         websocket_enabled: Rc::new(Cell::new(false)),
         websocket_saving: Rc::new(Cell::new(false)),
         image_model,
+        context_settings,
         save_models_button,
         fetch_models_button,
         model_provider,
@@ -429,6 +434,7 @@ pub(super) fn bind_actions(
     bind_inject_action(api, frame, tab, refresh, gui_tx, in_flight);
     bind_websocket_action(api, frame, tab, refresh, gui_tx, in_flight);
     image_model::bind(api, frame, tab, refresh, gui_tx, in_flight);
+    context_settings::bind(api, frame, tab, refresh, gui_tx, in_flight);
     bind_enhanced_launch_action(api, frame, tab, refresh, gui_tx, in_flight);
     bind_save_models_action(api, frame, tab, refresh, gui_tx, in_flight);
     bind_fetch_models_action(api, frame, tab, refresh, gui_tx, in_flight);
@@ -438,6 +444,7 @@ pub(super) fn bind_actions(
 
 pub(super) fn set_actions_enabled(tab: &CodexTab, enabled: bool) {
     tab.service_enabled.set(enabled);
+    tab.context_settings.enable(enabled);
     tab.save_models_button.enable(enabled);
     set_candidate_actions_enabled(tab, enabled);
     refresh_config_buttons(tab, enabled);
@@ -563,6 +570,10 @@ pub(super) fn apply_pending_action(
     set_candidate_actions_enabled(tab, service_enabled);
 
     match result {
+        CodexActionResult::ContextSettings(result) => {
+            tab.context_settings.finish(result, frame);
+            force_dashboard_refresh(api, refresh);
+        }
         CodexActionResult::ImageModel(result) => {
             tab.image_model.finish(result, frame, service_enabled);
             force_dashboard_refresh(api, refresh);
@@ -783,6 +794,7 @@ fn config_update_enabled(service_enabled: bool, up_to_date: bool, saving: bool) 
 }
 
 pub(super) enum CodexActionResult {
+    ContextSettings(Result<crate::codex_app_config::ContextSettings, String>),
     ImageModel(Result<Option<String>, String>),
     WebSocket(Result<bool, String>),
     Inject(Result<serde_json::Value, String>),
@@ -792,6 +804,13 @@ pub(super) enum CodexActionResult {
     EnhancedLaunch(Result<serde_json::Value, EnhancedLaunchError>),
     #[cfg(windows)]
     ClientQuit(uuid::Uuid, Result<(), String>),
+}
+
+pub(super) fn refresh_context_settings(
+    tab: &CodexTab,
+    status: Option<&crate::codex_app_config::ContextSettingsStatus>,
+) {
+    tab.context_settings.sync(status);
 }
 
 fn bind_inject_action(

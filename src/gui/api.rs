@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::ai_gateway::config::AiGatewayConfig;
+use crate::codex_app_config::{ContextSettings, ContextSettingsRequest, ContextSettingsStatus};
 use crate::config::{AppConfig, LocalConnectionMode};
 use crate::daemon_process::DaemonIdentity;
 
@@ -277,6 +278,26 @@ impl ApiClient {
 
     pub(super) fn codex_app_status(&self) -> Result<CodexAppStatus, String> {
         self.get_with_timeout("/api/codex-app/status", GUI_CONFIG_TIMEOUT)
+    }
+
+    pub(super) fn save_codex_context_settings(
+        &self,
+        request: &ContextSettingsRequest,
+    ) -> Result<ContextSettings, String> {
+        let path = "/api/codex-app/context-settings";
+        let response = self.send_request(
+            self.http.post(self.url(path)).json(request).timeout(GUI_CONFIG_TIMEOUT),
+            false,
+        )?;
+        let status = response.status();
+        let body = response.text().map_err(|err| err.to_string())?;
+        if !status.is_success() {
+            return Err(serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|body| body["error"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| format!("HTTP {status}")));
+        }
+        self.parse_response(path, &body)
     }
 
     pub(super) fn set_codex_websocket(&self, enabled: bool) -> Result<bool, String> {
@@ -728,6 +749,7 @@ pub(super) struct CodexAppStatus {
     #[serde(default = "default_true")]
     #[allow(dead_code)]
     pub(super) image_generation_enabled: bool,
+    pub(super) context_settings: Option<ContextSettingsStatus>,
 }
 
 impl CodexAppStatus {
@@ -905,6 +927,7 @@ mod tests {
             provider: None,
             providers: Vec::new(),
             image_generation_enabled: true,
+            context_settings: None,
         };
         let snapshot = DashboardSnapshot::from_status_fallback(
             ServerStatus {

@@ -90,15 +90,27 @@ function qr(raw) {
   } catch {
     throw Error('请扫描目标 Hub「配对手机」显示的二维码');
   }
-  const ident = (v) => typeof v === 'string' && /^[\w-]{1,160}$/.test(v);
-  if (
-    data.v !== 1 ||
-    !ident(data.deviceId) ||
-    !ident(data.inviteId) ||
-    !data.key ||
-    bytes(data.key).length !== 32
-  )
+  if (!validPairing(data))
     throw Error('二维码无效，请在目标 Hub 重新生成');
+  return { v: 1, deviceId: data.deviceId, inviteId: data.inviteId, key: data.key };
+}
+function validPairing(data) {
+  const ident = (value) =>
+    typeof value === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value);
+  return (
+    data?.v === 1 &&
+    ident(data.deviceId) &&
+    ident(data.inviteId) &&
+    typeof data.key === 'string' &&
+    /^[A-Za-z0-9_-]{43}$/.test(data.key) &&
+    bytes(data.key).length === 32
+  );
+}
+function pairingCode(raw) {
+  const [prefix, deviceId, inviteId, key, ...extra] = String(raw ?? '').trim().split('.');
+  const data = { v: 1, deviceId, inviteId, key };
+  if (prefix !== 'HUB-PHONE1' || extra.length || !validPairing(data))
+    throw Error('手机连接码无效，请从目标 Hub 的「配对手机」复制完整连接码。');
   return data;
 }
-module.exports = { bytes, b64, utf8, decode, random, uuid, seal, unpack, qr };
+module.exports = { bytes, b64, utf8, decode, random, uuid, seal, unpack, qr, pairingCode };
