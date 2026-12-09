@@ -63,7 +63,7 @@ impl MobilePanel {
         } else if !pending.is_empty() {
             format!("有 {} 台手机等待本机确认。", pending.len())
         } else if bindings.is_empty() {
-            "打开微信小程序，扫描本机配对码。".to_owned()
+            "生成手机连接码后，可在微信小程序粘贴或扫码。".to_owned()
         } else {
             format!(
                 "已授权 {} 台手机，可从微信小程序打开本机会话。",
@@ -87,7 +87,7 @@ impl MobilePanel {
                 json!({}),
                 "生成手机配对码",
                 move |result| {
-                    if show_qr(&owner, &result, known) {
+                    if show_invitation(&owner, &result, known) {
                         review(&owner);
                     }
                 },
@@ -238,7 +238,7 @@ fn review(page: &RemotePage) {
     }
 }
 
-fn show_qr(page: &RemotePage, invitation: &Value, known: Vec<Device>) -> bool {
+fn show_invitation(page: &RemotePage, invitation: &Value, known: Vec<Device>) -> bool {
     let Some((bitmap, _)) = invitation["qr"]
         .as_str()
         .filter(|v| !v.is_empty())
@@ -247,30 +247,68 @@ fn show_qr(page: &RemotePage, invitation: &Value, known: Vec<Device>) -> bool {
         feedback::error(&page.page, "配对码生成失败，请重新点「配对手机」。");
         return false;
     };
-    let dialog = Dialog::builder(&page.frame, "配对手机")
-        .with_size(440, 480)
-        .build();
+    let dialog = Dialog::builder(&page.frame, "配对手机").build();
     motion::install_dialog(dialog);
     let content = Panel::builder(&dialog).build();
     content.set_background_color(theme::theme().bg_app);
     let stack = BoxSizer::builder(Orientation::Vertical).build();
     let help = label(
         &content,
-        "打开微信小程序，在「远程连接」中扫码。",
+        "在小程序「远程连接」中粘贴连接码或扫码。",
         theme::TextRole::Body,
     );
     stack.add(&help, 0, SizerFlag::All, content.from_dip(16));
     let qr = StaticBitmap::builder(&content)
         .with_bitmap(Some(bitmap))
         .with_scale_mode(Some(ScaleMode::AspectFit))
-        .with_size(Size::new(300, 300))
+        .with_size(Size::new(content.from_dip(248), content.from_dip(248)))
         .build();
     stack.add(
         &qr,
-        1,
-        SizerFlag::Expand | SizerFlag::All,
-        content.from_dip(10),
+        0,
+        SizerFlag::AlignCenterHorizontal | SizerFlag::Bottom,
+        content.from_dip(12),
     );
+    let code_row = BoxSizer::builder(Orientation::Horizontal).build();
+    let code = invitation["code"]
+        .as_str()
+        .filter(|value| !value.is_empty());
+    let field = TextCtrl::builder(&content)
+        .with_value(code.unwrap_or_default())
+        .with_size(Size::new(content.from_dip(230), -1))
+        .build();
+    field.set_editable(false);
+    field.set_tooltip("手机连接码");
+    code_row.add(
+        &field,
+        1,
+        SizerFlag::Expand | SizerFlag::Right,
+        content.from_dip(8),
+    );
+    let copy = button(&content, "复制连接码", ButtonKind::Primary);
+    code_row.add(&copy, 0, SizerFlag::AlignCenterVertical, 0);
+    stack.add_sizer(
+        &code_row,
+        0,
+        SizerFlag::Expand | SizerFlag::All,
+        content.from_dip(12),
+    );
+    if let Some(code) = code {
+        let code = code.to_owned();
+        copy.on_click(move |_| {
+            if wxdragon::clipboard::Clipboard::get().set_text(&code) {
+                help.set_label("已复制。请在小程序中粘贴并发送申请。");
+            } else {
+                field.set_focus();
+                field.select_all();
+                help.set_label("复制失败。可手动复制下面的连接码。");
+            }
+        });
+    } else {
+        field.hide();
+        copy.hide();
+        help.set_label("在小程序「远程连接」中扫码。");
+    }
     let close = button(&content, "关闭", ButtonKind::Secondary);
     stack.add(
         &close,
@@ -279,13 +317,14 @@ fn show_qr(page: &RemotePage, invitation: &Value, known: Vec<Device>) -> bool {
         content.from_dip(12),
     );
     close.on_click(move |_| dialog.end_modal(ID_CANCEL));
-    content.set_sizer(stack, false);
+    content.set_sizer_and_fit(stack, true);
     let shell = BoxSizer::builder(Orientation::Vertical).build();
     shell.add(&content, 1, SizerFlag::Expand, 0);
-    dialog.set_sizer(shell, false);
+    dialog.set_sizer_and_fit(shell, true);
     dialog.center();
     let timer = Timer::new(&dialog);
     let state = page.state.clone();
+    let mut expired = false;
     let expires = invitation["expiresAt"].as_u64().map(|time| {
         if time < 100_000_000_000 {
             time
@@ -299,21 +338,27 @@ fn show_qr(page: &RemotePage, invitation: &Value, known: Vec<Device>) -> bool {
             .any(|p| !known.iter().any(|k| k.id == p.id))
         {
             dialog.end_modal(ID_OK);
-        } else if expires.is_some_and(|end| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .is_ok_and(|now| now.as_secs() >= end)
-        }) {
+        } else if !expired
+            && expires.is_some_and(|end| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .is_ok_and(|now| now.as_secs() >= end)
+            })
+        {
+            expired = true;
             qr.hide();
+            copy.enable(false);
+            field.clear();
+            field.enable(false);
             help.set_label("配对码已过期，请关闭并重新生成。");
             content.layout();
         }
     });
     timer.start(750, false);
-    let scanned = dialog.show_modal() == ID_OK;
+    let requested = dialog.show_modal() == ID_OK;
     timer.stop();
     dialog.destroy();
-    scanned
+    requested
 }
 
 #[cfg(all(test, windows))]

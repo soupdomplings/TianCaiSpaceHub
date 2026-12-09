@@ -44,23 +44,6 @@ const DEFAULT_BASE_URL: &str = "http://127.0.0.1:3847";
 const DEFAULT_BASE_URL: &str = "http://127.0.0.1:3847";
 const CODEX_APP_GUI_UNSUPPORTED: bool = !(cfg!(target_os = "macos") || cfg!(target_os = "windows"));
 const PROJECT_HOME_URL: &str = "https://github.com/soupdomplings/TianCaiSpaceHub";
-#[cfg(all(test, target_os = "windows"))]
-const UPDATE_MANIFEST_URL: &str =
-    "https://github.com/soupdomplings/TianCaiSpaceHub/releases/latest/download/latest-windows.json";
-#[cfg(test)]
-const MACOS_UPDATE_MANIFEST_URL: &str =
-    "https://github.com/soupdomplings/TianCaiSpaceHub/releases/latest/download/latest-macos.json";
-#[cfg(all(test, target_os = "macos"))]
-const UPDATE_MANIFEST_URL: &str = MACOS_UPDATE_MANIFEST_URL;
-#[cfg(all(test, not(target_os = "windows"), not(target_os = "macos")))]
-const UPDATE_MANIFEST_URL: &str =
-    "https://github.com/soupdomplings/TianCaiSpaceHub/releases/latest/download/latest-linux.json";
-#[cfg(test)]
-const LEGACY_UPDATE_MANIFEST_URL: &str =
-    "https://github.com/soupdomplings/TianCaiSpaceHub/releases/latest/download/latest.json";
-#[cfg(test)]
-const UPDATE_RELEASE_PAGE_URL: &str =
-    "https://github.com/soupdomplings/TianCaiSpaceHub/releases/latest";
 const DASHBOARD_REFRESH_INTERVAL_MS: i32 = 10_000;
 const REQUEST_LOG_REFRESH_INTERVAL_MS: i32 = 5_000;
 /// Poll interval for the short-lived "fetch models" dialog timer. This timer
@@ -75,8 +58,6 @@ const GUI_STARTUP_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(30);
 const DAEMON_AUTO_RESTART_FAILURE_THRESHOLD: u64 = 3;
 const DAEMON_AUTO_RESTART_COOLDOWN_MS: u64 = 60_000;
 const GUI_MODEL_LIST_FETCH_TIMEOUT_SECS: u64 = 30;
-#[cfg(test)]
-const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const ID_MENU_CLOSE_WINDOW: i32 = 10_001;
@@ -139,6 +120,7 @@ enum GuiMessage {
     Resources(resources::ResourceEvent),
     DashboardUpdate,
     DiagnosticsExport,
+    UpdateChecked(update::CheckResult),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -218,7 +200,6 @@ mod text;
 mod theme;
 mod tiangong_models;
 mod tray;
-#[cfg(test)]
 mod update;
 mod usage_view;
 mod visual;
@@ -503,6 +484,7 @@ fn build_ui(
     app.set_top_window(&frame);
     frame.set_icon(&app_icon_bitmap(48));
     let quitting = Rc::new(AtomicBool::new(false));
+    let updater = update::Updater::new(frame, &gui_timers, text, &quitting, &gui_tx);
     let diagnostics_export_result: DiagnosticsExportResultStore = Arc::new(Mutex::new(None));
     let tray_controller = Rc::new(tray::install(&frame, &gui_timers, text, quitting.clone()));
     let session_ending = Rc::new(AtomicBool::new(false));
@@ -1322,8 +1304,15 @@ fn build_ui(
             }
         })
     };
-    let dumpling_checkbox =
-        preferences::create(&shell, frame, api.clone(), text, &resource_ui, diagnostics);
+    let dumpling_checkbox = preferences::create(
+        &shell,
+        frame,
+        api.clone(),
+        text,
+        &resource_ui,
+        diagnostics,
+        updater.manual_action(),
+    );
     let dumpling_page = DumplingMcpPage {
         shell: shell.clone(),
         tab: nvwa_tab.clone(),
@@ -2107,6 +2096,7 @@ fn build_ui(
         let dashboard_refresh = dashboard_refresh.clone();
         let daemon_child_for_idle = daemon_child.clone();
         let gui_timers_for_idle = gui_timers.clone();
+        let updater_for_idle = updater.clone();
         let gui_tx = gui_tx.clone();
         let im_action_in_flight = im_action_in_flight.clone();
         let ai_gw_action_in_flight = ai_gw_action_in_flight.clone();
@@ -2182,9 +2172,13 @@ fn build_ui(
                                 codex_tab::apply_pending_action(
                                     &api,
                                     &handles.codex_tab,
+                                    #[cfg(windows)]
+                                    &client_pages[0].action_status,
                                     handles.text,
                                     &frame,
                                     &dashboard_refresh,
+                                    &gui_tx,
+                                    &codex_action_in_flight,
                                     result,
                                 );
                             }
@@ -2234,6 +2228,7 @@ fn build_ui(
                                 );
                                 needs_dashboard_refresh = true;
                             }
+                            GuiMessage::UpdateChecked(result) => updater_for_idle.checked(result),
                             GuiMessage::DashboardUpdate => {
                                 if dumpling_mcp_visible.get() {
                                     nvwa::refresh_if_needed(&nvwa_tab, &gui_tx);
@@ -2274,6 +2269,7 @@ fn build_ui(
             if let WindowEventData::Idle(idle) = event {
                 idle.request_more(processed >= 20);
             }
+            updater_for_idle.present_ready();
         });
     }
 
@@ -2361,6 +2357,7 @@ fn build_ui(
     frame.centre();
     frame.show(true);
     external_import::install(app, &frame, &api, &gui_timers, inbox, initial);
+    updater.start();
 }
 
 /// Enable `wxFULL_REPAINT_ON_RESIZE` (0x00010000) on a window so its whole
@@ -7114,10 +7111,6 @@ fn show_info(parent: &dyn WxWidget, message: &str) {
 
 fn show_error(parent: &dyn WxWidget, message: &str) {
     feedback::error(parent, message);
-}
-
-fn confirm_open_update_release(parent: &dyn WxWidget, text: GuiText, message: &str) -> bool {
-    feedback::confirm(parent, text.update_dialog_title(), message, "打开更新页")
 }
 
 fn confirm_switch_compatible_connection(parent: &dyn WxWidget, text: GuiText) -> bool {

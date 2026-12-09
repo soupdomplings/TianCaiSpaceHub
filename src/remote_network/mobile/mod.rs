@@ -1,4 +1,4 @@
-//! Desktop endpoint for the WeChat client. Pairing keys reach the phone by QR only.
+//! Desktop endpoint for the WeChat client. The invite carries the key to the phone.
 mod envelope;
 mod rpc;
 use super::{ApiResult, SecretStore, SharedState, ensure_loaded, root};
@@ -145,7 +145,13 @@ pub(super) fn routes() -> Router<SharedState> {
         .route("/mobile/revoke", post(revoke))
 }
 pub(super) async fn info(state: &SharedState) -> Value {
-    let registered = state.remote_network.inner.lock().await.config.mobile_registered;
+    let registered = state
+        .remote_network
+        .inner
+        .lock()
+        .await
+        .config
+        .mobile_registered;
     let mut l = state.remote_network.mobile.local.lock().await;
     if registered && let Err(err) = load(state, &mut l) {
         l.error = Some(err.to_string());
@@ -201,6 +207,7 @@ async fn invite(State(state): State<SharedState>) -> ApiResult {
     let expires = res["expiresAt"].as_u64().context("无效的配对有效期")?;
     let key = envelope::new_key();
     let qr = json!({"v":1,"deviceId":local.vault.device,"inviteId":id,"key":key}).to_string();
+    let code = format!("HUB-PHONE1.{}.{id}.{key}", local.vault.device);
     local.invite = Some(Invite { id, key, expires });
     local.pending.clear();
     drop(local);
@@ -212,7 +219,7 @@ async fn invite(State(state): State<SharedState>) -> ApiResult {
         }
     }
     start(&state).await?;
-    Ok(Json(json!({"qr":qr,"expiresAt":expires})))
+    Ok(Json(json!({"qr":qr,"code":code,"expiresAt":expires})))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

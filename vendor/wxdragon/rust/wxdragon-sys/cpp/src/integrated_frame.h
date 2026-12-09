@@ -81,6 +81,15 @@ class WxdIntegratedFrame : public wxFrame {
             target->GetEventHandler()->ProcessEvent(enter);
         }
     }
+    wxWindow* MaxButtonAt(LPARAM lp) const {
+        const wxPoint p(static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)));
+        for (const auto& region : regions) {
+            wxWindow* button = region.window.get();
+            if (region.role == 2 && button && button->IsShown() && button->GetScreenRect().Contains(p))
+                return button;
+        }
+        return nullptr;
+    }
 public:
     using wxFrame::wxFrame;
     ~WxdIntegratedFrame() override {
@@ -172,11 +181,24 @@ public:
                 // custom maximize region above supplies HTMAXBUTTON instead.
                 return HTCLIENT;
             }
+            case WM_NCLBUTTONDOWN:
+            case WM_NCLBUTTONDBLCLK:
+                if (wp == HTMAXBUTTON) {
+                    // Windows delivers the press to the frame because of HTMAXBUTTON.
+                    // The actual control captures the mouse and decides on release
+                    // whether to click, just as it does for any other client button.
+                    if (auto* button = MaxButtonAt(lp); button && button->IsEnabled()) {
+                        POINT p{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+                        ::ScreenToClient(button->GetHWND(), &p);
+                        ::SendMessageW(button->GetHWND(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(p.x, p.y));
+                    }
+                    return 0;
+                }
+                break;
             case WM_NCMOUSEMOVE: {
                 wxWindow* target = nullptr;
                 if (wp == HTMAXBUTTON) {
-                    for (const auto& region : regions)
-                        if (region.role == 2 && region.window) { target = region.window.get(); break; }
+                    target = MaxButtonAt(lp);
                     TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE | TME_NONCLIENT, GetHwnd(), 0};
                     TrackMouseEvent(&track);
                 }

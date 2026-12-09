@@ -1,5 +1,11 @@
 # 仓库文档与分支清理记录
 
+## 2026-11-25 · V1.0.62 C++ 桥定向重建
+
+管理要求本批 Windows 顶栏修复不能沿用旧 C++ 桥。收到产品停写及允许 release 的交接后，仅执行 `cargo clean --release -p wxdragon-sys --locked --offline`，Cargo 记录移除 69 项可再生 release 产物（约 1.7 GiB）；随后移除 `target/release/wxdragon_sys_cmake_build/build/` 内旧 `CMakeFiles/wxdragon.dir/src/frame.cpp.obj` 和 `lib/wxdragon.lib` 两项。未清理 debug、其他 wxWidgets 缓存、工具链或历史安装包。
+
+本批 release 已记录重新编译 frame 对象与桥接静态库，Windows `OBJECT_DEPENDS` 同时进入最终 Ninja 图；实际记录集中在 `target/v1.0.62-window-maximize-20261125/native-invalidation.log`、`native-rebuild.json` 及 `release-build.log`。这次清理用于明确要求的原生重建，不扩展为仓库或缓存整理；最终构建与交付状态见[V1.0.62](../releases/v1.0.62.md)。
+
 2026-11-18：GPT-6.2 目录验证通过后，仅清理 `target/gpt62-check/` 中本轮临时链接生成的 17 个对象文件和 1 个 PDB（共 345,975,862 字节，可重新编译）。保留 Cargo 产物、检查日志和所有历史安装包。
 
 ## 2026-11-17 · V1.0.35 诊断测试包整理

@@ -126,6 +126,28 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(self.sent, ["free -m\r", "uname -sr\r"])
         self.assertEqual(self.calls, [])
 
+    def test_user_commands_are_exact_and_never_type_terminal_control_characters(self):
+        policy = Path(self.tmp.name) / "check-policy.json"
+        exact = "./ops inspect 'web  service' --summary"
+        other = "systemctl status example.service --no-pager"
+        long_line = "echo '" + "\\" * 900 + "'"
+        invalid = ["pwd;date", "pwd；date", "pwd\rdate", "ls\x1b[2J", "x" * 1025]
+        approved = [exact, long_line, "custom:host", *invalid]
+        policy.write_text(json.dumps({
+            "custom_checks": True, "extra": [other, *approved], "approved": [*approved, "whoami"],
+        }))
+        self.answer = 7
+        for key in [exact, long_line, "custom:host"]:
+            self.assertTrue(self.request(key)["ok"])
+        for key in [*invalid, "whoami", exact.replace("  ", " "), exact + " --other"]:
+            self.assertFalse(self.request(key)["ok"])
+        self.assertFalse(self.request(other)["ok"])
+        self.assertEqual(self.sent, [exact + "\r", long_line + "\r", "host\r"])
+        self.assertIn(other, self.calls[0][0])
+        self.assertEqual(len(self.calls), 1)
+        self.assertTrue(self.request(other, clientForm=True, clientApproved=True)["ok"])
+        self.assertEqual(self.sent[-1], other + "\r")
+
     def test_removing_optional_check_while_dialog_open_prevents_dispatch(self):
         policy = Path(self.tmp.name) / "check-policy.json"
         policy.write_text('{"extra":["date"],"approved":[]}')
@@ -173,6 +195,7 @@ class ScriptTests(unittest.TestCase):
         self.scope["Main"]()
         self.assertTrue(seen["connected"])
         self.assertTrue(seen["clientConfirmation"])
+        self.assertTrue(seen["customChecks"])
         self.assertEqual(seen["tab"], "fixture")
         self.assertEqual(self.calls, [])
         self.assertFalse(self.scope["consume_launch"]())  # A copied/reopened launch cannot enroll twice.

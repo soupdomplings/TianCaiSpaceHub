@@ -279,6 +279,12 @@ message(STATUS "wxDragon sources: ${WXDRAGON_SOURCES}")
 
 # --- Create wxDragon Static Library ---
 add_library(wxdragon STATIC ${WXDRAGON_SOURCES})
+if(WIN32)
+    # Some MSVC/Ninja builds record no include dependencies for frame.cpp.
+    # Recompile the native title bar when its inline message handler changes.
+    set_property(SOURCE src/frame.cpp APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/integrated_frame.h")
+endif()
 
 # --- Set Include Directories ---
 target_include_directories(wxdragon PRIVATE 

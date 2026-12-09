@@ -302,7 +302,11 @@ impl DraftFields {
             .source
             .get_selection()
             .and_then(|i| sources.get(i as usize))
-            .ok_or("请先在模型与渠道中添加可用渠道")?;
+            .ok_or(if sources.is_empty() {
+                "请先在模型与渠道中添加可用渠道"
+            } else {
+                "请选择来源渠道"
+            })?;
         let model = self
             .model
             .get_string_selection()
@@ -963,21 +967,55 @@ impl ModelFields {
         self.content.fit_inside();
     }
     pub fn draft_snapshot(&self) -> Value {
-        json!({"target":self.draft.target.get_selection(),"source":self.draft.source.get_selection(),"model":self.draft.model.get_selection(),"label":self.label.get_value(),"context":self.context.get_value(),"output":self.output.get_value(),"image":self.image.get_selection(),"efforts":self.efforts.get_value(),"defaultEffort":self.default_effort.get_string_selection(),"protocol":self.protocol.get_selection(),"parameters":self.parameters.is_shown()})
+        let targets = self.draft.targets.borrow();
+        let sources = self.draft.sources.borrow();
+        json!({
+            "target": self.draft.target.get_selection().and_then(|i| targets.get(i as usize)).map(|row| &row["id"]),
+            "source": self.draft.source.get_selection().and_then(|i| sources.get(i as usize)).map(|row| &row["routeId"]),
+            "model": self.draft.model.get_string_selection().filter(|name| !name.is_empty()),
+            "label": self.label.get_value(),
+            "context": self.context.get_value(),
+            "output": self.output.get_value(),
+            "image": self.image.get_selection(),
+            "efforts": self.efforts.get_value(),
+            "defaultEffort": self.default_effort.get_string_selection(),
+            "protocol": self.protocol.get_selection(),
+            "parameters": self.parameters.is_shown(),
+        })
     }
     pub fn restore_draft(&self, v: &Value) {
         if !v.is_object() {
             return;
         }
-        if let Some(i) = v["target"].as_u64() {
-            self.draft.target.set_selection(i as u32);
+        for (key, choice, rows, identity) in [
+            ("target", self.draft.target, &self.draft.targets, "id"),
+            ("source", self.draft.source, &self.draft.sources, "routeId"),
+        ] {
+            if let Some(value) = v.get(key) {
+                let rows = rows.borrow();
+                let index = value
+                    .as_str()
+                    .and_then(|id| rows.iter().position(|row| row[identity] == id));
+                if let Some(index) = index {
+                    choice.set_selection(index as u32);
+                } else {
+                    choice.clear_selection();
+                }
+            }
         }
-        if let Some(i) = v["source"].as_u64() {
-            self.draft.source.set_selection(i as u32);
+        if v.get("source").is_some() {
             self.draft.fill_models();
         }
-        if let Some(i) = v["model"].as_u64() {
-            self.draft.model.set_selection(i as u32);
+        if let Some(model) = v.get("model") {
+            let index = model.as_str().and_then(|name| {
+                (0..self.draft.model.get_count())
+                    .find(|i| self.draft.model.get_string(*i).as_deref() == Some(name))
+            });
+            if let Some(index) = index {
+                self.draft.model.set_selection(index);
+            } else {
+                self.draft.model.clear_selection();
+            }
         }
         for (key, input) in [
             ("label", self.label),

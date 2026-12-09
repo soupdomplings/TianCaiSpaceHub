@@ -424,6 +424,17 @@ mod refresh_tests {
     use super::*;
 
     #[test]
+    fn enhanced_launch_marks_only_the_desktop_port_timeout_for_recovery() {
+        let timeout = anyhow::Error::new(codex_app_enhanced::DesktopPortTimeout(1234));
+        let message = timeout.to_string();
+        let reply = enhanced_launch_error_body(&timeout.context("启动未就绪"));
+        assert_eq!(reply["code"], "codex_cdp_start_timeout");
+        assert_eq!(reply["ok"], false);
+        let other = enhanced_launch_error_body(&anyhow::anyhow!(message.clone()));
+        assert_eq!(other, json!({ "ok": false, "error": message }));
+    }
+
+    #[test]
     fn runtime_missing_models_require_a_complete_identifiable_page() {
         use RuntimeSelection::*;
         let selected = vec!["first".into(), "second".into()];
@@ -551,6 +562,14 @@ http_headers = { x-openai-actor-authorization = "codexhub-local" }
     }
 }
 
+fn enhanced_launch_error_body(error: &anyhow::Error) -> serde_json::Value {
+    let mut body = json!({ "ok": false, "error": error.to_string() });
+    if error.is::<codex_app_enhanced::DesktopPortTimeout>() {
+        body["code"] = json!("codex_cdp_start_timeout");
+    }
+    body
+}
+
 pub(super) async fn launch_codex_app_enhanced(
     State(state): State<SharedState>,
 ) -> impl IntoResponse {
@@ -600,7 +619,7 @@ pub(super) async fn launch_codex_app_enhanced(
                 .await;
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "ok": false, "error": err.to_string() })),
+                Json(enhanced_launch_error_body(&err)),
             )
         }
     }

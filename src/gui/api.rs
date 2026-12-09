@@ -39,6 +39,28 @@ pub(super) enum ModelListRefresh {
     Failed(String),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum EnhancedLaunchError {
+    CdpStartTimeout(String),
+    Other(String),
+}
+
+impl EnhancedLaunchError {
+    fn from_response(status: reqwest::StatusCode, body: &str) -> Self {
+        let parsed = serde_json::from_str::<Value>(body).unwrap_or_default();
+        let detail = parsed["error"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("HTTP {status}: {body}"));
+        if parsed["code"].as_str() == Some("codex_cdp_start_timeout") {
+            Self::CdpStartTimeout(detail)
+        } else {
+            Self::Other(detail)
+        }
+    }
+}
+
 impl ApiClient {
     pub(super) fn desktop_post(&self, path: &str, body: &Value) -> Result<Value, String> {
         super::dialog_job::post(self, path, body)
@@ -132,15 +154,22 @@ impl ApiClient {
         &self,
         request: reqwest::blocking::RequestBuilder,
     ) -> Result<String, String> {
-        self.request_text_with_launch_context(request, false)
+        let response = self.send_request(request, false)?;
+        let status = response.status();
+        let body = response.text().map_err(|err| err.to_string())?;
+        if status.is_success() {
+            Ok(body)
+        } else {
+            Err(format!("HTTP {status}: {body}"))
+        }
     }
 
-    fn request_text_with_launch_context(
+    fn send_request(
         &self,
         request: reqwest::blocking::RequestBuilder,
         enhanced_launch: bool,
-    ) -> Result<String, String> {
-        let response = request.send().map_err(|err| {
+    ) -> Result<reqwest::blocking::Response, String> {
+        request.send().map_err(|err| {
             let err_text = err.to_string();
             if err.is_timeout() {
                 if enhanced_launch {
@@ -153,22 +182,7 @@ impl ApiClient {
             } else {
                 self.text.api_request_failed(&self.base_url, &err_text)
             }
-        })?;
-        let status = response.status();
-        let enhanced_launch_error = response.url().path() == "/api/codex-app/enhanced-launch";
-        let text = response.text().map_err(|err| err.to_string())?;
-        if status.is_success() {
-            Ok(text)
-        } else {
-            if enhanced_launch_error
-                && let Ok(body) = serde_json::from_str::<Value>(&text)
-                && let Some(message) = body.get("error").and_then(Value::as_str)
-                && !message.trim().is_empty()
-            {
-                return Err(message.to_string());
-            }
-            Err(format!("HTTP {status}: {text}"))
-        }
+        })
     }
 
     pub(super) fn url(&self, path: &str) -> String {
@@ -328,15 +342,27 @@ impl ApiClient {
         )
     }
 
-    pub(super) fn launch_codex_app_enhanced(&self) -> Result<serde_json::Value, String> {
+    pub(super) fn launch_codex_app_enhanced(
+        &self,
+    ) -> Result<serde_json::Value, EnhancedLaunchError> {
         let path = "/api/codex-app/enhanced-launch";
-        let body = self.request_text_with_launch_context(
-            self.http
-                .post(self.url(path))
-                .timeout(GUI_CODEX_ENHANCED_LAUNCH_TIMEOUT),
-            true,
-        )?;
+        let response = self
+            .send_request(
+                self.http
+                    .post(self.url(path))
+                    .timeout(GUI_CODEX_ENHANCED_LAUNCH_TIMEOUT),
+                true,
+            )
+            .map_err(EnhancedLaunchError::Other)?;
+        let status = response.status();
+        let body = response
+            .text()
+            .map_err(|err| EnhancedLaunchError::Other(err.to_string()))?;
+        if !status.is_success() {
+            return Err(EnhancedLaunchError::from_response(status, &body));
+        }
         self.parse_response(path, &body)
+            .map_err(EnhancedLaunchError::Other)
     }
 
     pub(super) fn codex_app_enhanced_preflight(
@@ -784,6 +810,41 @@ fn gmclaw_start_feedback(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn enhanced_launch_recovers_only_from_the_reported_start_timeout() {
+        use axum::{Json, Router, http::StatusCode, routing::post};
+        use serde_json::json;
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+        let replies = Arc::new(AtomicUsize::new(0));
+        let seen = replies.clone();
+        let app = Router::new().route("/api/codex-app/enhanced-launch", post(move || {
+            let index = seen.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let detail = "The client did not respond in 30 seconds.";
+                match index {
+                    0 => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":detail}))),
+                    1 => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":detail,"code":"different_timeout"}))),
+                    2 => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":detail,"code":"codex_cdp_start_timeout"}))),
+                    _ => (StatusCode::OK, Json(json!({"ok":true,"report":{"ready":true}}))),
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::task::spawn_blocking(move || {
+            let api = ApiClient::new(url, GuiText::new(crate::gui::text::GuiLocale::ZhCn));
+            let text = "The client did not respond in 30 seconds.";
+            for _ in 0..2 {
+                assert_eq!(api.launch_codex_app_enhanced(), Err(EnhancedLaunchError::Other(text.into())));
+            }
+            assert_eq!(api.launch_codex_app_enhanced(), Err(EnhancedLaunchError::CdpStartTimeout(text.into())));
+            assert_eq!(api.launch_codex_app_enhanced().unwrap()["report"]["ready"], true);
+        }).await.unwrap();
+        assert_eq!(replies.load(Ordering::SeqCst), 4);
+        server.abort();
+    }
     #[test]
     fn enhanced_tiangong_launch_does_not_report_unverified_as_ready() {
         use crate::gmclaw_runtime::{GmClawConnectionState, GmClawRuntimeStatus};

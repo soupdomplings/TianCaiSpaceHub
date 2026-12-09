@@ -36,6 +36,11 @@ const BROWSER_ATTACH_MAX_ATTEMPTS: usize = 2;
 const ENHANCED_SCRIPT_RETRY_INTERVAL: Duration = Duration::from_secs(43);
 const ENHANCED_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const ENHANCED_SCRIPT_VERSION: u64 = 26;
+
+#[derive(Debug, thiserror::Error)]
+#[error("Codex App 未在 30 秒内开放本地 CDP 端口 {0}")]
+pub(super) struct DesktopPortTimeout(pub(super) u16);
+
 type CdpSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 type BrowserSessionFailure = Arc<Mutex<Option<&'static str>>>;
 
@@ -531,7 +536,7 @@ async fn wait_for_app_target(client: &reqwest::Client, port: u16) -> Result<CdpT
             return Ok(target);
         }
         if tokio::time::Instant::now() >= deadline {
-            bail!("Codex App 未在 30 秒内开放本地 CDP 端口 {port}");
+            return Err(DesktopPortTimeout(port).into());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

@@ -501,6 +501,31 @@ impl Workspace {
         } else {
             data::rows(key, value)
         };
+        // SimpleBook may resize the list as soon as it becomes visible.
+        self.table.freeze();
+        self.table.clear_all();
+        for (i, (_, label, _)) in columns.iter().enumerate() {
+            self.table
+                .insert_column(i as i64, label, ListColumnFormat::Left, 80);
+        }
+        for (i, row) in rows.iter().enumerate() {
+            for (j, (field, _, _)) in columns.iter().enumerate() {
+                let text =
+                    data::cell_money(row, field, crate::desktop::squad_money::Money::state(state));
+                if j == 0 {
+                    self.table.insert_item(i as i64, &text, None);
+                } else {
+                    self.table
+                        .set_item_text_by_column(i as i64, j as i32, &text);
+                }
+            }
+            if i % 2 == 1 {
+                self.table
+                    .set_item_background_colour(i as i64, &theme::theme().table_row_alt);
+            }
+        }
+        self.rows.replace(rows.clone());
+        self.table.thaw();
         let table = !failed && !columns.is_empty() && !rows.is_empty();
         self.table.show(table);
         self.dashboard.panel.show(!failed && key == "account");
@@ -539,30 +564,6 @@ impl Workspace {
                 crate::desktop::squad_money::Money::state(state),
             );
         }
-        self.table.freeze();
-        self.table.clear_all();
-        for (i, (_, label, _)) in columns.iter().enumerate() {
-            self.table
-                .insert_column(i as i64, label, ListColumnFormat::Left, 80);
-        }
-        for (i, row) in rows.iter().enumerate() {
-            for (j, (field, _, _)) in columns.iter().enumerate() {
-                let text =
-                    data::cell_money(row, field, crate::desktop::squad_money::Money::state(state));
-                if j == 0 {
-                    self.table.insert_item(i as i64, &text, None);
-                } else {
-                    self.table
-                        .set_item_text_by_column(i as i64, j as i32, &text);
-                }
-            }
-            if i % 2 == 1 {
-                self.table
-                    .set_item_background_colour(i as i64, &theme::theme().table_row_alt);
-            }
-        }
-        self.rows.replace(rows.clone());
-        self.table.thaw();
         let total = value["total"]
             .as_u64()
             .or_else(|| value["pagination"]["total"].as_u64());
@@ -611,6 +612,10 @@ impl Workspace {
     }
     fn fit_columns(&self) {
         let columns = data::columns(&self.key.borrow());
+        // A resize can arrive while the previous or a partially built schema is installed.
+        if columns.is_empty() || self.table.get_column_count() != columns.len() as i32 {
+            return;
+        }
         let width = (self.table.get_client_size().width - 4).max(1);
         let weights = columns.iter().map(|c| c.2).sum::<i32>().max(1);
         let mut used = 0;
@@ -727,6 +732,51 @@ mod tests {
             frame.destroy();
         }).unwrap();
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn account_list_waits_for_new_columns_before_resizing() {
+        wxdragon::app::render_offscreen(|| {
+            theme::init(theme::ThemeMode::Light);
+            let frame = Frame::builder().with_title("hidden account tables").build();
+            let view = Workspace::new(&frame);
+            let layout = BoxSizer::builder(Orientation::Vertical).build();
+            layout.add(&view.page, 1, SizerFlag::Expand, 0);
+            frame.set_sizer(layout, false);
+            frame.set_client_size(visual::dip_size(&frame, 1000, 700));
+            frame.layout();
+
+            let state = serde_json::json!({"menus":[
+                {"id":"keys","label":"API 密钥"},
+                {"id":"usage","label":"使用记录"}
+            ]});
+            let records = serde_json::json!({"items":[{"id":1,"name":"synthetic","model":"synthetic"}]});
+
+            view.loading("keys", &state);
+            assert_eq!(view.table.get_column_count(), 0);
+            view.fit_columns();
+            view.render("keys", &state, &records, 0);
+            assert_eq!(view.table.get_column_count(), 7);
+            assert!(view.table.is_shown());
+
+            view.loading("usage", &state);
+            view.render("usage", &state, &records, 0);
+            view.loading("keys", &state);
+            assert_eq!(view.table.get_column_count(), 5);
+            assert!(view.table.set_column_width(0, 37));
+            view.fit_columns();
+            assert_eq!(view.table.get_column_width(0), 37);
+
+            view.render("keys", &state, &records, 0);
+            assert_eq!(view.table.get_column_count(), 7);
+            assert_eq!(view.table.get_item_count(), 1);
+            assert!(view.table.get_column_width(0) > 80);
+            assert!(!frame.is_shown());
+            frame.destroy();
+        })
+        .unwrap();
+    }
+
     #[test]
     fn fresh_checkout_rejects_price_fee_method_and_plan_changes_before_any_write() {
         use serde_json::json;

@@ -10,8 +10,11 @@ import uuid
 ROOT = binascii.unhexlify("HUB_DIRECTORY_HEX").decode("utf-8")
 LAUNCH_ID = "HUB_LAUNCH_ID"
 CHECKS = dict(json.loads('HUB_BUILTIN_CHECKS'))
-EXTRAS = frozenset(json.loads('HUB_EXTRA_COMMANDS'))
-FLAGS = dict(json.loads('HUB_CHECK_FLAGS'))
+LEGACY_EXTRAS = frozenset(json.loads('HUB_EXTRA_COMMANDS'))
+LEGACY_FLAGS = dict(json.loads('HUB_CHECK_FLAGS'))
+CUSTOM_PREFIX = "custom:"
+MAX_COMMAND_BYTES = 1024
+MAX_REQUEST_BYTES = 65536
 AUTH = re.compile(r"(password|passphrase|verification code|one-time|otp|密码|口令|验证码|密碼|驗證碼)", re.I)
 PROMPT = re.compile(r"[#$%]\s*$")
 REQUEST_ID = re.compile(r"request-([0-9a-f-]{36})\.json$")
@@ -97,13 +100,30 @@ def consume_launch():
     return False
 
 
-def extra_allowed(key):
-    if key in EXTRAS:
+def legacy_extra_allowed(key):
+    if key in LEGACY_EXTRAS:
         return True
     name, separator, args = key.partition(" ")
-    return bool(separator and len(key) <= 96 and name in FLAGS and all(
-        len(arg) > 1 and arg.startswith("-") and all(c in FLAGS[name] for c in arg[1:])
+    return bool(separator and len(key) <= 96 and name in LEGACY_FLAGS and all(
+        len(arg) > 1 and arg.startswith("-") and all(c in LEGACY_FLAGS[name] for c in arg[1:])
         for arg in args.split(" ")))
+
+
+def reserved_key(key):
+    return key == "screen" or key in CHECKS or key.startswith(CUSTOM_PREFIX)
+
+
+def extra_command(key):
+    if key.startswith(CUSTOM_PREFIX):
+        key = key[len(CUSTOM_PREFIX):]
+        if not reserved_key(key):
+            return None
+    elif reserved_key(key):
+        return None
+    if (not key or key.strip() != key or len(key.encode("utf-8")) > MAX_COMMAND_BYTES
+            or any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in ";；\u2028\u2029" for c in key)):
+        return None
+    return key
 
 
 def check_rule(key):
@@ -115,8 +135,14 @@ def check_rule(key):
                 isinstance(p.get(k), list) and all(isinstance(s, str) for s in p[k])
                 for k in ("approved", "extra")):
             return command, False
-        if key in p["extra"] and extra_allowed(key):
-            command = key
+        custom_checks = p.get("custom_checks", False)
+        if not isinstance(custom_checks, bool):
+            return command, False
+        if key in p["extra"]:
+            if custom_checks:
+                command = command or extra_command(key)
+            elif legacy_extra_allowed(key):
+                command = key
         return command, bool(command) and key in p["approved"]
     except FileNotFoundError:
         if command:
@@ -131,8 +157,11 @@ def check_rule(key):
 
 
 def do_request(path, target, prompt):
-    with open(path, "r", encoding="utf-8") as handle:
-        request = json.loads(handle.read(1024))
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_REQUEST_BYTES + 1)
+    if len(raw) > MAX_REQUEST_BYTES:
+        return {"ok": False, "message": "巡检请求过长。"}
+    request = json.loads(raw.decode("utf-8"))
     expiry = int(request["expires"])
     operation = request["operation"]
     if clock() >= expiry or connected() != target:
@@ -153,7 +182,7 @@ def do_request(path, target, prompt):
     if not (preapproved or approved_once):
         if via_client:
             return {"ok": False, "message": "巡检授权已更改。请在客户端重新发起这条巡检。"}
-        if not confirm("目标：%s:%s\n\n在当前标签页运行这条只读命令？\n\n%s" % (target[0], target[1], cmd)):
+        if not confirm("目标：%s:%s\n\n在当前标签页运行这条巡检命令？\n\n%s" % (target[0], target[1], cmd)):
             return {"ok": False, "message": "你在 Xshell 中拒绝了本次命令。"}
         # An optional command might have been removed while the dialog was open.
         if check_rule(operation)[0] != cmd:
@@ -197,7 +226,7 @@ def Main():
         while connected() == target:
             now = clock()
             if now - published >= 1000:
-                put(heartbeat, {"updated": now, "connected": True, "clientConfirmation": True, "batchChecks": True, "host": target[0], "port": target[1],
+                put(heartbeat, {"updated": now, "connected": True, "clientConfirmation": True, "batchChecks": True, "customChecks": True, "host": target[0], "port": target[1],
                                 "tab": str(xsh.Session.TabText)[:160]})
                 published = now
             for filename in sorted(os.listdir(directory)):

@@ -705,6 +705,29 @@ fn daemon_manager_log(message: impl AsRef<str>) {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub(super) fn write_client_restart_log(message: impl AsRef<str>) {
+    use std::sync::OnceLock;
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    static WRITER: Mutex<()> = Mutex::new(());
+    let path = PATH.get_or_init(|| {
+        daemon_startup_log_path().with_file_name(crate::diagnostics_export::CLIENT_RESTART_LOG)
+    });
+    let _guard = WRITER.lock().unwrap_or_else(|error| error.into_inner());
+    let _ = append_client_restart_event(path, message.as_ref());
+}
+
+#[cfg(target_os = "windows")]
+fn append_client_restart_event(path: &Path, event: &str) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    crate::chain_log::rotate_if_large(path, 256 * 1024)?;
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    file.write_all(format!("[ts_ms={}] {event}\n", now_ms()).as_bytes())?;
+    Ok(())
+}
+
 fn daemon_startup_log_path() -> PathBuf {
     let config_path = daemon_config_path().unwrap_or_else(app_support_config_path);
     daemon_startup_log_path_for_config_path(&config_path)
@@ -822,6 +845,30 @@ pub(super) fn hide_command_window(_command: &mut Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn restart_events_share_a_diagnostic_reference_without_the_service_logger() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root
+            .path()
+            .join("logs")
+            .join(crate::diagnostics_export::CLIENT_RESTART_LOG);
+        let reference = uuid::Uuid::new_v4();
+        for event in ["prompt", "observation", "choice"] {
+            append_client_restart_event(
+                &path,
+                &format!("[codex_client_restart] event={event} attempt={reference}"),
+            )
+            .unwrap();
+        }
+        let log = std::fs::read_to_string(path).unwrap();
+        assert_eq!(log.lines().count(), 3);
+        assert!(
+            log.lines()
+                .all(|line| line.starts_with("[ts_ms=") && line.ends_with(&reference.to_string()))
+        );
+    }
 
     #[test]
     fn daemon_startup_log_follows_relative_state_path() {

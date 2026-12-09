@@ -33,6 +33,8 @@ type Slot = Arc<Mutex<Vec<ClientUpdate>>>;
 pub(super) struct ClientPage {
     pub page: Panel,
     pub launch: Button,
+    #[cfg(windows)]
+    pub(super) action_status: StaticText,
     pub reload: Button,
     pub model_host: Panel,
     pub settings_host: Panel,
@@ -179,6 +181,8 @@ impl ClientPage {
         let ui = Self {
             page,
             launch: open,
+            #[cfg(windows)]
+            action_status,
             reload,
             model_host,
             skills_host: hosts[0],
@@ -756,7 +760,14 @@ impl ClientPage {
         let id = self
             .selected()
             .and_then(|r| r["id"].as_str().map(str::to_string));
-        if *self.editing_id.borrow() != id {
+        let draft_choices_changed = self.editing_snapshot.borrow().as_ref().is_some_and(
+            |(row, view)| {
+                let current = self.models.borrow();
+                row["draft"] == true
+                    && (view["targets"] != current["targets"] || view["sources"] != current["sources"])
+            },
+        );
+        if *self.editing_id.borrow() != id || draft_choices_changed {
             self.fill_model();
         }
         if let Some(fields) = &self.model_fields {
@@ -810,12 +821,14 @@ impl ClientPage {
             .and_then(|i| self.rows.borrow().get(i as usize).cloned())
     }
     fn fill_model(&self) {
-        if let (Some((mut previous, view)), Some(fields)) =
+        if let (Some((mut previous, _)), Some(fields)) =
             (self.editing_snapshot.borrow().clone(), &self.model_fields)
         {
             if previous["draft"] == true {
                 previous["draftFields"] = fields.draft_snapshot();
-                *self.draft.borrow_mut() = Some((previous.clone(), view));
+                if let Some((row, _)) = self.draft.borrow_mut().as_mut() {
+                    *row = previous.clone();
+                }
                 if let Some(row) = self
                     .rows
                     .borrow_mut()
@@ -828,7 +841,25 @@ impl ClientPage {
         }
         let row = self.selected();
         *self.editing_snapshot.borrow_mut() = if row.as_ref().is_some_and(|r| r["draft"] == true) {
-            self.draft.borrow().clone()
+            let current = self.models.borrow();
+            self.draft.borrow_mut().as_mut().map(|(row, base)| {
+                // A catalog refresh can advance an additive draft. Keep the
+                // old guard if the observed client entries or targets changed.
+                if base["revision"] == current["revision"]
+                    || (base["sources"] != current["sources"]
+                        && base["targets"] == current["targets"]
+                        && same_saved_model_rows(&base["copies"], &current["copies"])
+                        && current["revision"].is_string())
+                {
+                    *base = current.clone();
+                }
+                let mut view = current.clone();
+                view["revision"] = base["revision"].clone();
+                if let Some(fields) = &self.model_fields {
+                    fields.prepare_draft(&view, self.id);
+                }
+                (row.clone(), view)
+            })
         } else {
             row.as_ref()
                 .map(|r| (r.clone(), self.models.borrow().clone()))
@@ -850,7 +881,12 @@ impl ClientPage {
             if let Some(row) = row.as_ref().filter(|r| r["draft"] == true) {
                 fields.restore_draft(&row["draftFields"]);
             }
-            fields.reload.hide();
+            fields.reload.show(
+                self.editing_snapshot
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(_, view)| view["revision"] != self.models.borrow()["revision"]),
+            );
         }
         if self.id == ClientId::Codex {
             self.model_view
@@ -871,9 +907,6 @@ impl ClientPage {
         if let Some(mut row) = self.selected().filter(|r| r["draft"] == true) {
             let view = self.models.borrow().clone();
             row.as_object_mut().unwrap().remove("draftFields");
-            if let Some(fields) = &self.model_fields {
-                fields.prepare_draft(&view, self.id);
-            }
             if let Some(current) = self
                 .rows
                 .borrow_mut()
@@ -943,11 +976,6 @@ impl ClientPage {
         }
         let view = self.models.borrow().clone();
         let row = json!({"id":"__draft__","draft":true,"label":"新建模型","model":"新建模型","capabilities":{}});
-        if let Some(fields) = &self.model_fields
-            && self.id != ClientId::Codex
-        {
-            fields.prepare_draft(&view, self.id);
-        }
         *self.draft.borrow_mut() = Some((row, view));
         self.render();
         self.model_list
@@ -1329,7 +1357,7 @@ pub(super) fn review_inline_draft(frame: &Frame, shell: &Shell, id: ClientId) {
         super::text::GuiText::new(super::text::GuiLocale::ZhCn),
     );
     let ui = ClientPage::new(shell, id, *frame, api);
-    let view = json!({"revision":"original-revision","targets":[{"id":"synthetic-target","client":id.key(),"label":"合成位置","modelMode":if id==ClientId::WebStorm {"acp"}else{"gateway"}}],"sources":[{"routeId":"source-a","name":"合成渠道","enabled":true,"models":["gpt-6","gpt-5.6"]}],"codexVisibleModels":["gpt-6"],"copies":if id == ClientId::Codex {json!([])} else {json!([{"id":"saved-entry","client":id.key(),"model":"gpt-6","label":"已有模型","sourceRoute":"source-a","targetId":"synthetic-target","using":true,"capabilities":{}}])}});
+    let view = json!({"revision":"original-revision","targets":[{"id":"synthetic-target","client":id.key(),"label":"合成位置","modelMode":if id==ClientId::WebStorm {"acp"}else{"gateway"}}],"sources":[{"routeId":"source-a","name":"合成渠道","enabled":true,"models":["gpt-6","gpt-5.6"]}],"codexVisibleModels":["gpt-6"],"copies":if id == ClientId::Codex {json!([])} else {json!([{"id":"saved-entry","client":id.key(),"model":"gpt-6","label":"已有模型","sourceRoute":"source-a","targetId":"synthetic-target","using":true,"sourceChanged":false,"capabilities":{}}])}});
     *ui.models.borrow_mut() = view;
     if id == ClientId::Codex {
         let tab = super::codex_tab::create_with_settings(
@@ -1441,7 +1469,7 @@ pub(super) fn review_inline_draft(frame: &Frame, shell: &Shell, id: ClientId) {
         super::native_model_review::click(&ui.model_view.add);
         assert_eq!(ui.rows.borrow().len(), 2);
         assert_eq!(ui.selected().unwrap()["draft"], true);
-        fields.restore_draft(&json!({"source":0,"model":0,"label":"我的模型","context":"200000","output":"16000","efforts":"max","image":1,"protocol":2,"parameters":false}));
+        fields.restore_draft(&json!({"source":"source-a","model":"gpt-5.6","label":"我的模型","context":"200000","output":"16000","efforts":"max","image":1,"protocol":2,"parameters":false}));
         super::native_model_review::click(
             &ui.model_list.find_window_by_name("client-model-0").unwrap(),
         );
@@ -1451,7 +1479,7 @@ pub(super) fn review_inline_draft(frame: &Frame, shell: &Shell, id: ClientId) {
         }
         super::native_model_review::click(&ui.model_view.add);
         assert_eq!(fields.draft_snapshot()["label"], "我的模型");
-        assert_eq!(fields.draft_snapshot()["model"], 0);
+        assert_eq!(fields.draft_snapshot()["model"], "gpt-5.6");
         assert_eq!(fields.draft_snapshot()["context"], "200000");
         ui.models.borrow_mut()["revision"] = "external-change".into();
         ui.render();
@@ -1472,6 +1500,54 @@ pub(super) fn review_inline_draft(frame: &Frame, shell: &Shell, id: ClientId) {
         ui.models.borrow_mut()["revision"] = "original-revision".into();
     }
     super::native_model_review::click(&ui.model_view.add);
+    fields.restore_draft(&json!({"target":"synthetic-target","source":"source-a","model":"gpt-5.6","label":"我的模型"}));
+    {
+        let mut view = ui.models.borrow_mut();
+        view["sources"].as_array_mut().unwrap().insert(0, json!({
+            "routeId":"source-b","name":"另一渠道","enabled":true,"models":["other-model"]
+        }));
+        view["sources"][1]["models"] = json!(["gpt-6", "gpt-5.6", "discovered-model"]);
+        view["copies"][0]["sourceChanged"] = true.into();
+        view["revision"] = "catalog-refresh".into();
+    }
+    ui.render();
+    let (row, snapshot) = ui.editing_snapshot.borrow().clone().unwrap();
+    let body = fields.body(&row, &snapshot, id).unwrap();
+    assert_eq!(body["sourceRoute"], "source-a");
+    assert_eq!(body["targetId"], "synthetic-target");
+    assert_eq!(body["model"], "gpt-5.6");
+    assert_eq!(body["label"], "我的模型");
+    assert_eq!(body["revision"], "catalog-refresh");
+
+    super::native_model_review::click(
+        &ui.model_list.find_window_by_name("client-model-0").unwrap(),
+    );
+    {
+        let mut view = ui.models.borrow_mut();
+        view["sources"][1]["models"] = json!(["gpt-6", "discovered-model"]);
+        view["revision"] = "catalog-removal".into();
+    }
+    ui.render();
+    super::native_model_review::click(&ui.model_view.add);
+    assert!(fields.draft_snapshot()["model"].is_null());
+    assert_eq!(fields.draft_snapshot()["label"], "我的模型");
+    let (row, snapshot) = ui.editing_snapshot.borrow().clone().unwrap();
+    assert!(fields.body(&row, &snapshot, id).is_err());
+    fields.restore_draft(&json!({"model":"discovered-model","label":"我的模型"}));
+    let body = fields.body(&row, &snapshot, id).unwrap();
+    assert_eq!(body["model"], "discovered-model");
+    assert_eq!(body["revision"], "catalog-removal");
+
+    {
+        let mut view = ui.models.borrow_mut();
+        view["copies"][0]["label"] = "另存的名称".into();
+        view["sources"][1]["models"] = json!(["discovered-model", "newer-model"]);
+        view["revision"] = "concurrent-client-change".into();
+    }
+    ui.render();
+    assert!(fields.reload.is_shown());
+    let (row, snapshot) = ui.editing_snapshot.borrow().clone().unwrap();
+    assert_eq!(fields.body(&row, &snapshot, id).unwrap()["revision"], "catalog-removal");
     frame.layout();
     ui.model_view.show_draft(true);
     assert!(!ui.model_view.back.is_shown());
@@ -1489,6 +1565,27 @@ pub(super) fn review_inline_draft(frame: &Frame, shell: &Shell, id: ClientId) {
     assert!(fields.page.get_virtual_size().height <= viewport.height + fields.page.from_dip(2));
     // No timer or network action is started: this uses synthetic in-memory state.
 }
+fn same_saved_model_rows(before: &Value, after: &Value) -> bool {
+    if before == after {
+        return true;
+    }
+    let (Some(before), Some(after)) = (before.as_array(), after.as_array()) else {
+        return false;
+    };
+    before.len() == after.len()
+        && before.iter().zip(after).all(|(old, new)| {
+            let (Some(old), Some(new)) = (old.as_object(), new.as_object()) else {
+                return false;
+            };
+            // Refreshing the original channel can change this derived flag
+            // without changing the client's saved entry.
+            old.len() == new.len()
+                && old
+                    .iter()
+                    .all(|(key, value)| key == "sourceChanged" || new.get(key) == Some(value))
+        })
+}
+
 fn source_label(source: &Value) -> String {
     let name = source["name"].as_str().unwrap_or("来源");
     if let Some(client) = ClientId::ALL.iter().find(|c| source["client"] == c.key()) {

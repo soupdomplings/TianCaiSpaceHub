@@ -1,5 +1,19 @@
 # TianCaiSpaceHub 文档总入口
 
+[V1.0.68 正式版交付](releases/v1.0.68.md) · [客户端模型草稿刷新](customizations/desktop-client-adapters.md#新建模型草稿跟随渠道更新v1068) · [从 V1.0.67 检查更新](customizations/desktop-and-packaging.md#hub-正式版更新)。
+
+[V1.0.67 Windows 本地测试](releases/v1.0.67.md)：[Hub 正式版更新](customizations/desktop-and-packaging.md#hub-正式版更新)，自动检查 GitHub Latest，确认后下载并校验安装包。
+
+[V1.0.66 Windows 本地测试](releases/v1.0.66.md)：[Xshell 自定义巡检与 Agent 验证](customizations/xshellb-mcp.md)、模型页按钮精简和小分队列表修复。
+
+[Windows 完全退出 ChatGPT](customizations/codex-startup-repair.md)
+
+[V1.0.64 微信小程序手机连接码](releases/v1.0.64.md) · [手机配对与自建部署](customizations/wechat-mini.md)。
+
+[V1.0.63 从增强启动重启 ChatGPT](releases/v1.0.63.md) · [操作说明](customizations/codex-startup-repair.md)。
+
+[V1.0.62 Windows 主窗口最大化与还原](releases/v1.0.62.md) · [标题栏操作](development/desktop-visual-system.md)。
+
 [V1.0.61 会话移动、项目修复和首次保存模型](releases/v1.0.61.md) · [会话移动](customizations/codex-history-recovery.md) · [项目恢复](customizations/codex-partial-project-recovery.md) · [可见模型](dynamic-codex-models.zh-CN.md)。
 
 [V1.0.60 桌面设置与天才搭档使用帮助](releases/v1.0.60.md) · [设置页面布局](development/desktop-visual-system.md) · [Windows 登录启动](customizations/desktop-and-packaging.md) · [搭档常见问题](customizations/genius-buddy.md)。
@@ -32,7 +46,7 @@
 
 [V1.0.45 Windows 本地测试](releases/v1.0.45.md)：远程新建和读取 Codex 会话、授权位置、目标目录选择及 Hub 浮层滚动。
 
-[XshellB-MCP](customizations/xshellb-mcp.md)：在 Windows Hub 为本机客户端配置桥接，接入已登录的 Xshell 8 标签页；实机待验收。
+[XshellB-MCP](customizations/xshellb-mcp.md)：在 Windows Hub 配置本机 Agent、验证 Xshell 8 标签页接入并设置自定义巡检；本轮实机待验收。
 
 [V1.0.44 Windows 本地试用](releases/v1.0.44.md)：概览取消「工作台」页签；顶栏只显示实际位置、本机服务、账户及系统按钮。
 

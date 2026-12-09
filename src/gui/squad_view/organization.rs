@@ -349,7 +349,10 @@ impl Organization {
         self.panel.layout();
     }
     pub fn fit_columns(&self) {
-        let n = self.table.get_column_count().max(1);
+        let n = self.table.get_column_count();
+        if n == 0 {
+            return;
+        }
         let width = (self.table.get_client_size().width - 4).max(n);
         let mut used = 0;
         for i in 0..n {

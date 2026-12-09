@@ -837,9 +837,7 @@ pub(super) fn apply_result(
                     .iter()
                     .any(|entry| entry.entry_id == editor.entry_id)
             });
-            if rebase || (tab.draft.borrow().is_none() && preserved.is_none()) {
-                tab.state.borrow_mut().providers = providers;
-            }
+            tab.state.borrow_mut().providers = providers;
             if rebase {
                 if let Some(draft) = tab.draft.borrow_mut().as_mut() {
                     draft.revision = status.revision.clone();
@@ -1131,7 +1129,8 @@ fn apply_status(
     };
     tab.provider
         .set_selection(selected.map(|index| index as u32 + 1).unwrap_or(0));
-    let allow_default_model = use_saved_selection
+    let allow_default_model = draft.is_none()
+        && use_saved_selection
         && tab
             .state
             .borrow()
@@ -1233,6 +1232,7 @@ fn show_configuration_status(tab: &GmClawTab, text: GuiText, status: &GmClawConf
 fn apply_model_choices(tab: &GmClawTab, text: GuiText, allow_default: bool) {
     let provider = selected_provider(tab);
     let preferred = tab.state.borrow().preferred_model.clone();
+    let preserve_missing = !is_draft(tab);
     tab.model.clear();
     if let Some(provider) = provider {
         for model in &provider.models {
@@ -1250,13 +1250,15 @@ fn apply_model_choices(tab: &GmClawTab, text: GuiText, allow_default: bool) {
             tab.model.set_selection(index as u32);
             tab.model.set_value(&provider.models[index]);
             tab.state.borrow_mut().preferred_model = Some(provider.models[index].clone());
-        } else if let Some(model) = preferred.filter(|model| !model.is_empty()) {
+        } else if let Some(model) = preferred.filter(|model| preserve_missing && !model.is_empty()) {
             // Preserve a saved model removed from the channel without silently replacing it.
             tab.model.append(&model);
             tab.model.set_selection(provider.models.len() as u32);
             tab.model.set_value(&model);
+        } else {
+            tab.model.clear_selection();
         }
-    } else if let Some(model) = preferred.filter(|model| !model.is_empty()) {
+    } else if let Some(model) = preferred.filter(|model| preserve_missing && !model.is_empty()) {
         tab.model.append(&model);
         tab.model.set_selection(0);
         tab.model.set_value(&model);
@@ -1835,23 +1837,48 @@ pub(super) fn review_inline_draft(
     assert_eq!(copy["tiangong"]["temperature"], 0.35);
     assert_eq!(copy["tiangong"]["parameters"]["reasoningEffort"], "max");
     let mut latest = tab.state.borrow().status.clone().unwrap();
-    latest.revision = "later-external-revision".into();
+    copy_config.revision = Some("refreshed-source-revision".into());
+    copy_config.ai_gateway.providers[0].models.insert(0, "gpt-6-astra".into());
     apply_result(
         &tab,
         frame,
         text,
         &review_api,
         &review_tx,
-        GmClawActionResult::Refresh(Ok((vec![], latest.clone(), serde_json::Value::Null)), false),
+        GmClawActionResult::Refresh(
+            Ok((provider_options_with_copies(&copy_config), latest.clone(), serde_json::Value::Null)),
+            false,
+        ),
     );
+    let request = build_request(&tab, text).unwrap();
+    assert_eq!(request.source_provider, source.name);
+    assert_eq!(request.model, "gpt-6");
+    assert_eq!(request.max_tokens, 32768);
+    assert_eq!(tab.model.get_string(0).as_deref(), Some("gpt-6-astra"));
+    assert_eq!(copy_request(&tab, &request).unwrap()["revision"], "refreshed-source-revision");
+
+    latest.revision = "later-external-revision".into();
+    copy_config.ai_gateway.providers[0].models.retain(|m| m != "gpt-6");
+    apply_result(
+        &tab,
+        frame,
+        text,
+        &review_api,
+        &review_tx,
+        GmClawActionResult::Refresh(
+            Ok((provider_options_with_copies(&copy_config), latest.clone(), serde_json::Value::Null)),
+            false,
+        ),
+    );
+    assert!(tab.model.get_selection().is_none());
+    assert_eq!(tab.model.get_count(), 1);
+    assert!(build_request(&tab, text).is_err());
+    tab.model.set_selection(0);
     assert_eq!(
         build_request(&tab, text).unwrap().revision,
         "original-revision"
     );
-    assert_eq!(
-        copy_request(&tab, &build_request(&tab, text).unwrap()).unwrap()["revision"],
-        "original-source-revision"
-    );
+    capture_draft(&tab);
     tab.state.borrow_mut().fresh = false;
     update_controls(&tab);
     assert!(tab.reload_button.is_shown());

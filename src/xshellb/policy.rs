@@ -5,13 +5,13 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
 
-pub(crate) const EXTRAS: &[&str] = &[
+const LEGACY_EXTRAS: &[&str] = &[
     "ls", "ls -l", "ls -a", "ls -la", "ls -al", "ls -lh", "ls -lah", "uname -s", "uname -r",
     "uname -m", "whoami", "date",
 ];
-const SIMPLE: &[&str] = &["arch", "nproc", "nproc --all", "df", "free", "uname"];
-// Short switches with no operands. The Xshell script receives this same table.
-pub(super) const FLAGS: &[(&str, &str)] = &[
+const LEGACY_SIMPLE: &[&str] = &["arch", "nproc", "nproc --all", "df", "free", "uname"];
+// Only for old saved policies and running scripts. New policies use exact user entries.
+pub(super) const LEGACY_FLAGS: &[(&str, &str)] = &[
     ("ls", "1alhSt"),
     ("df", "hHTiPk"),
     ("free", "bhkmgtw"),
@@ -22,8 +22,8 @@ pub(super) const FLAGS: &[(&str, &str)] = &[
     ("uptime", "ps"),
 ];
 
-fn extra_allowed(command: &str) -> bool {
-    if EXTRAS.contains(&command) || SIMPLE.contains(&command) {
+fn legacy_extra_allowed(command: &str) -> bool {
+    if LEGACY_EXTRAS.contains(&command) || LEGACY_SIMPLE.contains(&command) {
         return true;
     }
     if command.len() > 96 {
@@ -32,7 +32,7 @@ fn extra_allowed(command: &str) -> bool {
     let Some((name, tail)) = command.split_once(' ') else {
         return false;
     };
-    let Some((_, flags)) = FLAGS.iter().find(|(family, _)| *family == name) else {
+    let Some((_, flags)) = LEGACY_FLAGS.iter().find(|(family, _)| *family == name) else {
         return false;
     };
     tail.split(' ').all(|arg| {
@@ -42,39 +42,56 @@ fn extra_allowed(command: &str) -> bool {
 }
 const FILE: &str = "check-policy.json";
 const LEGACY: &str = "approve-built-in-checks";
+const CUSTOM_PREFIX: &str = "custom:";
+const MAX_COMMAND_BYTES: usize = 1024;
 
 #[cfg(feature = "gui")]
-pub(super) fn catalog_commands() -> Vec<&'static str> {
-    EXTRAS.iter().chain(SIMPLE.iter()).copied().collect()
+pub(super) fn legacy_catalog_commands() -> Vec<&'static str> {
+    LEGACY_EXTRAS
+        .iter()
+        .chain(LEGACY_SIMPLE.iter())
+        .copied()
+        .collect()
 }
 
-#[cfg(feature = "gui")]
-pub(crate) fn supported_commands() -> String {
-    let builtin = CHECKS
-        .iter()
-        .map(|(_, c)| *c)
-        .collect::<Vec<_>>()
-        .join("；");
-    let extra = catalog_commands().join("；");
-    let flags = FLAGS
-        .iter()
-        .map(|(name, opts)| format!("{name}：{opts}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!(
-        "内置命令：{builtin}\n\n其他只读命令：{extra}\n\n下列命令也支持组合短选项，例如 free -m、uname -a、df -hT。可用选项：\n{flags}"
-    )
+pub(super) fn legacy_script_supports(key: &str, batch: bool) -> bool {
+    builtin(key).is_some()
+        || if batch {
+            legacy_extra_allowed(key)
+        } else {
+            LEGACY_EXTRAS.contains(&key)
+        }
 }
 
-#[cfg(feature = "gui")]
-pub(crate) fn builtin_checks() -> &'static [(&'static str, &'static str)] {
-    CHECKS
+fn reserved_key(value: &str) -> bool {
+    value == "screen" || builtin(value).is_some() || value.starts_with(CUSTOM_PREFIX)
+}
+
+fn valid_command(command: &str) -> bool {
+    !command.is_empty()
+        && command.len() <= MAX_COMMAND_BYTES
+        && command.trim() == command
+        && !command
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ';' | '；' | '\u{2028}' | '\u{2029}'))
+}
+
+fn extra_command(key: &str) -> Option<&str> {
+    let command = match key.strip_prefix(CUSTOM_PREFIX) {
+        Some(command) if reserved_key(command) => command,
+        None if !reserved_key(key) => key,
+        _ => return None,
+    };
+    valid_command(command).then_some(command)
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Policy {
     pub(crate) approved: BTreeSet<String>,
-    pub(crate) extra: BTreeSet<String>,
+    extra: BTreeSet<String>,
+    // An old setting must not gain permissions for entries its writer rejected.
+    #[serde(default)]
+    custom_checks: bool,
 }
 
 fn builtin(key: &str) -> Option<&'static str> {
@@ -85,17 +102,27 @@ fn builtin(key: &str) -> Option<&'static str> {
 }
 
 impl Policy {
+    pub(super) fn command<'a>(&self, key: &'a str) -> Option<&'a str> {
+        builtin(key).or_else(|| {
+            if self.extra.contains(key) {
+                extra_command(key)
+            } else {
+                None
+            }
+        })
+    }
+
     #[cfg(feature = "gui")]
     pub(crate) fn batch_display(&self) -> (String, String) {
         (
             self.approved
                 .iter()
-                .map(|k| builtin(k).unwrap_or(k))
+                .filter_map(|k| self.command(k))
                 .collect::<Vec<_>>()
                 .join("; "),
             self.extra
                 .difference(&self.approved)
-                .map(String::as_str)
+                .filter_map(|k| extra_command(k))
                 .collect::<Vec<_>>()
                 .join("; "),
         )
@@ -103,37 +130,39 @@ impl Policy {
 
     #[cfg(feature = "gui")]
     pub(crate) fn from_batch(auto: &str, ask: &str) -> Result<Self> {
-        let mut next = Self::default();
-        let mut unknown = Vec::new();
-        for (field, approved) in [(ask, false), (auto, true)] {
-            for raw in field.split([';', '；', '\r', '\n']) {
-                let cmd = raw
-                    .split([' ', '\t'])
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
+        let mut next = Self {
+            custom_checks: true,
+            ..Self::default()
+        };
+        for (name, field, approved) in [("自动同意", auto, true), ("每次询问", ask, false)]
+        {
+            for (index, raw) in field.split([';', '；', '\n']).enumerate() {
+                let cmd = raw.trim();
                 if cmd.is_empty() {
                     continue;
                 }
+                anyhow::ensure!(
+                    valid_command(cmd),
+                    "「{name}」第 {} 项含控制字符或超过 {MAX_COMMAND_BYTES} 字节，请修改后再保存。",
+                    index + 1
+                );
                 if let Some((key, _)) = CHECKS.iter().find(|(_, body)| *body == cmd) {
                     if approved {
                         next.approved.insert((*key).to_owned());
                     }
-                } else if extra_allowed(&cmd) {
-                    next.extra.insert(cmd.clone());
+                } else {
+                    let key = if reserved_key(cmd) {
+                        format!("{CUSTOM_PREFIX}{cmd}")
+                    } else {
+                        cmd.to_owned()
+                    };
+                    next.extra.insert(key.clone());
                     if approved {
-                        next.approved.insert(cmd);
+                        next.approved.insert(key);
                     }
-                } else if !unknown.contains(&cmd) {
-                    unknown.push(cmd);
                 }
             }
         }
-        anyhow::ensure!(
-            unknown.is_empty(),
-            "不支持这些巡检命令：{}。请修改后再保存。",
-            unknown.join("；")
-        );
         Ok(next)
     }
 
@@ -141,7 +170,14 @@ impl Policy {
         if let Some(bytes) = transaction::read(&root.join(FILE))? {
             let mut policy: Self =
                 serde_json::from_slice(&bytes).context("无法读取巡检命令设置")?;
-            policy.extra.retain(|k| extra_allowed(k));
+            let custom = policy.custom_checks;
+            policy.extra.retain(|k| {
+                if custom {
+                    extra_command(k).is_some()
+                } else {
+                    legacy_extra_allowed(k)
+                }
+            });
             policy
                 .approved
                 .retain(|k| builtin(k).is_some() || policy.extra.contains(k));
@@ -167,28 +203,10 @@ impl Policy {
         }
         transaction::atomic_write(&root.join(FILE), &serde_json::to_vec(self)?)
     }
-}
 
-pub(crate) fn preapproved(root: &Path, key: &str) -> bool {
-    Policy::load(root).is_ok_and(|p| p.approved.contains(key))
-}
-
-pub(crate) fn resolve_check(root: &Path, key: &str) -> Option<String> {
-    if let Some(command) = builtin(key) {
-        return Some(command.to_owned());
+    pub(super) fn extra_keys(&self) -> impl Iterator<Item = &str> {
+        self.extra.iter().map(String::as_str)
     }
-    if !extra_allowed(key) {
-        return None;
-    }
-    Policy::load(root).ok()?.extra.get(key).cloned()
-}
-
-pub(crate) fn enabled_extra_keys(root: &Path) -> Vec<String> {
-    Policy::load(root)
-        .unwrap_or_default()
-        .extra
-        .into_iter()
-        .collect()
 }
 
 #[cfg(test)]
@@ -198,35 +216,38 @@ mod tests {
 
     #[cfg(feature = "gui")]
     #[test]
-    fn mixed_batch_round_trips_exact_dispatch_and_keeps_preexisting_ask_only_rules() {
+    fn mixed_batch_preserves_exact_project_commands_and_ask_only_rules() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
+        let project = "./ops inspect \"web  service\" --format json";
         let p = Policy::from_batch(
-            "  pwd； df   -h;\r\nfree -m; uname -sr;free -m;",
-            "date; uname -sr",
+            &format!("  pwd； df -h;\r\n {project}; {project}; host; screen;"),
+            "systemctl status example.service --no-pager; host",
         )
         .unwrap();
         p.save(root).unwrap();
         let loaded = Policy::load(root).unwrap();
-        for key in ["directory", "disk", "free -m", "uname -sr"] {
-            assert!(preapproved(root, key));
+        for key in ["directory", "disk", project, "custom:host", "custom:screen"] {
+            assert!(loaded.approved.contains(key));
         }
-        assert!(!preapproved(root, "date"));
+        let ask = "systemctl status example.service --no-pager";
+        assert!(!loaded.approved.contains(ask));
+        assert_eq!(loaded.command(ask), Some(ask));
+        assert_eq!(loaded.command(project), Some(project));
+        assert_eq!(loaded.command("host"), Some("hostname"));
+        assert_eq!(loaded.command("custom:host"), Some("host"));
+        assert_eq!(loaded.command("custom:screen"), Some("screen"));
+        assert_eq!(loaded.command("screen"), None);
         assert_eq!(
-            resolve_check(root, "uname -sr").as_deref(),
-            Some("uname -sr")
+            loaded.command("./ops inspect \"web service\" --format json"),
+            None
         );
-        assert_eq!(resolve_check(root, "uname -a"), None);
         let (a, b) = loaded.batch_display();
         let again = Policy::from_batch(&a, &b).unwrap();
         assert_eq!(p.extra, again.extra);
         assert_eq!(p.approved, again.approved);
-        let err = Policy::from_batch("date; ls | wc; free -m; uname --foo", "")
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(err.contains("ls | wc") && err.contains("uname --foo"));
-        assert!(preapproved(root, "directory"));
+        assert!(Policy::from_batch("date; ls\x1b[3~", "").is_err());
+        assert!(Policy::from_batch(&"a".repeat(MAX_COMMAND_BYTES + 1), "").is_err());
     }
 
     #[test]
@@ -234,28 +255,31 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         fs::write(root.join(LEGACY), b"true").unwrap();
-        assert!(preapproved(root, "identity"));
-        assert_eq!(resolve_check(root, "ls -l"), None);
+        let legacy = Policy::load(root).unwrap();
+        assert!(legacy.approved.contains("identity"));
+        assert_eq!(legacy.command("ls -l"), None);
         fs::write(root.join(FILE), br#"{"approved":["host"]}"#).unwrap();
-        assert!(!preapproved(root, "identity"));
-        assert!(!preapproved(root, "host"));
-        assert_eq!(resolve_check(root, "host").as_deref(), Some("hostname"));
-        assert!(enabled_extra_keys(root).is_empty());
+        assert!(Policy::load(root).is_err());
+        let failed = Policy::load(root).unwrap_or_default();
+        assert!(failed.approved.is_empty());
+        assert_eq!(failed.command("host"), Some("hostname"));
+        assert!(failed.extra.is_empty());
     }
 
     #[test]
-    fn an_extra_must_be_an_exact_enabled_command_even_when_listed_as_approved() {
+    fn old_policy_does_not_grant_new_commands_and_approval_requires_registration() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         fs::write(root.join(FILE), br#"{"extra":["ls -l","date","ls -l /tmp","ls;pwd"],"approved":["date","whoami","ls;pwd","ls -l /tmp","directory"]}"#).unwrap();
-        assert_eq!(enabled_extra_keys(root), ["date", "ls -l"]);
-        assert_eq!(resolve_check(root, "ls -l").as_deref(), Some("ls -l"));
-        assert!(!preapproved(root, "ls -l"));
-        assert!(preapproved(root, "date"));
-        assert!(preapproved(root, "directory"));
+        let loaded = Policy::load(root).unwrap();
+        assert_eq!(loaded.extra_keys().collect::<Vec<_>>(), ["date", "ls -l"]);
+        assert_eq!(loaded.command("ls -l"), Some("ls -l"));
+        assert!(!loaded.approved.contains("ls -l"));
+        assert!(loaded.approved.contains("date"));
+        assert!(loaded.approved.contains("directory"));
         for key in ["whoami", "ls;pwd", "ls -l /tmp", "ls\npwd", ""] {
-            assert!(resolve_check(root, key).is_none());
-            assert!(!preapproved(root, key));
+            assert!(loaded.command(key).is_none());
+            assert!(!loaded.approved.contains(key));
         }
     }
 
@@ -269,7 +293,8 @@ mod tests {
         p.approved.remove("host");
         p.save(root).unwrap();
         assert_eq!(fs::read(root.join(LEGACY)).unwrap(), b"false");
-        assert!(!preapproved(root, "host"));
-        assert!(preapproved(root, "identity"));
+        let saved = Policy::load(root).unwrap();
+        assert!(!saved.approved.contains("host"));
+        assert!(saved.approved.contains("identity"));
     }
 }

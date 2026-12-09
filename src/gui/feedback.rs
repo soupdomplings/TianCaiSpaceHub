@@ -673,6 +673,16 @@ struct Prompt {
     close: Button,
 }
 fn build_prompt(parent: &dyn WxWidget, title: &str, message: &str, action: Option<&str>) -> Prompt {
+    build_prompt_with_cancel(parent, title, message, action, "取消")
+}
+
+fn build_prompt_with_cancel(
+    parent: &dyn WxWidget,
+    title: &str,
+    message: &str,
+    action: Option<&str>,
+    cancel: &str,
+) -> Prompt {
     let parent_size = parent.get_client_size();
     let width = parent
         .from_dip(600)
@@ -734,7 +744,7 @@ fn build_prompt(parent: &dyn WxWidget, title: &str, message: &str, action: Optio
     actions.add_stretch_spacer(1);
     let close = Button::builder(&dialog)
         .with_id(ID_CANCEL)
-        .with_label(if action.is_some() { "取消" } else { "关闭" })
+        .with_label(if action.is_some() { cancel } else { "关闭" })
         .build();
     close.on_click(move |_| dialog.end_modal(ID_CANCEL));
     actions.add(&close, 0, SizerFlag::Right, dialog.from_dip(8));
@@ -776,7 +786,17 @@ pub(super) fn information(parent: &dyn WxWidget, title: &str, message: &str) {
     details(parent, title, message);
 }
 pub(super) fn confirm(parent: &dyn WxWidget, title: &str, message: &str, action: &str) -> bool {
-    let prompt = build_prompt(parent, title, message, Some(action));
+    confirm_with_cancel(parent, title, message, action, "取消")
+}
+
+pub(super) fn confirm_with_cancel(
+    parent: &dyn WxWidget,
+    title: &str,
+    message: &str,
+    action: &str,
+    cancel: &str,
+) -> bool {
+    let prompt = build_prompt_with_cancel(parent, title, message, Some(action), cancel);
     let accepted = prompt.dialog.show_modal() == ID_OK;
     prompt.dialog.destroy();
     accepted

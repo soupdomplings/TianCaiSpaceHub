@@ -626,6 +626,9 @@ impl Choice {
         self.native.set_selection(i);
         self.update_label();
     }
+    pub fn clear_selection(&self) {
+        self.set_selection(u32::MAX); // wxNOT_FOUND (-1)
+    }
     pub fn get_selection(&self) -> Option<u32> {
         self.native.get_selection()
     }

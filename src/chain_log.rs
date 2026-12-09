@@ -168,7 +168,7 @@ fn should_flush(line: &str) -> bool {
         || lower.contains("timeout")
 }
 
-fn rotate_if_large(path: &Path, max_bytes: u64) -> anyhow::Result<()> {
+pub(crate) fn rotate_if_large(path: &Path, max_bytes: u64) -> anyhow::Result<()> {
     if max_bytes == 0 || !path.exists() {
         return Ok(());
     }

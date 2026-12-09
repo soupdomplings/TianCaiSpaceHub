@@ -1,4 +1,6 @@
 mod image_model;
+#[cfg(windows)]
+mod client_restart;
 
 use super::controls::Button;
 use crate::gui::controls::Choice;
@@ -18,7 +20,7 @@ use wxdragon::prelude::*;
 use crate::ai_gateway::config::AiGatewayConfig;
 use crate::config::LocalConnectionMode;
 
-use super::api::{ApiClient, ConfigureRequest, ModelListRefresh};
+use super::api::{ApiClient, ConfigureRequest, EnhancedLaunchError, ModelListRefresh};
 use super::text::GuiText;
 use super::theme;
 use super::widgets::card_section;
@@ -40,13 +42,13 @@ pub(super) struct CodexTab {
     clear_button: Button,
     session_history_button: Button,
     enhanced_launch_button: Button,
+    launch_pending: Rc<Cell<bool>>,
     startup_repair_button: Button,
     websocket_checkbox: CheckBox,
     websocket_enabled: Rc<Cell<bool>>,
     websocket_saving: Rc<Cell<bool>>,
     image_model: image_model::Picker,
     save_models_button: Button,
-    sync_models_button: Button,
     fetch_models_button: Button,
     model_provider: Choice,
     model_provider_names: Rc<RefCell<Vec<String>>>,
@@ -287,18 +289,13 @@ pub(super) fn create_with_settings(
     let save_models_button = Button::builder(&models_box)
         .with_label(text.save_codex_models())
         .build();
-    let sync_models_button = Button::builder(&models_box)
-        .with_label(text.sync_codex_models())
-        .build();
     let fetch_models_button = Button::builder(&models_box)
         .with_label(text.ai_gw_fetch_models())
         .build();
     fetch_models_button.enable(false);
     save_models_button.enable(false);
-    sync_models_button.enable(false);
     let models_actions = BoxSizer::builder(Orientation::Horizontal).build();
     models_actions.add_stretch_spacer(1);
-    models_actions.add(&sync_models_button, 0, SizerFlag::Right, 8);
     models_actions.add(&fetch_models_button, 0, SizerFlag::Right, 8);
     models_actions.add(&save_models_button, 0, SizerFlag::Right, 0);
     models_section.add_sizer(
@@ -324,13 +321,13 @@ pub(super) fn create_with_settings(
         clear_button,
         session_history_button,
         enhanced_launch_button,
+        launch_pending: Default::default(),
         startup_repair_button,
         websocket_checkbox,
         websocket_enabled: Rc::new(Cell::new(false)),
         websocket_saving: Rc::new(Cell::new(false)),
         image_model,
         save_models_button,
-        sync_models_button,
         fetch_models_button,
         model_provider,
         model_provider_names: Rc::new(RefCell::new(Vec::new())),
@@ -434,7 +431,6 @@ pub(super) fn bind_actions(
     image_model::bind(api, frame, tab, refresh, gui_tx, in_flight);
     bind_enhanced_launch_action(api, frame, tab, refresh, gui_tx, in_flight);
     bind_save_models_action(api, frame, tab, refresh, gui_tx, in_flight);
-    bind_sync_models_action(api, frame, tab, refresh, gui_tx, in_flight);
     bind_fetch_models_action(api, frame, tab, refresh, gui_tx, in_flight);
     bind_clear_action(api, frame, tab, refresh, gui_tx, in_flight);
     bind_session_history_action(api, frame, tab, refresh);
@@ -451,7 +447,6 @@ pub(super) fn set_actions_enabled(tab: &CodexTab, enabled: bool) {
 
 fn set_candidate_actions_enabled(tab: &CodexTab, enabled: bool) {
     let has_channel = !tab.model_provider_names.borrow().is_empty();
-    tab.sync_models_button.enable(enabled && has_channel);
     tab.fetch_models_button.enable(enabled && has_channel);
     tab.model_picker.enable(enabled);
 }
@@ -544,9 +539,12 @@ pub(super) fn same_model_set(left: &[String], right: &[String]) -> bool {
 pub(super) fn apply_pending_action(
     api: &ApiClient,
     tab: &CodexTab,
+    #[cfg(windows)] action_status: &StaticText,
     text: GuiText,
     frame: &Frame,
     refresh: &DashboardRefresh,
+    gui_tx: &UnboundedSender<super::GuiMessage>,
+    in_flight: &Arc<AtomicBool>,
     result: CodexActionResult,
 ) {
     if matches!(
@@ -558,10 +556,7 @@ pub(super) fn apply_pending_action(
     tab.inject_button.set_label(text.inject_codex_access());
     tab.clear_button.set_label(text.clear_codex_access());
     tab.save_models_button.set_label(text.save_codex_models());
-    tab.sync_models_button.set_label(text.sync_codex_models());
     tab.fetch_models_button.set_label(text.ai_gw_fetch_models());
-    tab.enhanced_launch_button
-        .set_label(text.codex_enhanced_launch());
     let service_enabled = tab.service_enabled.get();
     refresh_config_buttons(tab, service_enabled);
     tab.save_models_button.enable(service_enabled);
@@ -681,13 +676,6 @@ pub(super) fn apply_pending_action(
             show_error(frame, &message);
             force_dashboard_refresh(api, refresh);
         }
-        CodexActionResult::SyncModels(Ok(models)) => {
-            tab.model_picker.select_models(&models);
-            show_info(frame, &text.codex_models_synced(models.len()));
-        }
-        CodexActionResult::SyncModels(Err(err)) => {
-            show_error(frame, &err);
-        }
         CodexActionResult::FetchModels(provider, Ok(found)) => {
             if let Some(index) = tab
                 .model_provider_names
@@ -712,11 +700,55 @@ pub(super) fn apply_pending_action(
             show_error(frame, &err);
         }
         CodexActionResult::EnhancedLaunch(Ok(_)) => {
+            finish_launch_action(tab, in_flight);
             show_info(frame, text.codex_enhanced_launch_ready());
             force_dashboard_refresh(api, refresh);
         }
-        CodexActionResult::EnhancedLaunch(Err(err)) => {
+        CodexActionResult::EnhancedLaunch(Err(EnhancedLaunchError::CdpStartTimeout(detail))) => {
+            #[cfg(windows)]
+            {
+                let attempt = observe_quit_prompt("cdp_start_timeout");
+                let message = format!("{detail}\n\n{}", text.codex_quit_warning());
+                let title = format!("{} · {:08x}", text.codex_quit_timeout_title(), attempt.id.as_fields().0);
+                let confirmed = super::feedback::confirm(
+                    frame, &title, &message, text.codex_quit_action()
+                );
+                let choice = if confirmed { CloseChoice::Quit } else { CloseChoice::Cancel };
+                choice.log(attempt.id);
+                if confirmed {
+                    start_client_quit(tab, gui_tx, attempt);
+                    return;
+                }
+            }
+            #[cfg(not(windows))]
+            show_error(frame, &detail);
+            finish_launch_action(tab, in_flight);
+            force_dashboard_refresh(api, refresh);
+        }
+        CodexActionResult::EnhancedLaunch(Err(EnhancedLaunchError::Other(err))) => {
+            finish_launch_action(tab, in_flight);
             show_error(frame, &err);
+            force_dashboard_refresh(api, refresh);
+        }
+        #[cfg(windows)]
+        CodexActionResult::ClientQuit(attempt, result) => {
+            finish_launch_action(tab, in_flight);
+            let failed = result.is_err();
+            let message = quit_feedback(text, attempt, result);
+            if let Some(owner) = action_status.get_parent() {
+                action_status.set_label(&message);
+                action_status.set_foreground_color(if failed {
+                    theme::theme().error
+                } else {
+                    theme::theme().ink_secondary
+                });
+                action_status.wrap((owner.get_client_size().width - owner.from_dip(20)).max(owner.from_dip(240)));
+                action_status.show(true);
+                owner.layout();
+            }
+            if failed {
+                show_error(frame, &message);
+            }
             force_dashboard_refresh(api, refresh);
         }
     }
@@ -739,7 +771,7 @@ fn refresh_config_buttons(tab: &CodexTab, service_enabled: bool) {
         tab.config_saving.get(),
     ));
     tab.enhanced_launch_button
-        .enable(service_enabled && configured);
+        .enable(service_enabled && configured && !tab.launch_pending.get());
     tab.clear_button.enable(service_enabled && configured);
     tab.websocket_checkbox
         .enable(service_enabled && configured && !tab.websocket_saving.get());
@@ -756,58 +788,10 @@ pub(super) enum CodexActionResult {
     Inject(Result<serde_json::Value, String>),
     Clear(Result<serde_json::Value, String>),
     SaveModels(Result<SavedModels, String>),
-    SyncModels(Result<Vec<String>, String>),
     FetchModels(String, Result<Vec<String>, String>),
-    EnhancedLaunch(Result<serde_json::Value, String>),
-}
-
-fn bind_sync_models_action(
-    api: &ApiClient,
-    frame: &Frame,
-    tab: &CodexTab,
-    refresh: &DashboardRefresh,
-    gui_tx: &UnboundedSender<super::GuiMessage>,
-    in_flight: &Arc<AtomicBool>,
-) {
-    let api = api.clone();
-    let refresh = refresh.clone();
-    let frame = *frame;
-    let tab = tab.clone();
-    let gui_tx = gui_tx.clone();
-    let in_flight = in_flight.clone();
-    tab.sync_models_button.on_click(move |_| {
-        if in_flight.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        if !ensure_service_ready_for_action(&api, &frame, &refresh) {
-            in_flight.store(false, Ordering::SeqCst);
-            return;
-        }
-        tab.sync_models_button.enable(false);
-        let thread_api = api.clone();
-        let gui_tx = gui_tx.clone();
-        let in_flight = in_flight.clone();
-        thread::spawn(move || {
-            let outcome = thread_api.get_app_config().map(|config| {
-                let mut models = std::collections::BTreeSet::new();
-                for provider in config
-                    .ai_gateway
-                    .providers
-                    .into_iter()
-                    .filter(|provider| provider.enabled && provider.is_client_model_source())
-                {
-                    models.extend(provider.models);
-                    models.extend(provider.model_aliases.into_keys());
-                }
-                models.into_iter().collect::<Vec<_>>()
-            });
-            in_flight.store(false, Ordering::SeqCst);
-            let _ = gui_tx.send(super::GuiMessage::CodexAction(
-                CodexActionResult::SyncModels(outcome),
-            ));
-            wxdragon::wake_up_idle();
-        });
-    });
+    EnhancedLaunch(Result<serde_json::Value, EnhancedLaunchError>),
+    #[cfg(windows)]
+    ClientQuit(uuid::Uuid, Result<(), String>),
 }
 
 fn bind_inject_action(
@@ -931,9 +915,25 @@ fn bind_enhanced_launch_action(
         }
         match api.codex_app_enhanced_preflight() {
             Ok(response) if response.status.running => {
-                if !wait_for_codex_app_to_close(&frame, tab.text, &api) {
-                    in_flight.store(false, Ordering::SeqCst);
-                    return;
+                #[cfg(windows)]
+                let attempt = observe_quit_prompt("preflight_running");
+                let title = tab.text.codex_enhanced_launch_close_title();
+                #[cfg(windows)]
+                let title = format!("{title} · {:08x}", attempt.id.as_fields().0);
+                let choice = wait_for_codex_app_to_close(&frame, tab.text, &api, title.as_ref());
+                #[cfg(windows)]
+                choice.log(attempt.id);
+                match choice {
+                    CloseChoice::Launch => {}
+                    #[cfg(windows)]
+                    CloseChoice::Quit => {
+                        start_client_quit(&tab, &gui_tx, attempt);
+                        return;
+                    }
+                    CloseChoice::Cancel => {
+                        in_flight.store(false, Ordering::SeqCst);
+                        return;
+                    }
                 }
             }
             Ok(_) => {}
@@ -946,14 +946,13 @@ fn bind_enhanced_launch_action(
                 return;
             }
         }
+        tab.launch_pending.set(true);
         button.set_label(tab.text.codex_enhanced_launching());
         button.enable(false);
         let thread_api = api.clone();
         let gui_tx = gui_tx.clone();
-        let in_flight = in_flight.clone();
         thread::spawn(move || {
             let outcome = thread_api.launch_codex_app_enhanced();
-            in_flight.store(false, Ordering::SeqCst);
             let _ = gui_tx.send(super::GuiMessage::CodexAction(
                 CodexActionResult::EnhancedLaunch(outcome),
             ));
@@ -963,10 +962,97 @@ fn bind_enhanced_launch_action(
     });
 }
 
-fn wait_for_codex_app_to_close(parent: &Frame, text: GuiText, api: &ApiClient) -> bool {
-    let dialog = Dialog::builder(parent, text.codex_enhanced_launch_close_title())
+fn finish_launch_action(tab: &CodexTab, in_flight: &AtomicBool) {
+    tab.launch_pending.set(false);
+    in_flight.store(false, Ordering::SeqCst);
+    tab.enhanced_launch_button.set_label(tab.text.codex_enhanced_launch());
+    refresh_config_buttons(tab, tab.service_enabled.get());
+}
+
+#[cfg(windows)]
+struct QuitAttempt {
+    id: uuid::Uuid,
+    observation: thread::JoinHandle<()>,
+}
+
+#[cfg(windows)]
+fn observe_quit_prompt(trigger: &'static str) -> QuitAttempt {
+    let attempt = uuid::Uuid::new_v4();
+    super::daemon::write_client_restart_log(format!(
+        "[codex_client_restart] event=prompt action=quit attempt={attempt} trigger={trigger}"
+    ));
+    let observation = thread::spawn(move || client_restart::log_observation(attempt));
+    QuitAttempt { id: attempt, observation }
+}
+
+#[cfg(windows)]
+fn quit_feedback(
+    text: GuiText,
+    attempt: uuid::Uuid,
+    result: Result<(), String>,
+) -> String {
+    let message = match result {
+        Ok(()) => text.codex_quit_finished().to_owned(),
+        Err(detail) => detail,
+    };
+    let number = format!("{:08x}", attempt.as_fields().0);
+    format!("{message}\n{}", text.codex_quit_diagnostics(&number))
+}
+
+#[cfg(windows)]
+fn start_client_quit(
+    tab: &CodexTab,
+    gui_tx: &UnboundedSender<super::GuiMessage>,
+    attempt: QuitAttempt,
+) {
+    tab.launch_pending.set(true);
+    tab.enhanced_launch_button.set_label(tab.text.codex_quitting());
+    tab.enhanced_launch_button.enable(false);
+    let gui_tx = gui_tx.clone();
+    thread::spawn(move || {
+        // Preserve the pre-action observation even if the user confirms immediately.
+        let _ = attempt.observation.join();
+        let result = client_restart::quit(attempt.id);
+        let _ = gui_tx.send(super::GuiMessage::CodexAction(CodexActionResult::ClientQuit(attempt.id, result)));
+        wxdragon::wake_up_idle();
+    });
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CloseChoice {
+    Cancel,
+    Launch,
+    #[cfg(windows)]
+    Quit,
+}
+
+impl CloseChoice {
+    #[cfg(windows)]
+    fn log(&self, attempt: uuid::Uuid) {
+        let choice = match self {
+            Self::Quit => "confirm_quit",
+            Self::Launch => "manual_continue",
+            Self::Cancel => "cancel",
+        };
+        super::daemon::write_client_restart_log(format!(
+            "[codex_client_restart] event=choice action=quit attempt={attempt} choice={choice}"
+        ));
+    }
+
+    fn from_modal(result: Id) -> Self {
+        match result {
+            ID_OK => Self::Launch,
+            #[cfg(windows)]
+            ID_YES => Self::Quit,
+            _ => Self::Cancel,
+        }
+    }
+}
+
+fn wait_for_codex_app_to_close(parent: &Frame, text: GuiText, api: &ApiClient, title: &str) -> CloseChoice {
+    let dialog = Dialog::builder(parent, title)
         .with_style(DialogStyle::DefaultDialogStyle)
-        .with_size(520, 230)
+        .with_size(parent.from_dip(550), parent.from_dip(if cfg!(windows) { 300 } else { 230 }))
         .build();
     super::motion::install_dialog(dialog);
     dialog.set_background_color(theme::theme().bg_card);
@@ -986,11 +1072,14 @@ fn wait_for_codex_app_to_close(parent: &Frame, text: GuiText, api: &ApiClient) -
         18,
     );
 
+    let running_message = text.codex_enhanced_launch_close_running();
+    #[cfg(windows)]
+    let running_message = format!("{running_message}\n{}", text.codex_quit_warning());
     let message = StaticText::builder(&panel)
-        .with_label(text.codex_enhanced_launch_close_running())
+        .with_label(running_message.as_ref())
         .build();
     message.set_foreground_color(theme::theme().ink_muted);
-    message.wrap(510);
+    message.wrap(parent.from_dip(500));
     sizer.add(
         &message,
         0,
@@ -1024,6 +1113,15 @@ fn wait_for_codex_app_to_close(parent: &Frame, text: GuiText, api: &ApiClient) -
     confirm_button.set_default();
     actions.add_stretch_spacer(1);
     actions.add(&cancel_button, 0, SizerFlag::Right, 8);
+    #[cfg(windows)]
+    {
+        let quit = Button::builder(&panel)
+            .with_id(ID_YES)
+            .with_label(text.codex_quit_action())
+            .build();
+        quit.on_click(move |_| dialog.end_modal(ID_YES));
+        actions.add(&quit, 0, SizerFlag::Right, 8);
+    }
     actions.add(&confirm_button, 0, SizerFlag::Right, 0);
     sizer.add_sizer(
         &actions,
@@ -1055,10 +1153,10 @@ fn wait_for_codex_app_to_close(parent: &Frame, text: GuiText, api: &ApiClient) -
         confirm_button.on_click(move |_| dialog.end_modal(ID_OK));
     }
 
-    let confirmed = dialog.show_modal() == ID_OK;
+    let choice = CloseChoice::from_modal(dialog.show_modal());
     timer.stop();
     dialog.destroy();
-    confirmed
+    choice
 }
 
 fn refresh_enhanced_launch_preflight(
@@ -1544,6 +1642,51 @@ old-public-name = "upstream-name"
 #[cfg(test)]
 mod tests {
     use super::config_update_enabled;
+
+    #[cfg(windows)]
+    #[test]
+    fn quit_feedback_reports_exit_and_preserves_the_diagnostic_number() {
+        use super::quit_feedback;
+        use crate::gui::text::{GuiLocale, GuiText};
+        let attempt = uuid::Uuid::parse_str("0037ad40-95cd-40ba-9300-3347e3b76774").unwrap();
+        let text = GuiText::new(GuiLocale::ZhCn);
+        let finished = quit_feedback(text, attempt, Ok(()));
+        assert!(finished.contains("ChatGPT 已完全退出"));
+        let failed = quit_feedback(text, attempt, Err("仍有 ChatGPT 进程正在退出".into()));
+        assert!(failed.contains("仍有 ChatGPT 进程正在退出"));
+        assert!(!failed.contains("已完全退出"));
+        for message in [finished, failed] {
+            assert!(message.contains("0037ad40") && message.contains("帮助 → 导出连接诊断"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pending_quit_survives_dashboard_refresh_until_worker_result() {
+        use super::*;
+        wxdragon::app::render_offscreen(|| {
+            theme::init(theme::ThemeMode::Light);
+            let frame = Frame::builder().with_title("synthetic launch action").build();
+            let text = GuiText::new(crate::gui::text::GuiLocale::ZhCn);
+            let tab = create(&frame, text);
+            tab.configured.set(true);
+            tab.service_enabled.set(true);
+            tab.launch_pending.set(true);
+            tab.enhanced_launch_button.set_label(text.codex_quitting());
+            let locked = AtomicBool::new(true);
+            refresh_config_buttons(&tab, true);
+            assert!(!tab.enhanced_launch_button.is_enabled());
+            assert_eq!(tab.enhanced_launch_button.get_label(), text.codex_quitting());
+            finish_launch_action(&tab, &locked);
+            assert!(!locked.load(Ordering::SeqCst));
+            assert!(tab.enhanced_launch_button.is_enabled());
+            assert_eq!(tab.enhanced_launch_button.get_label(), text.codex_enhanced_launch());
+            assert_eq!(CloseChoice::from_modal(ID_OK), CloseChoice::Launch);
+            assert_eq!(CloseChoice::from_modal(ID_YES), CloseChoice::Quit);
+            assert_eq!(CloseChoice::from_modal(ID_CANCEL), CloseChoice::Cancel);
+            frame.destroy();
+        }).unwrap();
+    }
 
     #[test]
     fn config_update_button_only_enables_for_pending_changes() {

@@ -1,10 +1,12 @@
+//! The desktop follows the official GitHub Latest release. Only an explicit
+//! user action can download an installer or close the running Hub.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     error::Error,
     fs,
     io::{Read, Write},
-    path::PathBuf,
+    path::Path,
     process::Command,
     rc::Rc,
     sync::{
@@ -12,56 +14,64 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use reqwest::blocking::Client;
+use reqwest::{blocking::Client, redirect::Policy};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use url::Url;
 use wxdragon::{prelude::*, timer::Timer};
 
-use super::browser::open_url_in_browser;
-#[cfg(target_os = "windows")]
-use super::daemon::hide_command_window;
 use super::text::GuiText;
 use super::{
-    FrameTimerStore, GuiTimers, LEGACY_UPDATE_MANIFEST_URL, UPDATE_CHECK_TIMEOUT,
-    UPDATE_MANIFEST_URL, UPDATE_RELEASE_PAGE_URL, apply_outbound_blocking_proxy,
+    FrameTimerStore, GuiMessage, GuiTimers, PROJECT_HOME_URL, apply_outbound_blocking_proxy,
+    feedback, show_error, show_info,
 };
-use super::{confirm_open_update_release, show_error, show_info};
 
-const DOWNLOAD_PROGRESS_RESOLUTION: i32 = 1000;
+const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
+const CHECK_INTERVAL_MS: i32 = 6 * 60 * 60 * 1000;
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
+const PROGRESS_SCALE: i32 = 1000;
 
-#[derive(Debug)]
-struct LatestReleaseInfo {
-    version: String,
-    release_url: String,
-    download: Option<UpdateDownload>,
-    notes: Option<String>,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Platform {
+    Windows,
+    Macos,
 }
 
-#[derive(Debug)]
-enum UpdateCheckOutcome {
-    Newer {
-        current_version: String,
-        latest_version: String,
-        release_url: String,
-        download: Option<UpdateDownload>,
-        notes: Option<String>,
-    },
-    Current {
-        current_version: String,
-        latest_version: String,
-    },
+impl Platform {
+    fn current() -> Option<Self> {
+        if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+            Some(Self::Windows)
+        } else if cfg!(target_os = "macos") {
+            Some(Self::Macos)
+        } else {
+            None
+        }
+    }
+
+    fn manifest_url(self) -> String {
+        let name = match self {
+            Self::Windows => "latest-windows.json",
+            Self::Macos => "latest-macos.json",
+        };
+        format!("{PROJECT_HOME_URL}/releases/latest/download/{name}")
+    }
+
+    fn asset(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Windows => ("windows-x86_64", "msi", "windows-x64.msi"),
+            Self::Macos => ("macos-universal", "dmg", "macos-universal.dmg"),
+        }
+    }
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct UpdateManifest {
     version: String,
-    #[serde(default, alias = "release_url", alias = "html_url")]
-    release_url: Option<String>,
     #[serde(default)]
     notes: Option<String>,
     #[serde(default)]
@@ -70,161 +80,366 @@ struct UpdateManifest {
 
 #[derive(Deserialize)]
 struct UpdateAsset {
-    #[serde(default)]
-    url: Option<String>,
-    #[serde(default)]
-    sha256: Option<String>,
-    #[serde(default, rename = "type")]
-    asset_type: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-struct UpdateDownload {
     url: String,
     sha256: Option<String>,
-    asset_type: Option<String>,
+    size: Option<u64>,
+    #[serde(rename = "type")]
+    kind: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UpdatePlatform {
-    Windows,
-    Macos,
-    Linux,
+#[derive(Debug)]
+struct UpdateDownload {
+    url: String,
+    sha256: String,
+    size: u64,
+    platform: Platform,
+}
+
+#[derive(Debug)]
+enum Availability {
+    Current(String),
+    Newer {
+        version: String,
+        notes: Option<String>,
+        download: UpdateDownload,
+    },
+}
+
+pub(super) struct CheckResult(Result<Availability, String>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Activity {
+    Idle,
+    Checking { manual: bool },
+    Prompting,
+    Downloading,
+}
+
+#[derive(Clone)]
+pub(super) struct Updater(Rc<UpdaterState>);
+
+struct UpdaterState {
+    frame: Frame,
+    text: GuiText,
+    timers: GuiTimers,
+    quitting: Rc<AtomicBool>,
+    gui_tx: tokio::sync::mpsc::UnboundedSender<GuiMessage>,
+    active: Cell<bool>,
+    activity: Cell<Activity>,
+    pending: RefCell<Option<CheckResult>>,
+    last_prompted: RefCell<Option<String>>,
+}
+
+impl Updater {
+    pub(super) fn new(
+        frame: Frame,
+        timers: &GuiTimers,
+        text: GuiText,
+        quitting: &Rc<AtomicBool>,
+        gui_tx: &tokio::sync::mpsc::UnboundedSender<GuiMessage>,
+    ) -> Self {
+        let state = Rc::new(UpdaterState {
+            frame,
+            text,
+            timers: timers.clone(),
+            quitting: quitting.clone(),
+            gui_tx: gui_tx.clone(),
+            active: Cell::new(false),
+            activity: Cell::new(Activity::Idle),
+            pending: RefCell::new(None),
+            last_prompted: RefCell::new(None),
+        });
+        if Platform::current().is_some() {
+            let weak = Rc::downgrade(&state);
+            frame.on_activate(move |event| {
+                if let WindowEventData::Activate(event) = &event
+                    && let Some(state) = weak.upgrade()
+                {
+                    state.active.set(event.is_active());
+                    if event.is_active() && state.pending.borrow().is_some() {
+                        wxdragon::wake_up_idle();
+                    }
+                }
+                event.skip(true);
+            });
+        }
+        Self(state)
+    }
+
+    pub(super) fn manual_action(&self) -> Option<Rc<dyn Fn()>> {
+        let platform = Platform::current()?;
+        let updater = self.clone();
+        Some(Rc::new(move || updater.check(platform, true)))
+    }
+
+    pub(super) fn start(&self) {
+        let Some(platform) = Platform::current() else {
+            return;
+        };
+        let store: FrameTimerStore = Rc::new(RefCell::new(None));
+        let timer = Timer::new(&self.0.frame);
+        let weak = Rc::downgrade(&self.0);
+        timer.on_tick(move |_| {
+            if let Some(state) = weak.upgrade() {
+                Updater(state).check(platform, false);
+            }
+        });
+        timer.start(CHECK_INTERVAL_MS, false);
+        store.replace(Some(timer));
+        self.0.timers.track(&store);
+        self.check(platform, false);
+    }
+
+    fn check(&self, platform: Platform, manual: bool) {
+        let state = &self.0;
+        if state.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        match state.activity.get() {
+            Activity::Idle if manual || state.pending.borrow().is_none() => {}
+            Activity::Checking { .. } if manual => {
+                state.activity.set(Activity::Checking { manual: true });
+                show_info(&state.frame, state.text.checking_updates_busy());
+                return;
+            }
+            _ => return,
+        }
+        state.pending.take();
+        state.activity.set(Activity::Checking { manual });
+        let (text, tx) = (state.text, state.gui_tx.clone());
+        if manual {
+            show_info(&state.frame, text.checking_updates_busy());
+        }
+        thread::spawn(move || {
+            let started = Instant::now();
+            let result = check_for_updates(text, platform);
+            if let Err(error) = &result {
+                write_update_check_diagnostics(started.elapsed(), error);
+            }
+            let _ = tx.send(GuiMessage::UpdateChecked(CheckResult(result)));
+            wxdragon::wake_up_idle();
+        });
+    }
+
+    pub(super) fn checked(&self, result: CheckResult) {
+        let state = &self.0;
+        let Activity::Checking { manual } = state.activity.replace(Activity::Idle) else {
+            return;
+        };
+        let notify = match &result.0 {
+            Ok(Availability::Newer { version, .. }) => {
+                manual || state.last_prompted.borrow().as_ref() != Some(version)
+            }
+            _ => manual,
+        };
+        if notify {
+            state.pending.replace(Some(result));
+        }
+    }
+
+    pub(super) fn present_ready(&self) {
+        let state = &self.0;
+        let frame = &state.frame;
+        if state.activity.get() != Activity::Idle
+            || !state.active.get()
+            || !frame.is_shown()
+            || frame.is_iconized()
+            || state.quitting.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        let Some(CheckResult(result)) = state.pending.take() else {
+            return;
+        };
+        let text = state.text;
+        let current = env!("CARGO_PKG_VERSION");
+        match result {
+            Ok(Availability::Current(latest)) => {
+                show_info(frame, &text.already_latest_version(current, &latest));
+            }
+            Ok(Availability::Newer {
+                version,
+                notes,
+                download,
+            }) => {
+                state.last_prompted.replace(Some(version.clone()));
+                state.activity.set(Activity::Prompting);
+                let message = text.new_version_message(
+                    current,
+                    &version,
+                    &update_notes_for_dialog(text, notes.as_deref()),
+                    download.platform == Platform::Windows,
+                );
+                let accepted = feedback::confirm_with_cancel(
+                    frame,
+                    text.update_dialog_title(),
+                    &message,
+                    text.update_accept(download.platform == Platform::Windows),
+                    text.update_later(),
+                );
+                if accepted && !state.quitting.load(Ordering::SeqCst) {
+                    self.download(download);
+                } else {
+                    state.activity.set(Activity::Idle);
+                }
+            }
+            Err(error) => show_error(frame, &text.update_failed(&error)),
+        }
+    }
+
+    fn download(&self, download: UpdateDownload) {
+        let state = &self.0;
+        let text = state.text;
+        state.activity.set(Activity::Downloading);
+        let progress = Arc::new(DownloadProgress::new(download.size));
+        let dialog = ProgressDialog::builder(
+            &state.frame,
+            text.update_download_title(),
+            text.update_download_preparing(),
+            PROGRESS_SCALE,
+        )
+        .can_abort()
+        .smooth()
+        .build();
+
+        let store: FrameTimerStore = Rc::new(RefCell::new(None));
+        let timer = Timer::new(&state.frame);
+        let weak_timer = Rc::downgrade(&store);
+        let weak_state = Rc::downgrade(state);
+        let ui_progress = progress.clone();
+        timer.on_tick(move |_| {
+            let Some(state) = weak_state.upgrade() else {
+                return;
+            };
+            let progress = &ui_progress;
+            if state.quitting.load(Ordering::SeqCst) || dialog.was_cancelled() {
+                progress.cancel.store(true, Ordering::Relaxed);
+            }
+            let result = progress.result.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(result) = result {
+                if let Some(store) = weak_timer.upgrade()
+                    && let Some(timer) = store.borrow().as_ref()
+                {
+                    timer.stop();
+                }
+                // Destroy the progress window before triggering the ordinary Hub quit path.
+                dialog.destroy();
+                state.activity.set(Activity::Idle);
+                if state.quitting.load(Ordering::SeqCst) {
+                    return;
+                }
+                if progress.cancelled() {
+                    show_info(&state.frame, text.update_download_cancelled());
+                    return;
+                }
+                match result.and_then(|file| launch_verified_update(text, file)) {
+                    Ok(()) => {
+                        if cfg!(target_os = "windows") {
+                            super::tray::request_app_quit(&state.frame, &state.quitting);
+                        } else {
+                            show_info(&state.frame, text.update_installer_started());
+                        }
+                    }
+                    Err(error) => show_error(&state.frame, &error),
+                }
+            } else if !progress.cancelled() {
+                let bytes = progress.downloaded.load(Ordering::Relaxed);
+                let ratio = ((bytes * PROGRESS_SCALE as u64) / progress.total) as i32;
+                let did_continue = dialog.update(
+                    ratio.min(PROGRESS_SCALE - 1),
+                    Some(&text.update_download_progress(
+                        &format_download_bytes(bytes),
+                        &format_download_bytes(progress.total),
+                    )),
+                );
+                if !did_continue {
+                    progress.cancel.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+        timer.start(120, false);
+        store.replace(Some(timer));
+        state.timers.track(&store);
+        thread::spawn(move || {
+            let result = download_update(text, &download, &progress);
+            if let Ok(mut slot) = progress.result.lock() {
+                slot.replace(result);
+            }
+        });
+    }
 }
 
 #[derive(Debug)]
 struct DownloadedUpdate {
-    path: PathBuf,
+    path: tempfile::TempPath,
     url: String,
 }
 
-#[derive(Default)]
 struct DownloadProgress {
     downloaded: AtomicU64,
-    total: AtomicU64,
+    total: u64,
     cancel: AtomicBool,
     result: Mutex<Option<Result<DownloadedUpdate, String>>>,
 }
 
 impl DownloadProgress {
-    fn snapshot(&self) -> (u64, u64) {
-        (
-            self.downloaded.load(Ordering::Relaxed),
-            self.total.load(Ordering::Relaxed),
-        )
+    fn new(total: u64) -> Self {
+        Self {
+            total,
+            downloaded: AtomicU64::new(0),
+            cancel: AtomicBool::new(false),
+            result: Mutex::new(None),
+        }
     }
 
-    fn is_cancelled(&self) -> bool {
+    fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
-
-    fn take_result(&self) -> Option<Result<DownloadedUpdate, String>> {
-        self.result.lock().ok().and_then(|mut slot| slot.take())
-    }
 }
 
-pub(super) fn check_for_updates_async(
-    frame: &Frame,
-    gui_timers: &GuiTimers,
-    text: GuiText,
-    in_flight: &Arc<AtomicBool>,
-    quitting: &Rc<AtomicBool>,
-) {
-    check_for_updates_async_impl(frame, gui_timers, text, in_flight, quitting, false);
-}
-
-pub(super) fn check_for_updates_silent_async(
-    frame: &Frame,
-    gui_timers: &GuiTimers,
-    text: GuiText,
-    in_flight: &Arc<AtomicBool>,
-    quitting: &Rc<AtomicBool>,
-) {
-    check_for_updates_async_impl(frame, gui_timers, text, in_flight, quitting, true);
-}
-
-fn check_for_updates_async_impl(
-    frame: &Frame,
-    gui_timers: &GuiTimers,
-    text: GuiText,
-    in_flight: &Arc<AtomicBool>,
-    quitting: &Rc<AtomicBool>,
-    silent_if_not_newer: bool,
-) {
-    if in_flight.swap(true, Ordering::SeqCst) {
-        if !silent_if_not_newer {
-            show_info(frame, text.checking_updates_busy());
-        }
-        return;
-    }
-
-    let result: Arc<Mutex<Option<Result<UpdateCheckOutcome, String>>>> = Arc::new(Mutex::new(None));
+fn trusted_redirect(url: &Url) -> bool {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
     {
-        let result = result.clone();
-        thread::spawn(move || {
-            let started = Instant::now();
-            let update = check_for_updates(text);
-            if let Err(error) = &update {
-                write_update_check_diagnostics(started.elapsed(), error);
-            }
-            if let Ok(mut slot) = result.lock() {
-                slot.replace(update);
-            }
-        });
+        return false;
     }
-
-    let update_timer_store: FrameTimerStore = Rc::new(RefCell::new(None));
-    let update_timer = Timer::new(frame);
-    {
-        let frame = *frame;
-        let gui_timers = gui_timers.clone();
-        let in_flight = in_flight.clone();
-        let quitting = quitting.clone();
-        let update_timer_store = update_timer_store.clone();
-        update_timer.on_tick(move |_| {
-            let update = result.lock().ok().and_then(|mut slot| slot.take());
-            let Some(update) = update else {
-                return;
-            };
-
-            if let Some(timer) = update_timer_store.borrow().as_ref() {
-                timer.stop();
-            }
-            in_flight.store(false, Ordering::SeqCst);
-            show_update_check_result(
-                &frame,
-                &gui_timers,
-                text,
-                update,
-                &quitting,
-                silent_if_not_newer,
-            );
-        });
+    match url.host_str() {
+        Some("github.com") => url
+            .path()
+            .strip_prefix(PROJECT_HOME_URL.trim_start_matches("https://github.com"))
+            .is_some_and(|tail| tail.starts_with("/releases/download/")),
+        Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com") => true,
+        _ => false,
     }
-    update_timer.start(100, false);
-    update_timer_store.borrow_mut().replace(update_timer);
-    gui_timers.track(&update_timer_store);
 }
 
-fn check_for_updates(text: GuiText) -> Result<UpdateCheckOutcome, String> {
-    let client = apply_outbound_blocking_proxy(
+fn update_client(text: GuiText, timeout: Duration) -> Result<Client, String> {
+    apply_outbound_blocking_proxy(
         Client::builder()
-            .connect_timeout(UPDATE_CHECK_TIMEOUT)
-            .timeout(UPDATE_CHECK_TIMEOUT),
+            .connect_timeout(CHECK_TIMEOUT)
+            .timeout(timeout)
+            .https_only(true)
+            .redirect(Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 || !trusted_redirect(attempt.url()) {
+                    attempt.error("untrusted update redirect")
+                } else {
+                    attempt.follow()
+                }
+            })),
     )?
     .build()
-    .map_err(|err| text.update_client_failed(&update_error_details(&err)))?;
+    .map_err(|error| text.update_client_failed(&update_error_details(&error)))
+}
 
-    let release = fetch_update_manifest(text, &client, UPDATE_MANIFEST_URL).or_else(
-        |platform_manifest_err| {
-            fetch_update_manifest(text, &client, LEGACY_UPDATE_MANIFEST_URL).map_err(
-                |legacy_manifest_err| {
-                    text.update_sources_failed(&platform_manifest_err, &legacy_manifest_err)
-                },
-            )
-        },
-    )?;
-    build_update_check_outcome(text, release)
+fn check_for_updates(text: GuiText, platform: Platform) -> Result<Availability, String> {
+    let client = update_client(text, CHECK_TIMEOUT)?;
+    let url = platform.manifest_url();
+    let body = fetch_update_text(text, &client, &url)?;
+    let manifest: UpdateManifest = serde_json::from_str(&body)
+        .map_err(|error| text.update_manifest_parse_failed(&error.to_string()))?;
+    check_manifest(text, manifest, platform, env!("CARGO_PKG_VERSION"))
 }
 
 fn write_update_check_diagnostics(elapsed: std::time::Duration, error: &str) {
@@ -278,134 +493,100 @@ fn update_error_details(error: &(dyn Error + 'static)) -> String {
     parts.join("; caused by: ")
 }
 
-fn fetch_update_manifest(
-    text: GuiText,
-    client: &Client,
-    url: &str,
-) -> Result<LatestReleaseInfo, String> {
-    let body = fetch_update_text(text, client, url)?;
-    let manifest: UpdateManifest = serde_json::from_str(&body)
-        .map_err(|err| text.update_manifest_parse_failed(&format!("{url}: {}", err)))?;
-    let release_url = manifest
-        .release_url
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(UPDATE_RELEASE_PAGE_URL)
-        .to_string();
-    let download = platform_download(&manifest);
-    Ok(LatestReleaseInfo {
-        version: manifest.version,
-        release_url,
-        download,
-        notes: manifest.notes,
-    })
-}
-
 fn fetch_update_text(text: GuiText, client: &Client, url: &str) -> Result<String, String> {
+    let request_error = |error: &(dyn Error + 'static), timeout| {
+        let details = update_error_details(error);
+        if timeout {
+            text.url_request_timeout(url, &details)
+        } else {
+            text.url_request_failed(url, &details)
+        }
+    };
     let response = client
         .get(url)
         .header("User-Agent", "TianCaiSpaceHub")
         .header("Accept", "application/json")
         .send()
-        .map_err(|err| {
-            let is_timeout = err.is_timeout();
-            let err = update_error_details(&err);
-            if is_timeout {
-                text.url_request_timeout(url, &err)
-            } else {
-                text.url_request_failed(url, &err)
-            }
-        })?;
+        .map_err(|error| request_error(&error, error.is_timeout()))?;
     let status = response.status();
-    let body = response.text().map_err(|err| {
-        let details = update_error_details(&err);
-        if err.is_timeout() {
-            text.url_request_timeout(url, &details)
-        } else {
-            text.url_request_failed(url, &details)
-        }
-    })?;
-    if status.is_success() {
-        Ok(body)
-    } else {
-        Err(text.url_http_failed(url, &status.to_string(), &body))
+    if !status.is_success() {
+        return Err(text.url_http_failed(url, &status.to_string()));
     }
+    let mut data = Vec::new();
+    response
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut data)
+        .map_err(|error| {
+            let timeout = error.kind() == std::io::ErrorKind::TimedOut
+                || error
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<reqwest::Error>())
+                    .is_some_and(reqwest::Error::is_timeout);
+            request_error(&error, timeout)
+        })?;
+    if data.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(text.update_manifest_parse_failed("64 KiB limit"));
+    }
+    String::from_utf8(data).map_err(|error| text.update_manifest_parse_failed(&error.to_string()))
 }
 
-fn build_update_check_outcome(
+fn check_manifest(
     text: GuiText,
-    release: LatestReleaseInfo,
-) -> Result<UpdateCheckOutcome, String> {
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let latest_version = release.version.trim().to_string();
-    if latest_version.is_empty() {
-        return Err(text.release_missing_version().to_string());
+    manifest: UpdateManifest,
+    platform: Platform,
+    current: &str,
+) -> Result<Availability, String> {
+    let version = manifest.version.trim();
+    if parse_stable_version(text, version)? <= parse_stable_version(text, current)? {
+        return Ok(Availability::Current(version.to_owned()));
     }
-
-    if is_version_newer(text, &latest_version, &current_version)? {
-        Ok(UpdateCheckOutcome::Newer {
-            current_version,
-            latest_version,
-            release_url: release.release_url,
-            download: release.download,
-            notes: release.notes,
+    let (key, kind, suffix) = platform.asset();
+    let number = version.strip_prefix('v').unwrap_or(version);
+    let expected_url = format!(
+        "{PROJECT_HOME_URL}/releases/download/v{number}/TianCaiSpaceHub-v{number}-{suffix}"
+    );
+    let download = manifest
+        .assets
+        .get(key)
+        .and_then(|asset| {
+            let sha = asset.sha256.as_deref()?;
+            let size = asset.size.filter(|n| (1..=MAX_UPDATE_BYTES).contains(n))?;
+            (asset.url == expected_url
+                && asset.kind == kind
+                && sha.len() == 64
+                && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| UpdateDownload {
+                url: asset.url.clone(),
+                sha256: sha.to_ascii_lowercase(),
+                size,
+                platform,
+            })
         })
-    } else {
-        Ok(UpdateCheckOutcome::Current {
-            current_version,
-            latest_version,
-        })
-    }
+        .ok_or_else(|| text.update_incomplete_package().to_owned())?;
+    Ok(Availability::Newer {
+        version: version.to_owned(),
+        notes: manifest.notes,
+        download,
+    })
 }
 
-fn show_update_check_result(
-    parent: &Frame,
-    gui_timers: &GuiTimers,
-    text: GuiText,
-    result: Result<UpdateCheckOutcome, String>,
-    quitting: &Rc<AtomicBool>,
-    silent_if_not_newer: bool,
-) {
-    match result {
-        Ok(UpdateCheckOutcome::Current {
-            current_version,
-            latest_version,
-        }) => {
-            if !silent_if_not_newer {
-                show_info(
-                    parent,
-                    &text.already_latest_version(&current_version, &latest_version),
-                );
-            }
+fn parse_stable_version(text: GuiText, value: &str) -> Result<[u32; 3], String> {
+    let invalid = || text.version_not_comparable(value);
+    let mut parts = value.strip_prefix('v').unwrap_or(value).split('.');
+    let mut version = [0; 3];
+    for part in &mut version {
+        let digits = parts.next().ok_or_else(invalid)?;
+        if !digits.bytes().all(|b| b.is_ascii_digit())
+            || (digits.len() > 1 && digits.starts_with('0'))
+        {
+            return Err(invalid());
         }
-        Ok(UpdateCheckOutcome::Newer {
-            current_version,
-            latest_version,
-            release_url,
-            download,
-            notes,
-        }) => {
-            let notes = update_notes_for_dialog(text, notes.as_deref());
-            let message = text.new_version_message(
-                &current_version,
-                &latest_version,
-                &notes,
-                download.is_some(),
-            );
-            if confirm_open_update_release(parent, text, &message) {
-                if let Some(download) = download {
-                    download_and_install_update_async(parent, gui_timers, text, download, quitting);
-                } else if let Err(err) = open_url_in_browser(text, &release_url) {
-                    show_error(parent, &err);
-                }
-            }
-        }
-        Err(err) => {
-            if !silent_if_not_newer {
-                show_error(parent, &text.update_failed(&err));
-            }
-        }
+        *part = digits.parse().map_err(|_| invalid())?;
     }
+    if parts.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(version)
 }
 
 fn update_notes_for_dialog(text: GuiText, notes: Option<&str>) -> String {
@@ -430,247 +611,76 @@ fn compact_update_notes(notes: &str) -> String {
     truncate_for_dialog(&compact, MAX_CHARS)
 }
 
-impl UpdateDownload {
-    fn from_asset(asset: &UpdateAsset) -> Option<Self> {
-        let url = asset.url.as_deref()?.trim();
-        if url.is_empty() {
-            return None;
-        }
-        Some(Self {
-            url: url.to_string(),
-            sha256: asset
-                .sha256
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(|value| value.to_ascii_lowercase()),
-            asset_type: asset
-                .asset_type
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned),
-        })
-    }
-}
-
-fn platform_download(manifest: &UpdateManifest) -> Option<UpdateDownload> {
-    platform_download_for_platform(current_update_platform(), manifest)
-}
-
-fn platform_download_for_platform(
-    platform: UpdatePlatform,
-    manifest: &UpdateManifest,
-) -> Option<UpdateDownload> {
-    manifest
-        .assets
-        .get(platform_manifest_asset_key(platform))
-        .or_else(|| {
-            manifest
-                .assets
-                .get(platform_manifest_fallback_asset_key(platform))
-        })
-        .and_then(UpdateDownload::from_asset)
-}
-
-#[cfg(target_os = "windows")]
-fn current_update_platform() -> UpdatePlatform {
-    UpdatePlatform::Windows
-}
-
-#[cfg(target_os = "macos")]
-fn current_update_platform() -> UpdatePlatform {
-    UpdatePlatform::Macos
-}
-
-#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-fn current_update_platform() -> UpdatePlatform {
-    UpdatePlatform::Linux
-}
-
-fn platform_manifest_asset_key(platform: UpdatePlatform) -> &'static str {
-    match platform {
-        UpdatePlatform::Windows => "windows-x86_64",
-        UpdatePlatform::Macos => "macos-universal",
-        UpdatePlatform::Linux => "linux-x86_64",
-    }
-}
-
-fn platform_manifest_fallback_asset_key(platform: UpdatePlatform) -> &'static str {
-    match platform {
-        UpdatePlatform::Windows => "windows-portable-x86_64",
-        UpdatePlatform::Macos => "macos-sparkle-universal",
-        UpdatePlatform::Linux => "linux-appimage-x86_64",
-    }
-}
-
-fn download_and_install_update_async(
-    parent: &Frame,
-    gui_timers: &GuiTimers,
-    text: GuiText,
-    download: UpdateDownload,
-    quitting: &Rc<AtomicBool>,
-) {
-    let progress = Arc::new(DownloadProgress::default());
-    {
-        let progress = progress.clone();
-        thread::spawn(move || {
-            let update = download_update(text, &download, &progress).and_then(|update| {
-                if progress.is_cancelled() {
-                    return Err(text.update_download_cancelled().to_string());
-                }
-                launch_downloaded_update(text, &update, true)?;
-                Ok(update)
-            });
-            if let Ok(mut slot) = progress.result.lock() {
-                slot.replace(update);
-            }
-        });
-    }
-
-    let dialog = ProgressDialog::builder(
-        parent,
-        text.update_download_title(),
-        text.update_download_preparing(),
-        DOWNLOAD_PROGRESS_RESOLUTION,
-    )
-    .can_abort()
-    .smooth()
-    .build();
-
-    let timer_store: FrameTimerStore = Rc::new(RefCell::new(None));
-    let timer = Timer::new(parent);
-    {
-        let parent = *parent;
-        let quitting = quitting.clone();
-        let timer_store = timer_store.clone();
-        timer.on_tick(move |_| {
-            // User pressed Cancel on the progress dialog: tell the worker to stop.
-            if dialog.was_cancelled() {
-                progress.cancel.store(true, Ordering::Relaxed);
-            }
-
-            if let Some(result) = progress.take_result() {
-                if let Some(timer) = timer_store.borrow().as_ref() {
-                    timer.stop();
-                }
-                dialog.update(DOWNLOAD_PROGRESS_RESOLUTION, None);
-                match result {
-                    Ok(_update) => {
-                        show_info(&parent, text.update_installer_started());
-                        if should_quit_after_update_launch() {
-                            quitting.store(true, Ordering::SeqCst);
-                            parent.close(true);
-                        }
-                    }
-                    Err(err) => {
-                        if progress.is_cancelled() {
-                            show_info(&parent, text.update_download_cancelled());
-                        } else {
-                            show_error(&parent, &text.update_failed(&err));
-                        }
-                    }
-                }
-                return;
-            }
-
-            let (downloaded, total) = progress.snapshot();
-            if total > 0 {
-                let ratio = (downloaded as f64 / total as f64).clamp(0.0, 1.0);
-                let value = (ratio * DOWNLOAD_PROGRESS_RESOLUTION as f64).round() as i32;
-                let message = text.update_download_progress(
-                    &format_download_bytes(downloaded),
-                    &format_download_bytes(total),
-                );
-                dialog.update(value.min(DOWNLOAD_PROGRESS_RESOLUTION - 1), Some(&message));
-            } else {
-                // Server did not report Content-Length: keep the bar pulsing.
-                let message =
-                    text.update_download_progress_unknown(&format_download_bytes(downloaded));
-                dialog.pulse(Some(&message));
-            }
-        });
-    }
-    timer.start(150, false);
-    timer_store.borrow_mut().replace(timer);
-    gui_timers.track(&timer_store);
-}
-
 fn download_update(
     text: GuiText,
     download: &UpdateDownload,
     progress: &DownloadProgress,
 ) -> Result<DownloadedUpdate, String> {
-    let url = download.url.trim();
-    if url.is_empty() {
-        return Err(text.empty_download_url().to_string());
-    }
-
-    let client = apply_outbound_blocking_proxy(
-        Client::builder()
-            .connect_timeout(UPDATE_CHECK_TIMEOUT)
-            .timeout(None),
-    )?
-    .build()
-    .map_err(|err| text.update_client_failed(&update_error_details(&err)))?;
+    let url = download.url.as_str();
+    let error = |error: &dyn Error| text.update_download_failed(url, &error.to_string());
+    let client = update_client(text, DOWNLOAD_TIMEOUT)?;
     let mut response = client
         .get(url)
         .header("User-Agent", "TianCaiSpaceHub")
         .send()
         .map_err(|err| text.update_download_failed(url, &update_error_details(&err)))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(text.update_download_http_failed(url, &status.to_string()));
+    if !response.status().is_success() {
+        return Err(text.update_download_http_failed(url, &response.status().to_string()));
     }
+    let suffix = format!(".{}", download.platform.asset().1);
+    let mut file = tempfile::Builder::new()
+        .prefix("TianCaiSpaceHub-update-")
+        .suffix(&suffix)
+        .tempfile()
+        .map_err(|e| error(&e))?;
+    verify_download(text, download, progress, &mut response, &mut file)?;
+    Ok(DownloadedUpdate {
+        path: file.into_temp_path(),
+        url: url.to_owned(),
+    })
+}
 
-    if let Some(total) = response.content_length() {
-        progress.total.store(total, Ordering::Relaxed);
-    }
-
-    let target_path = update_download_path(url, download.asset_type.as_deref())?;
-    if let Some(parent) = target_path.parent() {
-        fs::create_dir_all(parent).map_err(|err| {
-            text.update_download_failed(&parent.display().to_string(), &err.to_string())
-        })?;
-    }
-
-    let mut file = fs::File::create(&target_path).map_err(|err| {
-        text.update_download_failed(&target_path.display().to_string(), &err.to_string())
-    })?;
+fn verify_download(
+    text: GuiText,
+    download: &UpdateDownload,
+    progress: &DownloadProgress,
+    mut source: impl Read,
+    mut target: impl Write,
+) -> Result<(), String> {
+    let error = |error: &(dyn Error + 'static)| {
+        text.update_download_failed(&download.url, &update_error_details(error))
+    };
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
-    let mut downloaded: u64 = 0;
+    let mut downloaded = 0;
     loop {
-        if progress.is_cancelled() {
-            drop(file);
-            let _ = fs::remove_file(&target_path);
-            return Err(text.update_download_cancelled().to_string());
+        if progress.cancelled() {
+            return Err(text.update_download_cancelled().to_owned());
         }
-        let read = response
-            .read(&mut buffer)
-            .map_err(|err| text.update_download_failed(url, &update_error_details(&err)))?;
+        let read = source.read(&mut buffer).map_err(|e| error(&e))?;
         if read == 0 {
             break;
         }
-        file.write_all(&buffer[..read]).map_err(|err| {
-            text.update_download_failed(&target_path.display().to_string(), &err.to_string())
-        })?;
-        hasher.update(&buffer[..read]);
         downloaded += read as u64;
+        if downloaded > download.size {
+            return Err(text.update_size_mismatch(download.size, downloaded));
+        }
+        let bytes = &buffer[..read];
+        target.write_all(bytes).map_err(|e| error(&e))?;
+        hasher.update(bytes);
         progress.downloaded.store(downloaded, Ordering::Relaxed);
     }
-
-    let actual_sha256 = format!("{:x}", hasher.finalize());
-    if let Some(expected_sha256) = &download.sha256
-        && !actual_sha256.eq_ignore_ascii_case(expected_sha256)
-    {
-        return Err(text.update_checksum_mismatch(expected_sha256, &actual_sha256));
+    if progress.cancelled() {
+        return Err(text.update_download_cancelled().to_owned());
     }
-
-    Ok(DownloadedUpdate {
-        path: target_path,
-        url: url.to_string(),
-    })
+    if downloaded != download.size {
+        return Err(text.update_size_mismatch(download.size, downloaded));
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if actual != download.sha256 {
+        return Err(text.update_checksum_mismatch(&download.sha256, &actual));
+    }
+    target.flush().map_err(|e| error(&e))
 }
 
 fn format_download_bytes(bytes: u64) -> String {
@@ -686,132 +696,71 @@ fn format_download_bytes(bytes: u64) -> String {
     }
 }
 
-fn update_download_path(url: &str, asset_type: Option<&str>) -> Result<PathBuf, String> {
-    let filename = Url::parse(url)
-        .ok()
-        .and_then(|url| {
-            url.path_segments()
-                .and_then(|mut segments| segments.next_back().map(ToOwned::to_owned))
-        })
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| default_update_filename(asset_type).to_string());
-    let safe_filename = filename
-        .chars()
-        .map(|ch| match ch {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            _ => ch,
-        })
-        .collect::<String>();
-    Ok(std::env::temp_dir()
-        .join("TianCaiSpaceHubUpdates")
-        .join(safe_filename))
-}
-
-fn default_update_filename(asset_type: Option<&str>) -> &'static str {
-    match asset_type.unwrap_or_default().to_ascii_lowercase().as_str() {
-        "msi" => "TianCaiSpaceHub-update.msi",
-        "dmg" => "TianCaiSpaceHub-update.dmg",
-        "app-zip" => "TianCaiSpaceHub-update.app.zip",
-        "zip" => "TianCaiSpaceHub-update.zip",
-        _ => default_platform_update_filename(),
+fn launch_verified_update(text: GuiText, update: DownloadedUpdate) -> Result<(), String> {
+    let url = &update.url;
+    let path = update
+        .path
+        .keep()
+        .map_err(|error| text.update_installer_launch_failed(url, &error.to_string()))?;
+    if let Err(error) = launch_package(&path) {
+        let _ = fs::remove_file(&path);
+        return Err(text.update_installer_launch_failed(url, &error.to_string()));
     }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn default_platform_update_filename() -> &'static str {
-    "TianCaiSpaceHub-update.msi"
-}
-
-#[cfg(target_os = "macos")]
-fn default_platform_update_filename() -> &'static str {
-    "TianCaiSpaceHub-update.dmg"
-}
-
-#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-fn default_platform_update_filename() -> &'static str {
-    "TianCaiSpaceHub-update"
-}
-
-fn launch_downloaded_update(
-    text: GuiText,
-    update: &DownloadedUpdate,
-    _wait_for_current_process_exit: bool,
-) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let current_pid = std::process::id();
-        let mut command = if _wait_for_current_process_exit {
-            windows_deferred_msi_command(&update.path, current_pid)
-        } else {
-            windows_msi_command(&update.path)
-        };
-        hide_command_window(&mut command);
-        command
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = Command::new("open");
-        command.arg(&update.path);
-        command
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
-        let mut command = Command::new("xdg-open");
-        command.arg(&update.path);
-        command
-    };
-
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|err| text.update_installer_launch_failed(&update.url, &err.to_string()))
+fn launch_package(path: &Path) -> std::io::Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let root = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "SystemRoot"))?;
+    let powershell = root.join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let script = windows_deferred_msi_script(path, std::process::id());
+    let encoded = STANDARD.encode(
+        script
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    let mut command = Command::new(powershell);
+    command.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        &encoded,
+    ]);
+    super::daemon::hide_command_window(&mut command);
+    command.spawn().map(|_| ())
 }
 
 #[cfg(target_os = "windows")]
-fn should_quit_after_update_launch() -> bool {
-    true
-}
-
-#[cfg(not(target_os = "windows"))]
-fn should_quit_after_update_launch() -> bool {
-    false
-}
-
-#[cfg(target_os = "windows")]
-fn windows_msi_command(path: &std::path::Path) -> Command {
-    let mut command = Command::new("msiexec.exe");
-    command.arg("/i").arg(path);
-    command
-}
-
-#[cfg(target_os = "windows")]
-fn windows_deferred_msi_command(path: &std::path::Path, parent_pid: u32) -> Command {
-    let mut command = Command::new("powershell.exe");
-    command
-        .arg("-NoProfile")
-        .arg("-ExecutionPolicy")
-        .arg("Bypass")
-        .arg("-WindowStyle")
-        .arg("Hidden")
-        .arg("-Command")
-        .arg(windows_deferred_msi_script(path, parent_pid));
-    command
-}
-
-#[cfg(target_os = "windows")]
-fn windows_deferred_msi_script(path: &std::path::Path, parent_pid: u32) -> String {
-    let msi_path = powershell_single_quoted(path.display().to_string().as_str());
+fn windows_deferred_msi_script(path: &Path, parent_pid: u32) -> String {
+    let msi = path.to_string_lossy().replace('\'', "''");
     format!(
-        "$ErrorActionPreference='SilentlyContinue'; \
-         $p=Get-Process -Id {parent_pid}; \
-         if ($p) {{ $p.WaitForExit(); }}; \
-         Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', {msi_path})"
+        r#"$ErrorActionPreference='Stop'
+$msi='{msi}'
+try {{
+    $hub=Get-Process -Id {parent_pid} -ErrorAction SilentlyContinue
+    if ($hub -and -not $hub.WaitForExit(120000)) {{ exit 1 }}
+    $installer=Join-Path $env:SystemRoot 'System32\msiexec.exe'
+    Start-Process -FilePath $installer -ArgumentList ('/i "' + $msi + '"') -Wait
+}} finally {{
+    Remove-Item -LiteralPath $msi -ErrorAction SilentlyContinue
+}}"#
     )
 }
 
-#[cfg(target_os = "windows")]
-fn powershell_single_quoted(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+#[cfg(target_os = "macos")]
+fn launch_package(path: &Path) -> std::io::Result<()> {
+    Command::new("/usr/bin/open").arg(path).spawn().map(|_| ())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn launch_package(_path: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
 fn truncate_for_dialog(value: &str, max_chars: usize) -> String {
@@ -821,42 +770,6 @@ fn truncate_for_dialog(value: &str, max_chars: usize) -> String {
         result.push_str("\n...");
     }
     result
-}
-
-fn is_version_newer(text: GuiText, latest: &str, current: &str) -> Result<bool, String> {
-    let latest = parse_version_segments(text, latest)?;
-    let current = parse_version_segments(text, current)?;
-    for index in 0..latest.len().max(current.len()) {
-        let latest_segment = latest.get(index).copied().unwrap_or_default();
-        let current_segment = current.get(index).copied().unwrap_or_default();
-        if latest_segment != current_segment {
-            return Ok(latest_segment > current_segment);
-        }
-    }
-    Ok(false)
-}
-
-fn parse_version_segments(text: GuiText, version: &str) -> Result<Vec<u64>, String> {
-    let normalized = version
-        .trim()
-        .trim_start_matches('v')
-        .trim_start_matches('V')
-        .split(['-', '+'])
-        .next()
-        .unwrap_or_default();
-    let segments = normalized
-        .split('.')
-        .map(|segment| {
-            segment
-                .parse::<u64>()
-                .map_err(|_| text.version_not_comparable(version))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if segments.is_empty() {
-        Err(text.version_not_comparable(version))
-    } else {
-        Ok(segments)
-    }
 }
 
 #[cfg(test)]
@@ -976,18 +889,166 @@ mod update_tests {
 
         let error = result.unwrap_err();
         assert!(error.contains("HTTP 404 Not Found"), "{error}");
-        assert!(error.contains("missing"), "{error}");
+        assert!(!error.contains("missing"), "{error}");
         assert!(!error.contains("request failed"), "{error}");
     }
 
+    fn manifest(platform: Platform, version: &str, bytes: &[u8]) -> UpdateManifest {
+        let (key, kind, suffix) = platform.asset();
+        let url = format!(
+            "{PROJECT_HOME_URL}/releases/download/{version}/TianCaiSpaceHub-{version}-{suffix}"
+        );
+        UpdateManifest {
+            version: version.to_owned(),
+            notes: Some("- synthetic release notes".into()),
+            assets: BTreeMap::from([(
+                key.into(),
+                UpdateAsset {
+                    url,
+                    size: Some(bytes.len() as u64),
+                    sha256: Some(format!("{:x}", Sha256::digest(bytes))),
+                    kind: kind.into(),
+                },
+            )]),
+        }
+    }
+
     #[test]
-    fn compares_release_versions() {
+    fn follows_only_newer_stable_versions_with_the_platform_installer() {
         let text = GuiText::new(GuiLocale::EnUs);
-        assert!(is_version_newer(text, "v0.2.6", "0.2.5").unwrap());
-        assert!(is_version_newer(text, "0.3.0", "0.2.99").unwrap());
-        assert!(!is_version_newer(text, "v0.2.5", "0.2.5").unwrap());
-        assert!(!is_version_newer(text, "v0.2.4", "0.2.5").unwrap());
-        assert!(!is_version_newer(text, "v0.2.5-beta.1", "0.2.5").unwrap());
+        for platform in [Platform::Windows, Platform::Macos] {
+            let current = "1.0.67";
+            for tag in ["v1.0.61", "v1.0.67"] {
+                let check =
+                    check_manifest(text, manifest(platform, tag, b"fixture"), platform, current);
+                assert!(matches!(check, Ok(Availability::Current(tag_out)) if tag_out == tag));
+            }
+            for tag in ["v1.0.68-beta", "v1.0.68+variant", "v1.0.068", "v1.0.68.0"] {
+                assert!(
+                    check_manifest(text, manifest(platform, tag, b"fixture"), platform, current)
+                        .is_err()
+                );
+            }
+            let check = check_manifest(
+                text,
+                manifest(platform, "v1.0.100", b"fixture"),
+                platform,
+                current,
+            );
+            let Ok(Availability::Newer {
+                version,
+                notes,
+                download,
+            }) = check
+            else {
+                panic!("newer valid release did not become available");
+            };
+            assert_eq!(version, "v1.0.100");
+            assert_eq!(notes.as_deref(), Some("- synthetic release notes"));
+            assert!(download.url.ends_with(platform.asset().2));
+        }
+        let other = manifest(Platform::Macos, "v1.0.100", b"fixture");
+        assert!(check_manifest(text, other, Platform::Windows, "1.0.67").is_err());
+    }
+
+    #[test]
+    fn rejects_wrong_repo_file_version_or_missing_verification_metadata() {
+        let text = GuiText::new(GuiLocale::EnUs);
+        let platform = Platform::Windows;
+        let key = platform.asset().0;
+        let validate = |m| check_manifest(text, m, platform, "1.0.67");
+        for edit in [
+            (|a: &mut UpdateAsset| a.url = a.url.replace("soupdomplings", "other-owner"))
+                as fn(&mut UpdateAsset),
+            |a| a.url = a.url.replace("/download/v1.0.68/", "/download/v1.0.69/"),
+            |a| a.url.push_str("?alternate"),
+            |a| a.kind = "zip".into(),
+            |a| a.sha256 = None,
+            |a| a.sha256 = Some("z".repeat(64)),
+            |a| a.size = None,
+            |a| a.size = Some(MAX_UPDATE_BYTES + 1),
+        ] {
+            let mut update = manifest(platform, "v1.0.68", b"fixture");
+            edit(update.assets.get_mut(key).unwrap());
+            assert!(validate(update).is_err());
+        }
+    }
+
+    #[test]
+    fn follows_only_github_release_asset_redirects_over_https() {
+        let good = format!("{PROJECT_HOME_URL}/releases/download/v1.0.68/latest-windows.json");
+        for url in [
+            good.as_str(),
+            "https://release-assets.githubusercontent.com/file?token=synthetic",
+            "https://objects.githubusercontent.com/file",
+        ] {
+            assert!(trusted_redirect(&Url::parse(url).unwrap()), "{url}");
+        }
+        for url in [
+            "http://release-assets.githubusercontent.com/file",
+            "https://github.com/some-fork/TianCaiSpaceHub/releases/download/v1.0.68/update.msi",
+            "https://github.com/login",
+            "https://release-assets.githubusercontent.com.evil.invalid/file",
+            "https://credentials@objects.githubusercontent.com/file",
+        ] {
+            assert!(!trusted_redirect(&Url::parse(url).unwrap()), "{url}");
+        }
+    }
+
+    #[test]
+    fn checks_received_file_size_and_sha_before_it_can_be_kept() {
+        let text = GuiText::new(GuiLocale::EnUs);
+        let bytes = b"synthetic installer payload";
+        let platform = Platform::Windows;
+        let offered = check_manifest(
+            text,
+            manifest(platform, "v1.0.68", bytes),
+            platform,
+            "1.0.67",
+        );
+        let Ok(Availability::Newer { download, .. }) = offered else {
+            panic!("fixture installer not selected");
+        };
+        let progress = DownloadProgress::new(download.size);
+        let verify = |input: &[u8], output: &mut Vec<u8>| {
+            verify_download(text, &download, &progress, input, output)
+        };
+        let mut staged = Vec::new();
+        verify(bytes, &mut staged).unwrap();
+        assert_eq!(staged, bytes);
+        assert!(
+            verify(&bytes[..bytes.len() - 1], &mut Vec::new())
+                .unwrap_err()
+                .contains("size")
+        );
+        assert!(
+            verify(&[bytes.as_slice(), b"!"].concat(), &mut Vec::new())
+                .unwrap_err()
+                .contains("size")
+        );
+        assert!(
+            verify(&vec![b'a'; bytes.len()], &mut Vec::new())
+                .unwrap_err()
+                .contains("SHA256")
+        );
+        progress.cancel.store(true, Ordering::Relaxed);
+        staged.clear();
+        assert!(verify(bytes, &mut staged).is_err());
+        assert!(staged.is_empty());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_update_launcher_waits_for_current_process_before_msi() {
+        let path = Path::new(r"C:\Temp\Hub Update's 安装.msi");
+        let script = windows_deferred_msi_script(path, 4242);
+        let wait = script.find("WaitForExit(120000)").unwrap();
+        let start = script.find("Start-Process").unwrap();
+        assert!(wait < start);
+        assert!(script.contains("Get-Process -Id 4242"));
+        assert!(script.contains("'C:\\Temp\\Hub Update''s 安装.msi'"));
+        assert!(script.contains(r#"('/i "' + $msi + '"')"#));
+        assert!(script.contains("Remove-Item -LiteralPath $msi"));
     }
 
     #[test]
@@ -1032,45 +1093,6 @@ mod update_tests {
     }
 
     #[test]
-    fn macos_update_manifest_url_is_arch_independent() {
-        assert!(super::super::MACOS_UPDATE_MANIFEST_URL.ends_with("/latest-macos.json"));
-        assert!(!super::super::MACOS_UPDATE_MANIFEST_URL.contains("intel"));
-    }
-
-    #[test]
-    fn macos_update_policy_downloads_universal_dmg() {
-        let mut assets = BTreeMap::new();
-        assets.insert(
-            "macos-universal".to_string(),
-            UpdateAsset {
-                url: Some("https://example.test/TianCaiSpaceHub.dmg".to_string()),
-                sha256: None,
-                asset_type: Some("dmg".to_string()),
-            },
-        );
-        assets.insert(
-            "macos-sparkle-universal".to_string(),
-            UpdateAsset {
-                url: Some("https://example.test/TianCaiSpaceHub.app.zip".to_string()),
-                sha256: None,
-                asset_type: Some("app-zip".to_string()),
-            },
-        );
-        let manifest = UpdateManifest {
-            version: "v9.9.9".to_string(),
-            release_url: None,
-            notes: None,
-            assets,
-        };
-        assert_eq!(
-            platform_download_for_platform(UpdatePlatform::Macos, &manifest)
-                .expect("macOS manifest download")
-                .url,
-            "https://example.test/TianCaiSpaceHub.dmg"
-        );
-    }
-
-    #[test]
     fn macos_release_workflow_publishes_intel_compat_manifest() {
         // Git checks out this repository with CRLF on Windows; normalize it
         // before asserting against the workflow's shell snippets.
@@ -1098,62 +1120,5 @@ mod update_tests {
             workflow.contains("subprocess.run([\"hdiutil\", \"verify\", str(target)], check=True)")
         );
         assert!(cleanup < create_dmg);
-    }
-
-    #[test]
-    fn non_macos_update_policy_keeps_platform_downloads() {
-        let mut assets = BTreeMap::new();
-        assets.insert(
-            "windows-x86_64".to_string(),
-            UpdateAsset {
-                url: Some("https://example.test/TianCaiSpaceHub.msi".to_string()),
-                sha256: None,
-                asset_type: Some("msi".to_string()),
-            },
-        );
-        assets.insert(
-            "linux-x86_64".to_string(),
-            UpdateAsset {
-                url: Some("https://example.test/TianCaiSpaceHub.tar.gz".to_string()),
-                sha256: None,
-                asset_type: Some("tar.gz".to_string()),
-            },
-        );
-        let manifest = UpdateManifest {
-            version: "v9.9.9".to_string(),
-            release_url: None,
-            notes: None,
-            assets,
-        };
-
-        assert_eq!(
-            platform_download_for_platform(UpdatePlatform::Windows, &manifest)
-                .expect("windows download")
-                .url,
-            "https://example.test/TianCaiSpaceHub.msi"
-        );
-        assert_eq!(
-            platform_download_for_platform(UpdatePlatform::Linux, &manifest)
-                .expect("linux download")
-                .url,
-            "https://example.test/TianCaiSpaceHub.tar.gz"
-        );
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn windows_update_launcher_waits_for_current_process_before_msi() {
-        let script = windows_deferred_msi_script(
-            std::path::Path::new(r"C:\Temp\TianCaiSpaceHub Update's.msi"),
-            4242,
-        );
-
-        let wait_index = script.find("WaitForExit").expect("wait for parent");
-        let start_index = script.find("Start-Process").expect("start installer");
-
-        assert!(wait_index < start_index);
-        assert!(script.contains("Get-Process -Id 4242"));
-        assert!(script.contains("'C:\\Temp\\TianCaiSpaceHub Update''s.msi'"));
-        assert!(script.contains("'msiexec.exe'"));
     }
 }

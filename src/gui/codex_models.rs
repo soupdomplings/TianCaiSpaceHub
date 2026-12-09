@@ -184,6 +184,7 @@ impl ChannelModels {
             self.notify_changed();
         }
     }
+    #[cfg(all(test, windows))]
     pub fn select_models(&self, models: &[String]) {
         {
             let mut selected = self.selected.borrow_mut();

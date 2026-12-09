@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 const MAX_LOG_FILES: usize = 4;
+pub(crate) const CLIENT_RESTART_LOG: &str = "codexhub-client-restart.log";
 const MAX_LOG_BYTES_PER_FILE: u64 = 256 * 1024;
 
 #[derive(Debug, Clone)]
@@ -201,9 +202,13 @@ fn add_logs(zip: &mut ZipWriter<File>, options: SimpleFileOptions, log_dir: &Pat
             })
         })
         .collect::<Vec<_>>();
+    let is_restart_log = |log: &LogCandidate| {
+        log.path.file_name().and_then(|name| name.to_str()) == Some(CLIENT_RESTART_LOG)
+    };
     logs.sort_by(|a, b| {
-        b.modified
-            .cmp(&a.modified)
+        is_restart_log(b)
+            .cmp(&is_restart_log(a))
+            .then_with(|| b.modified.cmp(&a.modified))
             .then_with(|| log_file_name(&a.path).cmp(&log_file_name(&b.path)))
     });
     logs.truncate(MAX_LOG_FILES);
@@ -925,6 +930,18 @@ mod tests {
         // Give the fixture an explicit ordering instead of assuming creation
         // order proves recency (the exporter breaks timestamp ties by name).
         let fixture_time = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let restart = logs.join(CLIENT_RESTART_LOG);
+        std::fs::write(
+            &restart,
+            "[codex_client_restart] attempt=ade617ff state=hidden\n",
+        )
+        .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&restart)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(fixture_time))
+            .unwrap();
         for index in 0..(MAX_LOG_FILES + 2) {
             let path = logs.join(format!("codexhub-{index}.log"));
             std::fs::write(&path, "small log\n").expect("write log");
@@ -974,6 +991,10 @@ mod tests {
             .filter(|name| name.starts_with("logs/"))
             .collect::<Vec<_>>();
         assert_eq!(log_names.len(), MAX_LOG_FILES);
+        assert!(
+            zip_entry_to_string(&mut archive, &format!("logs/{CLIENT_RESTART_LOG}"))
+                .contains("attempt=ade617ff state=hidden")
+        );
         assert!(!log_names.iter().any(|name| name == "logs/codexhub-0.log"));
 
         let mut log = String::new();

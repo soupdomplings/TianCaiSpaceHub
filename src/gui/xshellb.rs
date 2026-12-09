@@ -15,6 +15,8 @@ use std::{
 use wxdragon::prelude::*;
 use wxdragon::timer::Timer;
 
+const VERIFY_PROMPT: &str = "请调用 XshellB-MCP 的 xshellb_list_sessions，仅列出已接入的 Xshell 标签页。不要读屏或执行终端命令。如果工具未加载，请直接说明。";
+
 pub(super) fn register(shell: &Shell) -> Rc<dyn Fn()> {
     let page = ScrolledWindow::builder(&shell.book)
         .with_style(ScrolledWindowStyle::VScroll)
@@ -71,7 +73,7 @@ fn mount(page: ScrolledWindow) -> anyhow::Result<Rc<dyn Fn()>> {
         content.add_sizer(line, 0, SizerFlag::Expand | SizerFlag::Bottom, pad);
     };
 
-    add_line("1. 配置一个本机客户端，配置后在该客户端重开对话。");
+    add_line("1. 选择本机客户端，点击「配置客户端」，然后完全退出并重新打开它。");
     let client_row = row();
     let client = Choice::builder(&page).build();
     let clients = [ClientId::Codex, ClientId::WorkBuddy, ClientId::ZCode];
@@ -190,6 +192,21 @@ fn mount(page: ScrolledWindow) -> anyhow::Result<Rc<dyn Fn()>> {
         Err(error) => super::feedback::error(&page, &error.to_string()),
     });
 
+    add_line("3. 把验证指令发给客户端 Agent。工具返回目标标签页后即可使用。");
+    add_line("找不到工具：检查客户端是否已启用 XshellB-MCP。列表为空：请先接入标签页。");
+    let verify = Button::builder(&page)
+        .with_label("复制验证指令")
+        .with_kind(ButtonKind::Secondary)
+        .build();
+    content.add(&verify, 0, SizerFlag::Bottom, pad);
+    verify.on_click(move |_| {
+        if wxdragon::clipboard::Clipboard::get().set_text(VERIFY_PROMPT) {
+            super::feedback::success(&page, "已复制。请粘贴到客户端 Agent 对话中发送。");
+        } else {
+            super::feedback::error(&page, "复制验证指令失败。");
+        }
+    });
+
     let status = StaticText::builder(&page).with_label("　").build();
     status.set_foreground_color(theme::theme().ink_secondary);
     content.add(&status, 0, SizerFlag::Expand | SizerFlag::Bottom, pad);
@@ -236,9 +253,11 @@ fn mount(page: ScrolledWindow) -> anyhow::Result<Rc<dyn Fn()>> {
             };
             let outcome = xshellb::configure(&config, *id, on);
             set_status(&match outcome {
-                Ok(true) if on => format!("已配置 {}。请重开客户端或对话。", id.name()),
+                Ok(_) if on => format!(
+                    "{} 的 MCP 配置已写入。请完全退出并重新打开客户端，再发送验证指令。",
+                    id.name()
+                ),
                 Ok(true) => format!("已从 {} 移除配置。", id.name()),
-                Ok(false) if on => format!("{} 已配置。", id.name()),
                 Ok(false) => format!("{} 没有这项配置。", id.name()),
                 Err(e) => e.to_string(),
             });
@@ -267,7 +286,7 @@ fn mount(page: ScrolledWindow) -> anyhow::Result<Rc<dyn Fn()>> {
         refresh.enable(true);
         refresh_after_launch();
         match outcome {
-            Ok(()) => set_status("已接入所选标签页。"),
+            Ok(()) => set_status("已接入所选标签页。可在客户端发送验证指令。"),
             Err(e) => {
                 fallback.show(true);
                 set_status(&e.to_string());
@@ -320,57 +339,25 @@ fn edit_permissions(page: ScrolledWindow, root: PathBuf) -> bool {
         Default::default()
     });
     let (automatic, ask) = initial.batch_display();
-    text("批量自动同意");
-    text("填写后，所有已接入标签页都可直接运行这些只读巡检。用分号或换行分隔命令。");
+    text("自动同意");
+    text("填写完整命令及参数，用中英文分号或换行分隔。");
+    text("只填写你愿意让 Agent 直接运行的命令。权限适用于所有已接入标签页。");
     let auto_input = TextCtrl::builder(&dialog)
         .with_value(&automatic)
         .with_style(TextCtrlStyle::MultiLine)
         .build();
-    auto_input.set_name("批量自动同意");
+    auto_input.set_name("自动同意");
     auto_input.set_min_size(Size::new(dialog.from_dip(490), dialog.from_dip(84)));
-    auto_input.set_hint("例如：pwd; df -h; free -m; uname -a");
+    auto_input.set_hint("例如：df -h; systemctl status example.service --no-pager");
     col.add(&auto_input, 1, SizerFlag::Expand | SizerFlag::Bottom, gap);
-    let quick = BoxSizer::builder(Orientation::Horizontal).build();
-    let add_builtins = Button::builder(&dialog)
-        .with_label("加上全部内置巡检")
-        .build();
-    let choices = Button::builder(&dialog)
-        .with_label("查看支持的命令")
-        .build();
-    quick.add(&add_builtins, 0, SizerFlag::Right, gap);
-    quick.add(&choices, 0, SizerFlag::default(), 0);
-    col.add_sizer(&quick, 0, SizerFlag::Expand | SizerFlag::Bottom, gap * 2);
-    add_builtins.on_click(move |_| {
-        let current = auto_input.get_value();
-        let existing: Vec<_> = current
-            .split([';', '；', '\r', '\n'])
-            .map(str::trim)
-            .collect();
-        let missing = policy::builtin_checks()
-            .iter()
-            .map(|(_, cmd)| *cmd)
-            .filter(|cmd| !existing.contains(cmd))
-            .collect::<Vec<_>>();
-        if !missing.is_empty() {
-            let separator = if current.is_empty() || current.ends_with([';', '；', '\r', '\n']) {
-                ""
-            } else {
-                "\n"
-            };
-            auto_input.append_text(&format!("{separator}{}", missing.join("; ")));
-        }
-    });
-    choices.on_click(move |_| {
-        super::feedback::information(&dialog, "支持的只读巡检命令", &policy::supported_commands())
-    });
 
-    text("每次询问的扩展命令（可选）");
-    text("内置巡检未设为自动同意时会询问。扩展命令不填就不可用；两栏都填时自动同意。");
+    text("每次询问（可选）");
+    text("未登记的自定义命令不可调用。两栏重复时以自动同意为准。");
     let ask_input = TextCtrl::builder(&dialog)
         .with_value(&ask)
         .with_style(TextCtrlStyle::MultiLine)
         .build();
-    ask_input.set_name("每次询问的扩展命令");
+    ask_input.set_name("每次询问");
     ask_input.set_min_size(Size::new(-1, dialog.from_dip(56)));
     col.add(&ask_input, 1, SizerFlag::Expand | SizerFlag::Bottom, gap);
     text("需要询问时优先在客户端确认；不支持时在 Xshell 确认。");

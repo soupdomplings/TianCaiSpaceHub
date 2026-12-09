@@ -529,9 +529,7 @@ pub(super) fn apply_result(
                     .iter()
                     .any(|entry| entry.entry_id == editor.entry_id)
             });
-            if rebase || (tab.draft.borrow().is_none() && preserved.is_none()) {
-                *tab.provider_options.borrow_mut() = options;
-            }
+            *tab.provider_options.borrow_mut() = options;
             if rebase {
                 if let Some(draft) = tab.draft.borrow_mut().as_mut() {
                     draft.1 = status.revision.clone();
@@ -558,7 +556,7 @@ pub(super) fn apply_result(
                 model.reasoning.default_effort =
                     values["effort"].as_str().unwrap_or_default().into();
                 model.upstream_default_reasoning_effort = model.reasoning.default_effort.clone();
-                apply_provider_options(tab, &model);
+                apply_provider_options(tab, &model, false);
                 {
                     let mut selection = tab.selection.borrow_mut();
                     selection.fresh &= !changed && !removed;
@@ -758,7 +756,7 @@ fn provider_option(provider: &ProviderConfig) -> Option<WorkBuddyProviderOption>
     })
 }
 
-fn apply_provider_options(tab: &WorkBuddyTab, model: &WorkBuddyModelConfig) {
+fn apply_provider_options(tab: &WorkBuddyTab, model: &WorkBuddyModelConfig, draft: bool) {
     let selected = tab.provider_options.borrow().iter().position(|option| {
         !model.upstream_provider.trim().is_empty()
             && option
@@ -777,22 +775,15 @@ fn apply_provider_options(tab: &WorkBuddyTab, model: &WorkBuddyModelConfig) {
     if let Some(index) = selected {
         tab.provider.set_selection(index as u32 + 1);
         apply_provider_option_for_model(tab, index, Some(&model.provider_model));
-        if !tab
-            .model
-            .get_value()
-            .eq_ignore_ascii_case(&model.provider_model)
-        {
-            // Preserve an edited/deleted source model for inspection; saving is
-            // disabled until the user explicitly chooses an available model.
-            tab.model.append(&model.provider_model);
+        if !draft && !tab.model.get_value().eq_ignore_ascii_case(&model.provider_model) {
             tab.model.set_value(&model.provider_model);
+        } else if !draft && model.provider_model.is_empty() && tab.model.get_count() > 0 {
+            tab.model.set_selection(0);
         }
     } else {
         tab.provider.set_selection(0);
         tab.model.clear();
-        if !model.provider_model.is_empty() {
-            tab.model.append(&model.provider_model);
-            tab.model.set_selection(0);
+        if !draft && !model.provider_model.is_empty() {
             tab.model.set_value(&model.provider_model);
         }
     }
@@ -831,10 +822,10 @@ fn apply_provider_option_for_model(
         // Explicitly restore the text as well as the selection. This keeps
         // `get_value()` stable across wxWidgets versions after `clear()`.
         tab.model.set_value(&option.models[model_index]);
-    } else if !option.models.is_empty() {
+    } else if preferred_model.is_none() && !option.models.is_empty() {
         tab.model.set_selection(0);
     } else {
-        tab.model.set_value(&current_model);
+        tab.model.clear_selection();
     }
     refresh_model_settings(tab);
 }
@@ -1207,7 +1198,8 @@ fn apply_status(tab: &WorkBuddyTab, mut status: WorkBuddyConfigStatus) {
         model.url = entry.local_url.clone();
     }
     apply_model(tab, &model);
-    apply_provider_options(tab, &model);
+    let draft = status.selected_entry_id.is_none() && tab.draft.borrow().is_some();
+    apply_provider_options(tab, &model, draft);
     show_configuration_status(tab, &status);
     let revision = status.revision.clone();
     *tab.selection.borrow_mut() = WorkBuddySelection {
@@ -1477,7 +1469,7 @@ pub(super) fn review_inline_draft(
     assert_eq!(provider_options_from_config(&copy_config).len(), 1);
     let current = build_model(&tab).unwrap();
     *tab.provider_options.borrow_mut() = provider_options_with_copies(&copy_config);
-    apply_provider_options(&tab, &current);
+    apply_provider_options(&tab, &current, true);
     tab.provider.set_selection(2);
     apply_provider_option(&tab, 1);
     tab.protocol.set_selection(1);
@@ -1501,20 +1493,49 @@ pub(super) fn review_inline_draft(
         "max"
     );
     let mut latest = tab.selection.borrow().status.clone().unwrap();
-    latest.revision = "later-external-revision".into();
+    copy_config.revision = Some("refreshed-source-revision".into());
+    copy_config.ai_gateway.providers[1]
+        .models
+        .insert(0, "gpt-6.1".into());
+    let mut providers = provider_options_with_copies(&copy_config);
+    providers.reverse();
     apply_result(
         &tab,
         frame,
         text,
         &review_api,
         &review_tx,
-        WorkBuddyActionResult::Refresh(Ok((vec![], latest.clone())), false),
+        WorkBuddyActionResult::Refresh(Ok((providers, latest.clone())), false),
     );
-    assert_eq!(build_request(&tab).unwrap().revision, "original-revision");
+    let request = build_request(&tab).unwrap();
+    assert_eq!(request.model.upstream_provider, source.name);
+    assert_eq!(request.model.provider_model, "gpt-6");
+    assert_eq!(request.revision, "original-revision");
+    assert_eq!(tab.model.get_string(0).as_deref(), Some("gpt-6.1"));
     assert_eq!(
-        copy_request(&tab, &build_request(&tab).unwrap()).unwrap()["revision"],
-        "original-source-revision"
+        copy_request(&tab, &request).unwrap()["revision"],
+        "refreshed-source-revision"
     );
+
+    latest.revision = "later-external-revision".into();
+    copy_config.ai_gateway.providers[1].models.retain(|m| m != "gpt-6");
+    apply_result(
+        &tab,
+        frame,
+        text,
+        &review_api,
+        &review_tx,
+        WorkBuddyActionResult::Refresh(
+            Ok((provider_options_with_copies(&copy_config), latest.clone())),
+            false,
+        ),
+    );
+    assert!(tab.model.get_selection().is_none());
+    assert!((0..tab.model.get_count()).all(|i| tab.model.get_string(i).as_deref() != Some("gpt-6")));
+    assert!(build_request(&tab).is_err());
+    tab.model.set_selection(0);
+    assert_eq!(build_request(&tab).unwrap().revision, "original-revision");
+    capture_draft(&tab);
     tab.selection.borrow_mut().fresh = false;
     update_controls(&tab);
     assert!(tab.reload_button.is_shown());

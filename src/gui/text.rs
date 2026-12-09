@@ -275,7 +275,7 @@ impl GuiText {
     pub(super) fn check_updates(self) -> &'static str {
         match self.locale {
             GuiLocale::ZhCn => "检查更新",
-            GuiLocale::EnUs => "&Check for Updates",
+            GuiLocale::EnUs => "Check for Updates",
         }
     }
 
@@ -863,20 +863,6 @@ impl GuiText {
         }
     }
 
-    pub(super) fn sync_codex_models(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "同步渠道模型",
-            GuiLocale::EnUs => "Sync provider models",
-        }
-    }
-
-    pub(super) fn codex_models_synced(self, count: usize) -> String {
-        match self.locale {
-            GuiLocale::ZhCn => format!("已读取 {count} 个渠道模型，请确认后保存。"),
-            GuiLocale::EnUs => format!("Read {count} provider models. Review and save them."),
-        }
-    }
-
     pub(super) fn saving_codex_models(self) -> &'static str {
         match self.locale {
             GuiLocale::ZhCn => "保存中...",
@@ -996,6 +982,54 @@ impl GuiText {
             GuiLocale::EnUs => {
                 "Enhanced startup timed out before configuration sync could be confirmed. Keep this message and export connection diagnostics."
             }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn codex_quit_timeout_title(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => "ChatGPT 增强启动超时",
+            GuiLocale::EnUs => "ChatGPT enhanced launch timed out",
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn codex_quit_action(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => "完全退出 ChatGPT",
+            GuiLocale::EnUs => "Quit ChatGPT completely",
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn codex_quit_warning(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => "完全退出可能中断正在进行的任务。若 ChatGPT 未正常退出，Hub 将结束剩余的 ChatGPT 进程。",
+            GuiLocale::EnUs => "Quitting may interrupt active tasks. If ChatGPT does not close normally, Hub will end the remaining ChatGPT processes.",
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn codex_quitting(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => "正在退出 ChatGPT…",
+            GuiLocale::EnUs => "Quitting ChatGPT…",
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn codex_quit_finished(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => "ChatGPT 已完全退出。",
+            GuiLocale::EnUs => "ChatGPT has quit completely.",
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn codex_quit_diagnostics(self, number: &str) -> String {
+        match self.locale {
+            GuiLocale::ZhCn => format!("诊断编号 {number}。可从「帮助 → 导出连接诊断」导出本次记录。"),
+            GuiLocale::EnUs => format!("Diagnostic ID {number}. Use Help → 导出连接诊断 (Export connection diagnostics) to export this attempt."),
         }
     }
 
@@ -2095,8 +2129,8 @@ impl GuiText {
 
     pub(super) fn update_manifest_parse_failed(self, err: &str) -> String {
         match self.locale {
-            GuiLocale::ZhCn => format!("latest.json 无法解析：{err}"),
-            GuiLocale::EnUs => format!("Failed to parse latest.json: {err}"),
+            GuiLocale::ZhCn => format!("无法读取正式版更新清单：{err}"),
+            GuiLocale::EnUs => format!("Could not read the stable update manifest: {err}"),
         }
     }
 
@@ -2114,10 +2148,10 @@ impl GuiText {
         }
     }
 
-    pub(super) fn url_http_failed(self, url: &str, status: &str, body: &str) -> String {
+    pub(super) fn url_http_failed(self, url: &str, status: &str) -> String {
         match self.locale {
-            GuiLocale::ZhCn => format!("{url} 返回 HTTP {status}: {body}"),
-            GuiLocale::EnUs => format!("{url} returned HTTP {status}: {body}"),
+            GuiLocale::ZhCn => format!("{url} 返回 HTTP {status}"),
+            GuiLocale::EnUs => format!("{url} returned HTTP {status}"),
         }
     }
 
@@ -2131,10 +2165,10 @@ impl GuiText {
     pub(super) fn already_latest_version(self, current: &str, latest: &str) -> String {
         match self.locale {
             GuiLocale::ZhCn => {
-                format!("已是最新版本。\n当前版本：{current}\nGitHub 最新版本：{latest}")
+                format!("没有可用更新。\n当前版本：{current}\nGitHub 最新正式版：{latest}")
             }
             GuiLocale::EnUs => format!(
-                "Already up to date.\nCurrent version: {current}\nLatest GitHub version: {latest}"
+                "No update available.\nCurrent version: {current}\nLatest stable release: {latest}"
             ),
         }
     }
@@ -2144,18 +2178,13 @@ impl GuiText {
         current: &str,
         latest: &str,
         notes: &str,
-        can_download_installer: bool,
+        windows: bool,
     ) -> String {
-        let action = if can_download_installer {
-            match self.locale {
-                GuiLocale::ZhCn => "是否下载更新包并启动安装器？",
-                GuiLocale::EnUs => "Download and start the installer?",
-            }
-        } else {
-            match self.locale {
-                GuiLocale::ZhCn => "是否打开发布页手动下载并安装？",
-                GuiLocale::EnUs => "Open the release page to download and install manually?",
-            }
+        let action = match (self.locale, windows) {
+            (GuiLocale::ZhCn, true) => "下载并校验后，Hub 会退出并打开安装器。请先保存工作，远程连接会暂时断开。",
+            (GuiLocale::EnUs, true) => "After the download is verified, Hub will quit and open the installer. Save your work first. Remote connections will be interrupted.",
+            (GuiLocale::ZhCn, false) => "下载并校验后会打开磁盘映像。请退出 Hub，再把新版本拖到「应用程序」覆盖。",
+            (GuiLocale::EnUs, false) => "After the download is verified, Hub will open the disk image. Quit Hub and drag the new version into Applications.",
         };
         match self.locale {
             GuiLocale::ZhCn => {
@@ -2168,6 +2197,29 @@ impl GuiText {
                     "A new version is available.\nCurrent version: {current}\nLatest version: {latest}\n\n{notes}\n\n{action}"
                 )
             }
+        }
+    }
+
+    pub(super) fn update_accept(self, windows: bool) -> &'static str {
+        match (self.locale, windows) {
+            (GuiLocale::ZhCn, true) => "下载并安装",
+            (GuiLocale::EnUs, true) => "Download and Install",
+            (GuiLocale::ZhCn, false) => "下载并打开 DMG",
+            (GuiLocale::EnUs, false) => "Download and Open DMG",
+        }
+    }
+
+    pub(super) fn update_later(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => "稍后",
+            GuiLocale::EnUs => "Later",
+        }
+    }
+
+    pub(super) fn update_incomplete_package(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => "当前平台的正式更新包不完整或信息无法核对。请稍后重试。",
+            GuiLocale::EnUs => "The stable installer for this platform is missing or could not be verified. Try again later.",
         }
     }
 
@@ -2279,6 +2331,13 @@ impl GuiText {
             GuiLocale::EnUs => format!(
                 "Update checksum verification failed.\nExpected SHA256: {expected}\nActual SHA256: {actual}"
             ),
+        }
+    }
+
+    pub(super) fn update_size_mismatch(self, expected: u64, actual: u64) -> String {
+        match self.locale {
+            GuiLocale::ZhCn => format!("更新包大小不符：预期 {expected} 字节，已收到 {actual} 字节。"),
+            GuiLocale::EnUs => format!("Installer size mismatch: expected {expected} bytes, received {actual}."),
         }
     }
 

@@ -5,7 +5,8 @@ use wxdragon::prelude::*;
 #[test]
 fn integrated_shell_keeps_native_hit_targets_controls_and_vetoable_close() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        HTCAPTION, HTCLIENT, HTMAXBUTTON, HTTOP, HTTRANSPARENT, SendMessageW, WM_NCHITTEST,
+        HTCAPTION, HTCLIENT, HTMAXBUTTON, HTTOP, HTTRANSPARENT, SendMessageW, WM_LBUTTONUP,
+        WM_NCHITTEST, WM_NCLBUTTONDOWN,
     };
     wxdragon::app::render_offscreen(|| {
         for (mode, suffix) in [
@@ -138,6 +139,33 @@ fn integrated_shell_keeps_native_hit_targets_controls_and_vetoable_close() {
                     frame.get_size().height - frame.get_client_size().height < frame.from_dip(16),
                     "the legacy caption must not reserve an extra title row"
                 );
+                // Under HTMAXBUTTON the OS sends the press to the frame, then
+                // delivers the release in client coordinates to the capture owner.
+                let press_max = || {
+                    let pt = point(&max);
+                    let role = hit(&frame, pt);
+                    assert_eq!(role, HTMAXBUTTON as isize);
+                    unsafe {
+                        SendMessageW(frame.get_handle(), WM_NCLBUTTONDOWN, role as usize, packed(pt));
+                    }
+                    assert!(max.has_capture(), "the displayed button must own the release");
+                };
+                let release_max = |pt: Point| unsafe {
+                    SendMessageW(max.get_handle(), WM_LBUTTONUP, 0, packed(pt));
+                    assert!(!max.has_capture());
+                };
+                press_max();
+                release_max(Point::new(-1, -1));
+                assert!(!frame.is_maximized(), "releasing outside cancels the press");
+                for expected in [true, false] {
+                    press_max();
+                    release_max(max.screen_to_client(point(&max)));
+                    assert_eq!(frame.is_maximized(), expected, "one toggle per click");
+                }
+                click(&max);
+                assert!(frame.is_maximized(), "Enter on the button still maximizes");
+                click(&max);
+                assert!(!frame.is_maximized());
                 let closes = Rc::new(Cell::new(0));
                 let observed = closes.clone();
                 frame.on_close(move |event| {

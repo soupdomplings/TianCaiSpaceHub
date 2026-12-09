@@ -122,6 +122,7 @@ pub(super) fn create(
     text: GuiText,
     resources: &super::resources::ResourceUi,
     export_diagnostics: std::rc::Rc<dyn Fn()>,
+    check_updates: Option<std::rc::Rc<dyn Fn()>>,
 ) -> CheckBox {
     let (page, dumpling) = settings_page(
         &shell.book,
@@ -178,6 +179,15 @@ pub(super) fn create(
         s.add(&label, 0, SizerFlag::Expand | SizerFlag::All, 20);
         let nav = shell.clone();
         b.on_click(move |_| nav.navigate(target));
+    }
+    heading(&help, &s, "版本与维护");
+    if let Some(check_updates) = check_updates {
+        let check = Button::builder(&help)
+            .with_label(text.check_updates())
+            .build();
+        check.set_tooltip(text.check_updates_help());
+        s.add(&check, 0, SizerFlag::Left | SizerFlag::Top, 20);
+        check.on_click(move |_| check_updates());
     }
     let diagnostics = Button::builder(&help).with_label("导出连接诊断…").build();
     s.add(&diagnostics, 0, SizerFlag::Left | SizerFlag::Top, 20);

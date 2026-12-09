@@ -89,20 +89,6 @@ pub(super) fn invoices(frame: &Frame, api: ApiClient, scope: Value) {
     table.set_background_color(theme::theme().bg_card);
     table.set_foreground_color(theme::theme().ink_primary);
     table.set_font(&theme::font(theme::TextRole::Body));
-    table.on_size(move |e| {
-        let width = (table.get_client_size().width - 4).max(4);
-        let mut used = 0;
-        for i in 0..4 {
-            let w = if i == 3 {
-                width - used
-            } else {
-                width * [36, 20, 18, 26][i as usize] / 100
-            };
-            table.set_column_width(i, w);
-            used += w;
-        }
-        e.skip(true);
-    });
     for (i, (label, width)) in [
         ("抬头", 250),
         ("金额（元）", 120),
@@ -123,6 +109,20 @@ pub(super) fn invoices(frame: &Frame, api: ApiClient, scope: Value) {
             table.from_dip(*width),
         );
     }
+    table.on_size(move |e| {
+        let width = (table.get_client_size().width - 4).max(4);
+        let mut used = 0;
+        for i in 0..4 {
+            let w = if i == 3 {
+                width - used
+            } else {
+                width * [36, 20, 18, 26][i as usize] / 100
+            };
+            table.set_column_width(i, w);
+            used += w;
+        }
+        e.skip(true);
+    });
     table_column.add(&table, 1, SizerFlag::Expand, 0);
     let pagination = BoxSizer::builder(Orientation::Horizontal).build();
     pagination.add_stretch_spacer(1);
