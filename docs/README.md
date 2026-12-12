@@ -1,6 +1,6 @@
 # TianCaiSpaceHub 文档总入口
 
-[V1.0.73 Windows 测试交付](releases/v1.0.73.md) · [已选模型、Persistent mode 与官方配置核对](dynamic-codex-models.zh-CN.md) · [增强启动迁移](customizations/codex-startup-repair.md#增强启动与-persistent-modev1073)。
+[V1.0.73 Windows 和 macOS 正式发布](releases/v1.0.73.md) · [已选模型、Persistent mode 与官方配置核对](dynamic-codex-models.zh-CN.md) · [增强启动迁移](customizations/codex-startup-repair.md#增强启动与-persistent-modev1073)。
 
 [V1.0.72 Windows 测试交付](releases/v1.0.72.md) · [ChatGPT 未初始化时自动撤回 Hub 地址](customizations/codex-startup-repair.md#hub-启动时同步-chatgpt-地址)。
 

@@ -1,5 +1,9 @@
 # 二开变更记录
 
+## V1.0.73 · 2026-12-13 · 正式发布
+
+Windows、macOS 通用包均通过 Actions 构建，[GitHub Release](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.0.73) 已设为 Latest。三份更新清单及安装包下载地址核验通过。[交付记录](../releases/v1.0.73.md#正式发布)
+
 ## V1.0.73 · 2026-12-12 · 已选模型和持续模式
 
 清除 ChatGPT 内置目录、近似版本继承和空列表默认型号，统一模型接口、增强启动和兼容启动的已选 ID。按上游和协议识别 GPT-6.3 Astra 的 Persistent mode，核对并更新上下文与工具声明；初始化和模型修复采用新默认档位，增强启动只迁移可确认来源的旧 Hub 默认六档，保留自定义选择及恢复点。天才搭档取消旧内置 ID 的参数限制。[官方核对与配置](../dynamic-codex-models.zh-CN.md) · [迁移及回退](codex-startup-repair.md#增强启动与-persistent-modev1073) · [验证与交付](../releases/v1.0.73.md)
