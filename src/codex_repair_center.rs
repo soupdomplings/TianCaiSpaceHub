@@ -301,13 +301,16 @@ fn candidate(
                 .as_array()
                 .cloned()
                 .context("思考强度配置不是列表，未覆盖")?,
-            None => ["low", "medium", "high", "xhigh"].into_iter().collect(),
+            None => crate::codex_app_config::DEFAULT_DESKTOP_REASONING_EFFORTS
+                .iter()
+                .copied()
+                .collect(),
         };
         ensure!(
             values.iter().all(|v| v.as_str().is_some()),
             "思考强度列表包含非文本值，未覆盖"
         );
-        for key in ["max", "ultra"] {
+        for &key in crate::codex_app_config::REQUIRED_DESKTOP_REASONING_EFFORTS {
             if !values.iter().any(|v| v.as_str() == Some(key)) {
                 values.push(key);
             }
@@ -1148,6 +1151,23 @@ mod tests {
         ] {
             assert!(!is_retired_node(Path::new(s), root, "node.exe"));
         }
+    }
+    #[test]
+    fn persistent_repair_defaults_do_not_override_an_explicit_opt_out() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        fs::write(&path, "model_reasoning_effort = 'high'\n").unwrap();
+        let (next, _) = candidate(Kind::Models, root.path(), root.path(), false).unwrap();
+        let mut doc = next.unwrap().parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(doc["model_reasoning_effort"].as_str(), Some("high"));
+        let choices = doc["desktop"]["enabled-reasoning-efforts"]
+            .as_array_mut()
+            .unwrap();
+        assert!(choices.iter().any(|v| v.as_str() == Some("persistent")));
+        choices.retain(|v| v.as_str() != Some("persistent"));
+        fs::write(&path, doc.to_string()).unwrap();
+        let (next, _) = candidate(Kind::Models, root.path(), root.path(), false).unwrap();
+        assert!(next.is_none());
     }
     #[test]
     fn model_config_merge_preserves_choices_comments_and_other_settings() {

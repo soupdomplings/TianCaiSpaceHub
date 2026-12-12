@@ -1,5 +1,19 @@
 # 二开变更记录
 
+## V1.0.73 · 2026-12-12 · 已选模型和持续模式
+
+清除 ChatGPT 内置目录、近似版本继承和空列表默认型号，统一模型接口、增强启动和兼容启动的已选 ID。按上游和协议识别 GPT-6.3 Astra 的 Persistent mode，核对并更新上下文与工具声明；初始化和模型修复采用新默认档位，增强启动只迁移可确认来源的旧 Hub 默认六档，保留自定义选择及恢复点。天才搭档取消旧内置 ID 的参数限制。[官方核对与配置](../dynamic-codex-models.zh-CN.md) · [迁移及回退](codex-startup-repair.md#增强启动与-persistent-modev1073) · [验证与交付](../releases/v1.0.73.md)
+
+## V1.0.72 · 2026-12-11 · 自动撤回 ChatGPT 的 Hub 地址
+
+TC-006 / TC-007。启动 Hub 时，已初始化的 ChatGPT 继续使用本机 Hub 地址。未初始化或已经恢复配置时，按备份还原 `CODEX_API_BASE_URL`，没有旧值备份时识别并移除旧版留下的 Hub 地址。改写前记录原值，恢复时保留用户另设的其他地址。 [启动同步](codex-startup-repair.md#hub-启动时同步-chatgpt-地址) · [验证与交付](../releases/v1.0.72.md)
+
+5 项 Windows 定向离线回归通过，本地 MSI 版本、升级和包内文件核验通过，实机待用户验收。
+
+## V1.0.71 · 2026-12-11 · ChatGPT 启动环境同步
+
+TC-006 / TC-007，基于 `main/481d3b1`。Hub 启动时读取 ChatGPT 的初始化状态。已初始化才同步 `CODEX_API_BASE_URL`，未初始化或已恢复配置时跳过。旧版受管备份结合本地认证识别接入状态。此版的误写残留仍需手动处理。 [验证与交付](../releases/v1.0.71.md)
+
 ## V1.0.70 · 2026-12-09 · ChatGPT 和 WorkBuddy 上下文设置
 
 TC-002 / TC-006 / TC-018。ChatGPT「接入设置」读取当前客户端 `config.toml`，支持保存 `model_context_window` 和 `model_auto_compact_token_limit`，清空某项可恢复该项默认行为。WorkBuddy 新建模型可设置 `maxInputTokens`，通常预填 272000 token，已知较小的天工来源上限用于预填。包含 V1.0.69 的启动更新检查及导入反馈。[ChatGPT](../dynamic-codex-models.zh-CN.md#codex-上下文设置v1070) · [WorkBuddy](../workbuddy.md#设置上下文大小) · [验证与交付](../releases/v1.0.70.md)

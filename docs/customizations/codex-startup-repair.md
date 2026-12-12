@@ -4,6 +4,24 @@
 
 实现状态：v0.4.30-7 将“无法加载组织设置 / 启动失败”拆成独立的程序路径与状态库检查。即使没有迁移冲突，也可重新绑定当前安装包的 `CODEX_CLI_PATH`；状态库只有确认已支持冲突才修复。入口为 **ChatGPT(Codex) 接入 → 本地配置 → 检查与修复**，Hub 保持运行，打开只检查，写入前要求退出 ChatGPT/Codex。完整分类和历史记录恢复见 [修复中心](codex-repair-center.md)，本轮包与验证见 [v7 交付](../releases/v0.4.30-7.md)。v6 的分类窗口交付保留在 [v6 记录](../releases/v0.4.30-6.md)，v5 的源码/Actions 身份见 [v5 记录](../releases/v0.4.30-5.md)。
 
+## 增强启动与 Persistent mode（V1.0.73）
+
+完全退出 ChatGPT / Codex，确认 Hub 的模型列表已保存支持持续模式的模型，再点「增强启动」。选中 GPT-6.3 Astra 后，可在推理滑杆旁点 `∞` 使用持续模式。若此前自选过推理档位，先在客户端「设置 → 通用 → Persistent mode」确认是否开启。实际可用性还取决于模型和渠道，参见[动态模型](../dynamic-codex-models.zh-CN.md)及[官方使用说明](https://learn.chatgpt.com/docs/long-running-work?surface=app)。
+
+初始化配置和「检查与修复」中的模型修复在没有原档位列表时，给 `desktop.enabled-reasoning-efforts` 增加 `persistent` 选项，保留原有 Max、Ultra 支持。Hub 不设置 `features.persistent_mode`，也不把 `model_reasoning_effort` 改为持续模式。已有自定义列表不自动补入 `persistent`。
+
+旧版升级时，仅对已初始化、使用受管 `ai-gateway`、原先没有用户档位列表，且备份记录与磁盘均仍为旧版默认六档的配置，在更新配置或增强启动时补入 `persistent` 并清除旧模型缓存。若增强启动发现需要迁移而客户端仍在运行，先提示退出。后续正常启动不重复清缓存。手动关闭后仍保留选择；「恢复配置」只在档位与 Hub 最近写入的值相符时恢复原值，原先没有则移除该键。
+
+维护入口：[初始化、升级和还原](../../src/codex_app_config.rs) · [模型修复](../../src/codex_repair_center.rs)。离线用例覆盖旧版升级、重复启动、关闭与恢复，客户端原生开关和渠道实际响应待实机验收。
+
+## Hub 启动时同步 ChatGPT 地址
+
+从 V1.0.72 起，Hub 启动时按当前 ChatGPT / Codex 配置目录的初始化状态处理 `CODEX_API_BASE_URL`。完成「初始化 Codex 配置」后使用 Hub 的 `/api` 地址，默认是 `http://127.0.0.1:3847/api`。从未初始化或已经「恢复配置」时，Hub 自动撤回旧的地址设置。Windows 处理当前用户的环境变量，macOS 处理当前登录会话的环境变量。
+
+Hub 改写地址前备份原值。「恢复配置」和未初始化时的启动检查共用同一恢复规则。当前值仍是 Hub 写入的地址时，有原值就还原，原先没有就移除。旧版未保存原值时，Hub 会移除识别到的本地地址，包括默认 `3847` 端口及当前 Hub 地址。用户另设的其他地址会保留。启动日志记录设置、还原、移除或保留的结果。
+
+初始化状态沿用原受管备份。旧版备份没有状态字段时，Hub 根据备份和本地认证识别是否完成过接入。地址原值保存在当前用户的 Hub 数据目录下 `backups/codex-api-base-url.json`。环境更新后，已经打开的 ChatGPT 要完全退出再打开才能读取新值。回退到 V1.0.71 会失去启动时的自动撤回。 [地址备份和恢复代码](../../src/codex_app_config/api_base.rs) · [V1.0.72 交付记录](../releases/v1.0.72.md)
+
 ## Windows 增强启动中的「完全退出 ChatGPT」（V1.0.65）
 
 在「增强启动」检测到 ChatGPT 已经运行，或等待本地 CDP 端口 30 秒超时时，可以选择「完全退出 ChatGPT」。先保存手头的工作。确认后 Hub 请求当前 Windows 登录会话中的 ChatGPT 桌面客户端退出，必要时结束本次操作识别出的剩余客户端进程。退出完成后 ChatGPT 保持关闭，用户可自行决定何时再启动。

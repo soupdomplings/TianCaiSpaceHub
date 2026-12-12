@@ -1,3 +1,5 @@
+#[cfg(any(test, windows, target_os = "macos"))]
+mod api_base;
 mod cc_switch;
 mod context_settings;
 mod history_location;
@@ -84,9 +86,18 @@ const PLUGIN_BLOCKING_FEATURE_FLAGS: &[&str] =
 const DESKTOP_REASONING_EFFORTS_KEY: &str = "enabled-reasoning-efforts";
 const DESKTOP_CONVERSATION_MODE_KEY: &str = "conversationDetailMode";
 const DESKTOP_COMMANDS_MODE: &str = "STEPS_COMMANDS";
-const DEFAULT_DESKTOP_REASONING_EFFORTS: &[&str] =
+const LEGACY_DESKTOP_REASONING_EFFORTS: &[&str] =
     &["low", "medium", "high", "xhigh", "max", "ultra"];
-const REQUIRED_DESKTOP_REASONING_EFFORTS: &[&str] = &["max", "ultra"];
+pub(crate) const DEFAULT_DESKTOP_REASONING_EFFORTS: &[&str] = &[
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+];
+pub(crate) const REQUIRED_DESKTOP_REASONING_EFFORTS: &[&str] = &["max", "ultra"];
 const REQUIRED_OPENAI_BUNDLED_PLUGIN_IDS: &[&str] = &[
     "browser@openai-bundled",
     "chrome@openai-bundled",
@@ -233,6 +244,8 @@ struct ManagedCodexAppBackupManifest {
     config_existed: bool,
     auth_existed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    initialized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     original_model_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     original_gateway_features: Option<GatewayFeaturesBackup>,
@@ -358,6 +371,10 @@ pub fn configure_codex_app(options: ConfigureCodexAppOptions) -> Result<Configur
         remote_control_switch.configured
     ));
 
+    let backup = managed_backup_paths(&codex_home);
+    let mut manifest = read_managed_backup_manifest(&backup.manifest_path)?;
+    save_initialization_state(&backup, &mut manifest, true)?;
+
     #[cfg(not(test))]
     chain_log::write_line("[codex_app_config] event=gui_environment_configure_start");
     #[cfg(not(test))]
@@ -406,7 +423,7 @@ pub fn uninstall_codex_app(
     codex_home: Option<PathBuf>,
     backend_url: &str,
 ) -> Result<UninstallCodexAppReport> {
-    let _access = crate::codex_access::operation()?;
+    let _access = crate::codex_access::repair()?;
     let codex_home = codex_home.unwrap_or_else(default_codex_home);
     let config_path = codex_home.join("config.toml");
     let auth_path = codex_home.join("auth.json");
@@ -494,19 +511,38 @@ pub(crate) fn prepare_codex_app_conversation_mode(
     let codex_home = codex_home.unwrap_or_else(default_codex_home);
     let config_path = codex_home.join("config.toml");
     let mut doc = history_location::open_or_initialize(&config_path)?;
-    if desktop_conversation_mode(&doc)?.as_deref() == Some(DESKTOP_COMMANDS_MODE) {
+    let upgrade = legacy_reasoning_defaults(&codex_home, &doc)?;
+    if desktop_conversation_mode(&doc)?.as_deref() == Some(DESKTOP_COMMANDS_MODE)
+        && upgrade.is_none()
+    {
         return Ok(false);
     }
     // An existing process has already cached its mode. A disk-only change must
     // not be reported as an effective repair of that running client.
     if app_running {
         return Err(anyhow!(
-            "Codex 正在运行，需要先完全退出，再使用增强启动加载修正后的对话模式。"
+            "Codex 正在运行，需要先完全退出，再使用增强启动加载更新后的对话和模型设置。"
         ));
     }
     std::fs::create_dir_all(&codex_home)
         .with_context(|| format!("failed to create Codex home {}", codex_home.display()))?;
     backup_existing(&config_path)?;
+    if let Some(mut manifest) = upgrade {
+        clear_codex_models_cache(Some(codex_home.clone()))?;
+        ensure_config_table(&mut doc, "desktop")[DESKTOP_REASONING_EFFORTS_KEY]
+            .as_array_mut()
+            .expect("verified legacy reasoning efforts")
+            .push("persistent");
+        let controls = manifest
+            .model_controls
+            .as_mut()
+            .expect("verified model controls");
+        controls.managed_reasoning_efforts.push("persistent".into());
+        write_file_atomically(
+            &managed_backup_paths(&codex_home).manifest_path,
+            &serde_json::to_vec_pretty(&manifest)?,
+        )?;
+    }
     set_managed_commands_mode(&codex_home, &mut doc)?;
     let raw = normalize_config_toml_order(&doc.to_string());
     write_file_atomically(&config_path, raw.as_bytes())?;
@@ -1130,12 +1166,93 @@ pub fn configure_gui_environment(
     status
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum GuiApiEnvironmentChange {
+    Synchronized,
+    Restored,
+    Removed,
+    Unchanged,
+}
+
+impl GuiApiEnvironmentChange {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Synchronized => "synchronized",
+            Self::Restored => "restored",
+            Self::Removed => "removed",
+            Self::Unchanged => "unchanged",
+        }
+    }
+}
+
+pub(crate) fn sync_gui_environment_on_startup(
+    backend_url: &str,
+) -> Result<GuiApiEnvironmentChange, String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        // Keep the initialization check and environment update together with Hub's
+        // explicit configure, restore and repair operations.
+        let _access = crate::codex_access::repair().map_err(|error| error.to_string())?;
+        sync_gui_environment_for_home(
+            &default_codex_home(),
+            backend_url,
+            configure_gui_direct_api_base,
+            restore_gui_api_base,
+        )
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = backend_url;
+        Ok(GuiApiEnvironmentChange::Unchanged)
+    }
+}
+
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+fn sync_gui_environment_for_home(
+    codex_home: &Path,
+    backend_url: &str,
+    configure: impl FnOnce(&str) -> Result<(), String>,
+    restore: impl FnOnce(&str) -> Result<GuiApiEnvironmentChange, String>,
+) -> Result<GuiApiEnvironmentChange, String> {
+    if codex_app_initialized_at(codex_home).map_err(|error| error.to_string())? {
+        configure(backend_url)?;
+        Ok(GuiApiEnvironmentChange::Synchronized)
+    } else {
+        restore(backend_url)
+    }
+}
+
+pub(crate) fn codex_app_initialized() -> Result<bool> {
+    codex_app_initialized_at(&default_codex_home())
+}
+
+fn codex_app_initialized_at(codex_home: &Path) -> Result<bool> {
+    let backup = managed_backup_paths(codex_home);
+    let manifest = match read_managed_backup_manifest(&backup.manifest_path) {
+        Ok(manifest) => manifest,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|source| source.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    // Older backups were created before setup wrote its local auth. The backup
+    // alone does not distinguish an initialized client from an interrupted setup.
+    Ok(manifest
+        .initialized
+        .unwrap_or_else(|| inspect_auth_json(&codex_home.join("auth.json")).0))
+}
+
 pub fn configure_gui_direct_api_base(backend_url: &str) -> Result<(), String> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let gui_api_base_url = codex_app_gui_api_base_url(backend_url);
         cleanup_legacy_global_proxy_bypass()?;
-        gui_setenv(CODEX_API_BASE_URL_ENV, &gui_api_base_url)?;
+        api_base::set(&managed_api_base_backup_path(), &gui_api_base_url)?;
         gui_unsetenv(CODEX_API_ENDPOINT_ENV)?;
         gui_unsetenv(CODEX_APP_SERVER_LOGIN_ISSUER_ENV)?;
         Ok(())
@@ -1146,6 +1263,14 @@ pub fn configure_gui_direct_api_base(backend_url: &str) -> Result<(), String> {
         let _ = backend_url;
         Err("Codex App GUI environment is only supported on Windows and macOS".to_string())
     }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn restore_gui_api_base(backend_url: &str) -> Result<GuiApiEnvironmentChange, String> {
+    api_base::restore(
+        &managed_api_base_backup_path(),
+        &codex_app_gui_api_base_url(backend_url),
+    )
 }
 
 pub fn codex_app_gui_api_base_url(backend_url: &str) -> String {
@@ -1165,28 +1290,28 @@ pub fn codex_app_gui_api_base_url(backend_url: &str) -> String {
 pub fn cleanup_gui_environment(backend_url: &str) -> CodexAppGuiApiBaseStatus {
     #[cfg(target_os = "windows")]
     {
+        let api_result = restore_gui_api_base(backend_url);
         let legacy_proxy_cleanup_result = cleanup_legacy_global_proxy_bypass();
-        let cleanup_result = gui_unsetenv_many(&[
-            CODEX_API_BASE_URL_ENV,
-            CODEX_API_ENDPOINT_ENV,
-            CODEX_APP_SERVER_LOGIN_ISSUER_ENV,
-        ]);
+        let cleanup_result =
+            gui_unsetenv_many(&[CODEX_API_ENDPOINT_ENV, CODEX_APP_SERVER_LOGIN_ISSUER_ENV]);
         let mut status = inspect_gui_api_base_url(backend_url);
-        status.error = cleanup_result
+        status.error = api_result
             .err()
+            .or_else(|| cleanup_result.err())
             .or_else(|| legacy_proxy_cleanup_result.err());
         status
     }
 
     #[cfg(target_os = "macos")]
     {
+        let api_result = restore_gui_api_base(backend_url);
         let legacy_proxy_cleanup_result = cleanup_legacy_global_proxy_bypass();
-        let api_result =
-            gui_unsetenv(CODEX_API_BASE_URL_ENV).and_then(|_| gui_unsetenv(CODEX_API_ENDPOINT_ENV));
+        let endpoint_result = gui_unsetenv(CODEX_API_ENDPOINT_ENV);
         let issuer_result = gui_unsetenv(CODEX_APP_SERVER_LOGIN_ISSUER_ENV);
         let mut status = inspect_gui_api_base_url(backend_url);
         status.error = api_result
             .err()
+            .or_else(|| endpoint_result.err())
             .or_else(|| issuer_result.err())
             .or_else(|| legacy_proxy_cleanup_result.err());
         status
@@ -1656,6 +1781,9 @@ fn managed_gateway_config_is_current(
                     .iter()
                     .all(|required| efforts.iter().any(|effort| effort == required))
             })
+        || config_path
+            .parent()
+            .is_some_and(|home| !matches!(legacy_reasoning_defaults(home, &doc), Ok(None)))
         || desktop_conversation_mode(&doc).ok().flatten().as_deref() != Some(DESKTOP_COMMANDS_MODE)
     {
         return false;
@@ -1973,6 +2101,42 @@ fn desktop_reasoning_efforts(doc: &toml_edit::DocumentMut) -> Result<Option<Vec<
         .map(Some)
 }
 
+// Six entries alone could also mean a user deliberately turned Persistent off.
+// Only upgrade the previous Hub default while both the backup and the file agree.
+fn legacy_reasoning_defaults(
+    codex_home: &Path,
+    doc: &toml_edit::DocumentMut,
+) -> Result<Option<ManagedCodexAppBackupManifest>> {
+    if active_model_provider(doc).as_deref() != Some(AI_GATEWAY_PROVIDER_NAME)
+        || !doc
+            .get("chatgpt_base_url")
+            .and_then(toml_edit::Item::as_str)
+            .is_some_and(|url| {
+                managed_provider_names_in_config(doc, url, false).contains(AI_GATEWAY_PROVIDER_NAME)
+            })
+    {
+        return Ok(None);
+    }
+    let Some(efforts) = desktop_reasoning_efforts(doc)? else {
+        return Ok(None);
+    };
+    if efforts != LEGACY_DESKTOP_REASONING_EFFORTS {
+        return Ok(None);
+    }
+    let backup = managed_backup_paths(codex_home);
+    if !backup.manifest_path.try_exists()? {
+        return Ok(None);
+    }
+    let manifest = read_managed_backup_manifest(&backup.manifest_path)?;
+    let managed = manifest.model_controls.as_ref().is_some_and(|controls| {
+        controls.original_reasoning_efforts.is_none()
+            && controls.managed_reasoning_efforts == efforts
+    }) && manifest
+        .initialized
+        .unwrap_or_else(|| inspect_auth_json(&codex_home.join("auth.json")).0);
+    Ok(managed.then_some(manifest))
+}
+
 fn enable_model_controls(codex_home: &Path, doc: &mut toml_edit::DocumentMut) -> Result<()> {
     let original_reasoning_efforts = desktop_reasoning_efforts(doc)?;
     let features = doc.get("features");
@@ -1994,6 +2158,10 @@ fn enable_model_controls(codex_home: &Path, doc: &mut toml_edit::DocumentMut) ->
         .and_then(toml_edit::Item::as_array)
         .cloned()
         .unwrap_or_else(|| DEFAULT_DESKTOP_REASONING_EFFORTS.iter().copied().collect());
+    let upgrade = legacy_reasoning_defaults(codex_home, doc)?;
+    if upgrade.is_some() {
+        efforts.push("persistent");
+    }
     for required in REQUIRED_DESKTOP_REASONING_EFFORTS {
         if !efforts
             .iter()
@@ -2013,7 +2181,10 @@ fn enable_model_controls(codex_home: &Path, doc: &mut toml_edit::DocumentMut) ->
         .collect();
     let backup = managed_backup_paths(codex_home);
     if backup.manifest_path.exists() {
-        let mut manifest = read_managed_backup_manifest(&backup.manifest_path)?;
+        let mut manifest = match upgrade {
+            Some(manifest) => manifest,
+            None => read_managed_backup_manifest(&backup.manifest_path)?,
+        };
         let mut controls = manifest
             .model_controls
             .unwrap_or_else(|| ModelControlsBackup {
@@ -3078,6 +3249,7 @@ fn ensure_managed_backup(codex_home: &Path, config_path: &Path, auth_path: &Path
         codex_home: codex_home.to_path_buf(),
         config_existed,
         auth_existed: auth_path.exists(),
+        initialized: Some(false),
         original_model_provider: if config_existed {
             read_active_model_provider(config_path)?
         } else {
@@ -3114,13 +3286,28 @@ fn ensure_managed_backup(codex_home: &Path, config_path: &Path, auth_path: &Path
     Ok(())
 }
 
+fn save_initialization_state(
+    backup: &ManagedBackupPaths,
+    manifest: &mut ManagedCodexAppBackupManifest,
+    initialized: bool,
+) -> Result<()> {
+    if manifest.initialized != Some(initialized) {
+        manifest.initialized = Some(initialized);
+        write_file_atomically(&backup.manifest_path, &serde_json::to_vec_pretty(manifest)?)?;
+    }
+    Ok(())
+}
+
 fn uninstall_with_managed_state(
     backup: &ManagedBackupPaths,
     config_path: &Path,
     auth_path: &Path,
     backend_url: &str,
 ) -> Result<(bool, bool, bool)> {
-    let manifest = read_managed_backup_manifest(&backup.manifest_path)?;
+    let mut manifest = read_managed_backup_manifest(&backup.manifest_path)?;
+    // Once the user starts restoring, a later Hub start must not reapply the
+    // environment even if the previous restore was interrupted or left its backup.
+    save_initialization_state(backup, &mut manifest, false)?;
     let original_model_provider = manifest.original_model_provider.clone().or_else(|| {
         (manifest.version == LEGACY_MANAGED_BACKUP_VERSION)
             .then(|| infer_legacy_original_model_provider(config_path, backend_url))
@@ -3433,6 +3620,14 @@ fn managed_backup_paths(codex_home: &Path) -> ManagedBackupPaths {
         auth_path: dir.join(MANAGED_BACKUP_AUTH),
         dir,
     }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn managed_api_base_backup_path() -> PathBuf {
+    // The environment is shared by Hub profiles within the same OS account.
+    platform_codexhub_app_support_dir()
+        .join("backups")
+        .join("codex-api-base-url.json")
 }
 
 fn managed_proxy_environment_backup_path() -> PathBuf {
@@ -4088,6 +4283,116 @@ mod tests {
     }
 
     #[test]
+    fn persistent_upgrade_migrates_only_original_hub_defaults_once() {
+        for via_launch in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().to_path_buf();
+            let path = home.join("config.toml");
+            let auth_path = home.join("auth.json");
+            let cache = home.join(CODEX_MODELS_CACHE_FILE);
+            let options = test_configure_options(home.clone());
+            let backend = &options.backend_url;
+            std::fs::write(&path, "model_reasoning_effort = 'high'\n").unwrap();
+            configure_codex_app(options.clone()).unwrap();
+            let mut doc = parse_existing_config_toml(&path).unwrap();
+            assert_eq!(
+                desktop_reasoning_efforts(&doc).unwrap().unwrap(),
+                DEFAULT_DESKTOP_REASONING_EFFORTS
+            );
+            assert_eq!(doc["model_reasoning_effort"].as_str(), Some("high"));
+
+            // Recreate a pre-1.0.73 setup, including both sides of its restore point.
+            let backup = managed_backup_paths(&home);
+            let mut manifest = read_managed_backup_manifest(&backup.manifest_path).unwrap();
+            manifest.initialized = None;
+            manifest
+                .model_controls
+                .as_mut()
+                .unwrap()
+                .managed_reasoning_efforts
+                .retain(|e| e != "persistent");
+            std::fs::write(
+                &backup.manifest_path,
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+            doc["desktop"][DESKTOP_REASONING_EFFORTS_KEY]
+                .as_array_mut()
+                .unwrap()
+                .retain(|v| v.as_str() != Some("persistent"));
+            std::fs::write(&path, doc.to_string()).unwrap();
+            std::fs::write(&cache, "old").unwrap();
+            assert!(!managed_gateway_config_is_current(
+                &path, &auth_path, backend
+            ));
+            if via_launch {
+                assert!(prepare_codex_app_conversation_mode(Some(home.clone()), true).is_err());
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), doc.to_string());
+                assert!(cache.exists());
+                assert!(prepare_codex_app_conversation_mode(Some(home.clone()), false).unwrap());
+            } else {
+                configure_codex_app(options.clone()).unwrap();
+            }
+            assert!(!cache.exists());
+            assert!(managed_gateway_config_is_current(
+                &path, &auth_path, backend
+            ));
+            let updated = parse_existing_config_toml(&path).unwrap();
+            assert_eq!(
+                desktop_reasoning_efforts(&updated).unwrap().unwrap(),
+                DEFAULT_DESKTOP_REASONING_EFFORTS
+            );
+            std::fs::write(&cache, "refreshed").unwrap();
+            assert!(!prepare_codex_app_conversation_mode(Some(home.clone()), false).unwrap());
+            assert!(cache.exists());
+            uninstall_codex_app(Some(home), backend).unwrap();
+            let restored = parse_existing_config_toml(&path).unwrap();
+            assert!(desktop_reasoning_efforts(&restored).unwrap().is_none());
+            assert_eq!(restored["model_reasoning_effort"].as_str(), Some("high"));
+        }
+    }
+
+    #[test]
+    fn persistent_preference_respects_existing_choices_and_later_opt_out() {
+        for user_opt_out in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().to_path_buf();
+            let path = home.join("config.toml");
+            let options = test_configure_options(home.clone());
+            if user_opt_out {
+                configure_codex_app(options.clone()).unwrap();
+            }
+            let mut doc = parse_existing_config_toml(&path).unwrap_or_default();
+            let choices: toml_edit::Array =
+                LEGACY_DESKTOP_REASONING_EFFORTS.iter().copied().collect();
+            ensure_config_table(&mut doc, "desktop")[DESKTOP_REASONING_EFFORTS_KEY] =
+                toml_edit::value(choices);
+            std::fs::write(&path, doc.to_string()).unwrap();
+            if user_opt_out {
+                assert!(!prepare_codex_app_conversation_mode(Some(home.clone()), false).unwrap());
+            }
+            configure_codex_app(options.clone()).unwrap();
+            assert!(managed_gateway_config_is_current(
+                &path,
+                &home.join("auth.json"),
+                &options.backend_url
+            ));
+            assert!(!prepare_codex_app_conversation_mode(Some(home.clone()), false).unwrap());
+            let updated = parse_existing_config_toml(&path).unwrap();
+            assert_eq!(
+                desktop_reasoning_efforts(&updated).unwrap().unwrap(),
+                LEGACY_DESKTOP_REASONING_EFFORTS
+            );
+            uninstall_codex_app(Some(home), &options.backend_url).unwrap();
+            let restored = parse_existing_config_toml(&path).unwrap();
+            assert_eq!(
+                desktop_reasoning_efforts(&restored).unwrap().unwrap(),
+                LEGACY_DESKTOP_REASONING_EFFORTS
+            );
+        }
+    }
+
+    #[test]
     fn conversation_mode_setup_and_launch_preserve_the_restore_point() {
         let home = unique_temp_dir();
         let config_path = home.join("config.toml");
@@ -4274,6 +4579,82 @@ mod tests {
         assert_standalone_tools_provider(&config, AI_GATEWAY_PROVIDER_NAME);
 
         let _ = std::fs::remove_dir_all(codex_home);
+    }
+
+    #[test]
+    fn startup_gui_environment_tracks_initialization_and_restore() {
+        use GuiApiEnvironmentChange::{Removed, Synchronized};
+
+        let dir = tempfile::tempdir().unwrap();
+        let codex_home = dir.path();
+        let options = test_configure_options(codex_home.to_path_buf());
+        let backend_url = options.backend_url.clone();
+        let reject_redirect = |_: &str| panic!("startup tried to redirect an unconnected client");
+        let remove_legacy = |url: &str| {
+            assert_eq!(url, &backend_url);
+            Ok(Removed)
+        };
+        let reconcile_uninitialized = || {
+            sync_gui_environment_for_home(codex_home, &backend_url, reject_redirect, remove_legacy)
+                .unwrap()
+        };
+
+        assert_eq!(reconcile_uninitialized(), Removed);
+
+        let config_path = codex_home.join("config.toml");
+        std::fs::write(&config_path, "model_provider = \"openai\"\n").unwrap();
+        let auth_path = codex_home.join("auth.json");
+        std::fs::write(&auth_path, r#"{"auth_mode":"chatgpt"}"#).unwrap();
+        ensure_managed_backup(codex_home, &config_path, &auth_path).unwrap();
+        assert_eq!(reconcile_uninitialized(), Removed);
+
+        configure_codex_app(options).unwrap();
+        let mut doc = parse_existing_config_toml(&config_path).unwrap();
+        doc["model_provider"] = toml_edit::value("openai");
+        std::fs::write(&config_path, doc.to_string()).unwrap();
+        let mut applied_url = None;
+        let synchronized = sync_gui_environment_for_home(
+            codex_home,
+            &backend_url,
+            |url| {
+                applied_url = Some(codex_app_gui_api_base_url(url));
+                Ok(())
+            },
+            |_| panic!("an initialized client must stay connected"),
+        )
+        .unwrap();
+        assert_eq!(synchronized, Synchronized);
+        assert_eq!(applied_url.as_deref(), Some("http://127.0.0.1:3847/api"));
+
+        uninstall_codex_app(Some(codex_home.to_path_buf()), &backend_url).unwrap();
+        assert_eq!(reconcile_uninitialized(), Removed);
+    }
+
+    #[test]
+    fn startup_gui_environment_reads_legacy_initialization_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_home = dir.path();
+        let options = test_configure_options(codex_home.to_path_buf());
+        let config_path = codex_home.join("config.toml");
+        let auth_path = codex_home.join("auth.json");
+        let backup = managed_backup_paths(codex_home);
+        ensure_managed_backup(codex_home, &config_path, &auth_path).unwrap();
+        let mut manifest = read_managed_backup_manifest(&backup.manifest_path).unwrap();
+        manifest.initialized = None;
+        std::fs::write(
+            &backup.manifest_path,
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(!codex_app_initialized_at(codex_home).unwrap());
+
+        write_auth_json(&auth_path, &options).unwrap();
+        assert!(codex_app_initialized_at(codex_home).unwrap());
+
+        save_initialization_state(&backup, &mut manifest, false).unwrap();
+        assert!(!codex_app_initialized_at(codex_home).unwrap());
+        std::fs::remove_file(&backup.manifest_path).unwrap();
+        assert!(!codex_app_initialized_at(codex_home).unwrap());
     }
 
     #[test]

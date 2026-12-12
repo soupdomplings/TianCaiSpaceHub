@@ -480,7 +480,7 @@ fn redact(value: &mut Value) {
 fn parameter_properties() -> Value {
     json!({
         "displayName":{"type":"string","description":"Codex动态模型显示名，不改模型ID"},
-        "capabilityProfile":{"type":["string","null"],"description":"Codex动态模型继承的内置模型ID或协议模板；null恢复自动继承"},
+        "capabilityProfile":{"type":["string","null"],"description":"Codex 模型的协议能力配置；null 使用实际渠道及上游模型的能力"},
         "contextWindow":{"type":"integer","minimum":1,"description":"输入加输出的上下文窗口，token数"},
         "maxContextWindow":{"type":"integer","minimum":1,"description":"Codex动态模型可支持的最大上下文，不小于contextWindow"},
         "maxTokens":{"type":"integer","minimum":1,"description":"单次最大输出token数，不是上下文窗口"},
@@ -530,11 +530,6 @@ fn parameter_fields(client: ClientId, mode: &str) -> Vec<&'static str> {
         }
     }
 }
-fn codex_model_editable(model: &str) -> bool {
-    !crate::ai_gateway::catalog::visible_catalog_model_options()
-        .iter()
-        .any(|known| known.slug == model)
-}
 fn codex_route(provider: &ProviderConfig, upstream: &str) -> Value {
     json!({"providerRoute":provider_route_id(provider),"channel":provider.name,"upstreamModel":upstream})
 }
@@ -554,7 +549,7 @@ fn codex_models_view(config: &AppConfig) -> Value {
     let catalog = crate::ai_gateway::catalog::configured_models_response(&config.ai_gateway);
     let entries = catalog["models"].as_array().into_iter().flatten().map(|model| {
         let id = model["slug"].as_str().unwrap_or_default();
-        let fields = if codex_model_editable(id) { parameter_fields(ClientId::Codex, "") } else { vec![] };
+        let fields = parameter_fields(ClientId::Codex, "");
         let routes = codex_routes(config, id);
         let selected = config.ai_gateway.codex_visible_models.iter().any(|visible|visible==id);
         let route = (routes.len()==1).then(||&routes[0]);
@@ -567,7 +562,7 @@ fn codex_models_view(config: &AppConfig) -> Value {
                 "supportsReasoning":model["supports_reasoning_summaries"]},
             "reasoningEfforts":model["supported_reasoning_levels"],
             "supportedParameters":fields,
-            "parameterNote":if fields.is_empty(){"此 ID 沿用客户端标准能力"}else{"模型能力参数；不修改会话思考强度或Fast/Ultra开关"}})
+            "parameterNote":"模型能力参数；不修改会话思考强度或 Fast、Ultra、持续模式偏好"})
     }).collect::<Vec<_>>();
     entries.into()
 }
@@ -1138,10 +1133,6 @@ async fn set_parameters(state: &SharedState, args: &Value) -> Result<Value> {
                 .iter()
                 .any(|m| m == model),
             "Codex 可见模型中没有此项"
-        );
-        ensure!(
-            codex_model_editable(model),
-            "此模型 ID 使用客户端标准能力，不支持在此覆盖"
         );
         let old = config
             .ai_gateway
@@ -2012,30 +2003,39 @@ mod tests {
             .codex_visible_models
             .push("gpt-6.1-sol".into());
         config.save(&state.config_path).unwrap();
-        let before = std::fs::read(&state.config_path).unwrap();
-        let error = call(
+        call(
             &state,
             "hub_set_model_parameters",
             json!({"client":"codex","model":"gpt-6.1-sol", "parameters":{"contextWindow":64000}}),
         )
         .await
-        .unwrap_err();
-        assert!(error.to_string().contains("不支持在此覆盖"));
-        assert_eq!(std::fs::read(&state.config_path).unwrap(), before);
+        .unwrap();
         let view = call(&state, "hub_read_configuration", json!({"client":"codex"}))
             .await
             .unwrap();
+        let selected = view["client"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["model"] == "gpt-6.1-sol")
+            .unwrap();
+        assert_eq!(selected["parameters"]["contextWindow"], 64000);
         assert!(
-            view["client"]["models"]
+            selected["supportedParameters"]
                 .as_array()
                 .unwrap()
-                .iter()
-                .find(|row| row["model"] == "gpt-6.1-sol")
-                .unwrap()["supportedParameters"]
-                .as_array()
-                .unwrap()
-                .is_empty()
+                .contains(&json!("contextWindow"))
         );
+        let before = std::fs::read(&state.config_path).unwrap();
+        let error = call(
+            &state,
+            "hub_set_model_parameters",
+            json!({"client":"codex","model":"gpt-6.3-astra","parameters":{"contextWindow":64000}}),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("可见模型中没有此项"));
+        assert_eq!(std::fs::read(&state.config_path).unwrap(), before);
     }
     #[tokio::test]
     async fn ordinary_client_parameters_use_native_writer_and_read_back_the_same_copy() {

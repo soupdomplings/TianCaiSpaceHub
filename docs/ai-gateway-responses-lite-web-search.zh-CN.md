@@ -51,7 +51,7 @@
 | `gpt-5.6-terra` | `code_mode_only` | `true` | `text_and_image` |
 | `gpt-5.6-luna` | `code_mode_only` | `true` | `text_and_image` |
 
-来源：`src/ai_gateway/models.json`。
+下表为当时内置目录的历史数据。V1.0.73 起改为[按用户选择生成协议字段](dynamic-codex-models.zh-CN.md)，不再从内置目录枚举模型。
 
 ### 2.1 标准 Responses 请求
 

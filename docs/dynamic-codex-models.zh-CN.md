@@ -1,5 +1,21 @@
 # 动态 Codex 可见模型
 
+## Persistent mode 与官方配置核对（V1.0.73）
+
+选择并保存 `gpt-6.3-astra`（或指向它的别名），完全退出 ChatGPT / Codex 后点「增强启动」。在原生模型选择器点滑杆旁的 **∞** 才会为任务选择持续模式。已有自定义档位时，可在客户端「设置 → 通用 → Persistent mode」开启入口。普通回复继续使用现有推理强度。参见[官方长任务说明](https://learn.chatgpt.com/docs/long-running-work?surface=app)和[迁移、恢复条件](customizations/codex-startup-repair.md#增强启动与-persistent-modev1073)。
+
+2026-12-12 按 [Codex 官方配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)、[配置 Schema](https://raw.githubusercontent.com/openai/codex/main/codex-rs/core/config.schema.json)、[官方模型协议数据](https://raw.githubusercontent.com/openai/codex/main/codex-rs/models-manager/models.json) 和 Windows 版 26.1209.4107.0 的静态偏好、模型选择器核对。官方 main 为滚动版本，以下为本次核对结果。
+
+| 范围 | 旧行为与处理 |
+| --- | --- |
+| 桌面偏好 | 原六档名单漏掉 `persistent`。模型的 `supported_reasoning_levels` 和桌面 `enabled-reasoning-efforts` 要同时允许。通用 Schema 把 `desktop` 作为客户端自管配置；没有单独的 `features.persistent_mode`。不改 `model_reasoning_effort`。 |
+| 模型能力 | 原先 6.3 Astra 继承了 6.2 的六档。现在识别实际上游，6.3 Astra 默认仍为 low，另声明持续模式、音频输入和持续任务预算。6.2 与 6.3 使用新工具名 `request_user_input_async`、`send_message_to_user_async` 等，保留 `clock`。 |
+| 上下文 | 6.3 / 6.2 Astra 默认 272000，6.2 Sol 及 6.1 Sol / Terra 为 500000。上述型号当前官方目录的 `max_context_window` 为 872000，曾给 6.2 写的 1000000 不再作为默认。保留用户显式设置；顶层 `model_context_window` 和 `model_auto_compact_token_limit` 均有效。 |
+| 网关与搜索 | `model_provider`、`model_providers.*.model_catalog_url`、`wire_api="responses"`、`chatgpt_base_url`、`api_key_model_discovery`、`standalone_web_search`、`supports_standalone_web_search` 仍有效。Hub 已用顶层 `web_search="live"`，无需写旧的 `features.web_search*`。 |
+| 速度与功能 | `features.fast_mode` 仍有效；`ultrafast_mode` 是速度功能，和推理档 Ultra、持续模式不同。原有 `features.apps=false` 与命令详情模式属于 Hub 本地接入策略，不能据此推断官方登录账户的功能状态。 |
+
+[Codex 客户端协议](https://raw.githubusercontent.com/openai/codex/main/codex-rs/protocol/src/openai_models/reasoning_effort.rs)与[公开 Responses 持续推理 API](https://developers.openai.com/api/docs/guides/persistent-reasoning)的请求编码不同。前者可以出现 `reasoning.effort="disabled"`，后者使用 `reasoning.experimental.persistent.deadline="24h"` 和 `clock`，省略固定 effort。Hub 按客户端原始请求转发，不主动填入 24 小时任务或改写普通请求。真实上游是否接受须实测。[测试交付与验收](releases/v1.0.73.md)。
+
 本轮模型与渠道调整纳入 [V1.0.36 Windows 本地测试](releases/v1.0.36.md)，含从旧版覆盖升级及桌面列表刷新观察步骤。
 
 从 CC Switch 切换后仍只显示旧模型，以及 V1.0.38 保存与刷新提示的验收，见 [V1.0.38 Windows 本地测试](releases/v1.0.38.md)。
@@ -11,6 +27,8 @@
 「ChatGPT / Codex → 接入设置」显示当前接入目录 `config.toml` 的「上下文大小（Token）」和「自动压缩阈值（Token）」。前者对应 `model_context_window`，后者对应 `model_auto_compact_token_limit`。两项都接受十进制正整数，各项留空并保存可删除对应的顶层键，沿用模型默认值。保存后完全退出并重新打开 ChatGPT / Codex，使客户端重新读取配置。字段含义见 [Codex 官方配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)。
 
 Hub 读取实际文件预填。常规刷新保留草稿；如果磁盘上的这两项有变化，「载入磁盘值」可以用最新的值替换草稿。保存时再次核对磁盘值，文件有冲突时可重新读取后再修改。保存保留其他设置和分组，成功提示以前会回读这两项。可用界面逐项清空或填回原值，也可在核对后参考同目录 `config.toml.bak` 手动恢复原设置。
+
+上下文设置与客户端初始化独立。Hub 启动时根据接入状态同步地址。 [Hub 启动时同步 ChatGPT 地址](customizations/codex-startup-repair.md#hub-启动时同步-chatgpt-地址)
 
 设置界面和配置读写分别记录在 [Codex 设置界面](../src/gui/codex_tab/context_settings.rs) 和 [Codex 配置读写](../src/codex_app_config/context_settings.rs)。
 
@@ -51,7 +69,7 @@ ChatGPT / Codex 的「模型」页已移除批量勾选渠道模型的「同步�
 
 从早期选择器（`4de68d6`）到移除「内置与其他模型」前（`7952c60`），勾选后保存的字段始终是 `[aiGateway].codexVisibleModels`，没有另一张“已勾选的内置模型”表。升级时直接读取这份有序清单，进入客户端列表及网关目录；不需要用户重新勾选或先保存，也不在启动时改写配置。厂商候选只负责添加，不能反过来筛掉已经选的 ID。旧清单缺失或明确为空都不补默认值。
 
-例如，升级前有映射的公开 ID 沿用原上游；没有渠道的旧内置 ID 也保留，等用户配置匹配渠道后就能调用。原内置清单中曾有、如今已无独立模板的 ID（如 `gpt-5.4-mini`）仍按原名展示，其能力按当前目录继承规则描述。用户后来移除的选择不会在下次启动时复活。
+例如，升级前有映射的公开 ID 沿用原上游；没有渠道的旧内置 ID 也保留，等用户配置匹配渠道后就能调用。原内置清单中曾有、如今已无独立模板的 ID（如 `gpt-5.4-mini`）仍按原名展示，其能力按下文的保守配置描述。用户后来移除的选择不会在下次启动时复活。
 
 ### 已打开的 ChatGPT / Codex 能否立即选新模型（2026-11-18 评估）
 
@@ -64,7 +82,7 @@ ChatGPT / Codex 的「模型」页已移除批量勾选渠道模型的「同步�
 
 ### GPT-6.2 能力模板
 
-[目录数据](../src/ai_gateway/models.json)保留 `gpt-6.2-astra`、`gpt-6.2-sol`。按 [Codex 模型说明](https://learn.chatgpt.com/docs/models)，默认上下文分别为 272,000 和 500,000，上限为 1,000,000 tokens。[目录输出](../src/ai_gateway/catalog.rs) 用模板描述已选 ID 的能力，不把模板作为厂商或默认启用的模型。模板不能证明上游提供对应型号。
+旧版沿用 6.0 / 6.1 模板并单独设置上限。V1.0.73 起只为选中的模型生成[协议字段](../src/ai_gateway/catalog/capabilities.rs)，具体差异见上方官方核对表。
 
 2026-11-11 当前 V1.0.17 开发增补：针对 Windows Codex `26.1103.7773.0` 的数字异步资源结构修复增强启动中的 Ultra / Fast 缺项；现已纳入 [V1.0.18 本地测试包](releases/v1.0.18.md)，真实增强启动待用户安装验收，未正式发布。只读安装资源副本验证与使用边界如下，历史版本的包和验收结果保留原归属。
 
@@ -95,7 +113,7 @@ V1.0.16 当时的入口：ChatGPT / Codex → 模型。左侧是准备使用的�
 
 维护日期：2026-10-29。当前开发版本 `v0.4.30-9`、唯一 `main`，关联 TC-006、TC-007。v9 兼容 Fast 认证新增的 `amazonBedrock` 分支，保留旧布尔/访问状态型结构、真实 requirements 与模型能力；增强脚本 v25 增加独立于 Fast 选项的 [历史恢复](customizations/codex-history-recovery.md)。Windows 本地测试包、实际验证与待验收边界见 [v9 交付](releases/v0.4.30-9.md)，本轮未推送或发布；持续 EBADF 写入异常根因仍待排查。v7 及更早源码、Actions 和有限用户反馈保留各原版本归属，版本沿革见 [二开变更记录](customizations/CHANGELOG.md)。
 
-Codex 可见模型现在支持内置目录之外的模型。模型来源包括已配置渠道保存的模型列表，以及 Codex 接入页中手动输入的模型 ID。
+V1.0.73 模型页从已配置渠道勾选，兼容早期手动保存的 ID。
 
 ## 历史加载与新版 Fast 兼容
 
@@ -126,19 +144,19 @@ conversationDetailMode = "STEPS_COMMANDS"
 
 ## 初始化开启 MAX、ULTRA 与 Fast 选项
 
-在“ChatGPT(Codex) 接入”点击“初始化 Codex 配置”或“更新 Codex 配置”时，Hub 同时补齐模型控制选项。已有接入但缺少这些设置时，按钮显示可更新；只升级 Hub、启动或查看接入状态不会自动补写本节的模型控制选项。增强启动会另行检查并修正上节的对话模式。操作成功后完全退出 Codex App，再从 Hub“增强启动”打开。配置页、按钮说明、悬浮说明和成功弹窗使用通用接入提示，不额外列出 MAX/ULTRA/Fast。
+在“ChatGPT(Codex) 接入”点击“初始化 Codex 配置”或“更新 Codex 配置”时，Hub 同时补齐模型控制选项。已有接入但缺少这些设置时，按钮显示可更新；只升级 Hub、启动或查看接入状态不会自动补写本节的模型控制选项。增强启动另行检查上节的对话模式，并按 V1.0.73 的严格条件迁移旧版默认六档。操作成功后完全退出 Codex App，再从 Hub“增强启动”打开。配置页、按钮说明、悬浮说明和成功弹窗使用通用接入提示，不额外列出 MAX/ULTRA/Fast。
 
 写入目标沿用当前 Codex home（默认 `~/.codex/config.toml`，支持原有 home 覆盖），Windows/macOS 使用同一 TOML 读写流程：
 
 ```toml
 [desktop]
-enabled-reasoning-efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+enabled-reasoning-efforts = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 
 [features]
 fast_mode = true
 ```
 
-已有 `enabled-reasoning-efforts` 数组时，保留原条目、顺序和数组注释，只补缺少的 `max`、`ultra`，不重复追加；只有原键不存在时使用示例六档，原空数组只补两档。除上节受管对话模式外，其他 desktop/features 设置、当前 `model`、`model_reasoning_effort`、`service_tier` 及 `desktop.default-service-tier` 均保留，不自动切换当前使用的强度或速度。内联表按原有 helper 合并；desktop/features 类型错误、推理列表不是纯文字数组或 Fast 开关不是布尔值时，在写入 config.toml 前提示修正，不清空这些配置来强行初始化。模型控制选项沿用既有字段。
+已有 `enabled-reasoning-efforts` 数组时，保留原条目、顺序和数组注释，只补缺少的 `max`、`ultra`，不重复追加；原键不存在或确认是旧 Hub 写入的未改动默认值时使用示例列表，原空数组只补两档。除上节受管对话模式外，其他 desktop/features 设置、当前 `model`、`model_reasoning_effort`、`service_tier` 及 `desktop.default-service-tier` 均保留，不自动切换当前使用的强度或速度。内联表按原有 helper 合并；desktop/features 类型错误、推理列表不是纯文字数组或 Fast 开关不是布尔值时，在写入 config.toml 前提示修正，不清空这些配置来强行初始化。模型控制选项沿用既有字段。
 
 Fast 开关依据 [OpenAI 官方速度配置说明](https://learn.chatgpt.com/docs/agent-configuration/speed)。它不足以独立保证自定义 Provider 的桌面入口显示。只读核对 Codex `26.1013.4894.0` 确认：默认 `requires_openai_auth=false + Actor Authorization` 时，界面没有 ChatGPT 登录态；Fast 的界面和请求辅助函数分别据此返回不可用，ULTRA 的模型列表还受 `1186680773` 控制。前轮 `a68b5a6` 只写配置，用户在同版本、增强启动、多个模型下反馈仅 MAX 显示。
 
@@ -213,16 +231,11 @@ Fast 在 OpenAI Responses 请求正文中对应 `service_tier: "priority"`；思
 3. 点击「保存模型列表」。即使没有渠道匹配也可以先保存；要实际调用，请回到「模型与渠道」补充对应模型。移除客户端模型不删除渠道。
 4. 首次使用时完成 Codex 接入设置，再用增强启动核对模型列表。普通启动的模型显示仍取决于客户端版本。
 
-内置模型继续使用原能力描述。未内置的模型按完整名称前缀匹配同系列内置模型，完整继承其上下文、推理等级、图片、工具、Responses Lite、速度档、压缩参数和基础指令等能力与高级参数；只替换模型 ID、显示名称、说明及展示排序。
+[已选模型](../src/ai_gateway/catalog.rs)仅来自 `codexVisibleModels`，保留顺序、去空和大小写重复，排除内部审阅 ID。增强启动、兼容启动数据和模型接口共用一份选择；列表空时不给默认模型。仅保存了厂商条目或能力配置不会使模型出现在客户端。
 
-- 已内置 GPT-6 Luna、Sol、Astra，GPT-6.1 Sol，以及 GPT-6.2 Astra、Sol。`gpt-6-next` 这类未指定变体的名称按版本和目录顺序继承 `gpt-6.2-astra`（此前为 `gpt-6.1-sol`）；`vendor/gpt-6.2-sol-preview` 有更精确的前缀，继承 `gpt-6.2-sol`。这里只描述本地模板匹配，不能据此判断厂商是否提供该模型。
-- `gpt-5-new` → GPT-5 系列中数字版本最高的内置模型，当前为 `gpt-5.6-sol`。
-- `deepseek-v4-new` → `deepseek-v4-pro`；`deepseek-v4-flash-next` → 更精确匹配的 `deepseek-v4-flash`。
-- 优先最长完整前缀，再比较数字版本（6.10 大于 6.9）；版本相同按内置目录顺序选择。大小写和 `vendor/` 命名空间不影响匹配；`gpt-6` 不会误匹配 `gpt-60`。
-- 使用任意别名时，也会尝试按该渠道映射的上游模型名继承。
-- 手动指定 `capabilityProfile` 优先于自动匹配，可填写具体内置模型 ID 或协议模板名。手动填写的上下文、图片和推理设置最后覆盖，未填写的字段继续继承。
-
-仅当既没有指定模板、也找不到同系列内置模型时，才使用原来的保守配置（32K、文本输入、普通 Responses）。继承规则来自本地模型目录，不代表已向厂商核验新模型的真实规格。
+- 先看渠道别名的上游目标。按完整 ID 识别，允许厂商命名空间和大小写差异；例如 `vendor/gpt-6.3-astra` 可识别，`gpt-6.3-astra-preview` 不按相近名称猜测。没有匹配的渠道时仍显示用户保存的 ID，发送需启用对应渠道。
+- 同一个 ID 对应多个启用渠道时，只有全都指向 6.3 Astra 且采用原生 OpenAI Responses 或 ChatGPT Responses 才暴露持续模式。旧版 Chat Completions 转换或其他同名路由不宣称支持。
+- 保留手动配置的 `capabilityProfile` 和上下文、图片、推理覆盖；指定配置不能给其他模型强行增加持续模式。未知型号默认 32768、文本、普通 Responses。
 
 高级能力目前通过 Hub 的 `config.toml` 配置。按上游实际支持情况添加条目后重启 Hub；能力配置变化也会改变模型目录 ETag。不要把示例数值当作某个新模型的官方规格。
 
@@ -253,7 +266,7 @@ HTTP 状态仍为 `422`，`error.type=invalid_model_error`、`error.code=invalid
 
 本轮 `v0.4.30-5` 新增行为另行记录于 [本轮交付](releases/v0.4.30-5.md#2026-10-12-空模型自动获取与模型未配置提示)，不复用上述历史构建作为通过证据。普通/ChatGPT 厂商空列表保存、成功自动保存、失败或空结果留窗、已有列表与未勾选边界、取消和迟到结果、中文错误在各客户端及 Windows/macOS 的显示均待用户验收；开发方不主动运行产品或真实模型调用。
 
-- 新模型 ID 不在内置目录中，手动输入后保存，并验证 Codex 能选择和发送请求。
+- 从已保存的渠道勾选未知型号，核对原名展示；未勾选的型号不应出现。
 - 直接获取厂商列表，删掉不需要的条目后保存；检查手动输入仍保留。
 - 已有模型别名继续转发为原上游名称；WorkBuddy 与天工专用渠道继续排除普通 Codex 路由。
 - 关闭并重启 Hub，确认模型列表的新增和移除结果保留。

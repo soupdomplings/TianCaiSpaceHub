@@ -1912,6 +1912,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn openai_responses_preserves_persistent_reasoning_on_the_wire() {
+        let (base_url, mut requests, server) = capture_server().await;
+        let provider = ProviderConfig {
+            base_url,
+            timeout_secs: 10,
+            ..openai_responses_provider()
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let context = GatewayContext::extract(&HeaderMap::new(), None);
+        let model = "gpt-6.3-astra";
+        // The desktop client and the public Responses API encode this differently.
+        for (reasoning, tools) in [
+            (json!({"effort": "disabled"}), json!([])),
+            (
+                json!({"experimental": {"persistent": {"deadline": "24h"}}}),
+                json!([{"type": "clock"}]),
+            ),
+            (json!({"effort": "high"}), json!([])),
+        ] {
+            let request = json!({
+                "model": "team-alias",
+                "input": "check",
+                "reasoning": reasoning,
+                "tools": tools,
+            });
+            let response = passthrough(&client, &context, request, model, &provider, None)
+                .await
+                .expect("request should reach local capture server");
+            assert_eq!(response.status(), StatusCode::OK);
+            let upstream = requests.try_recv().expect("captured upstream request");
+            assert_eq!(upstream["model"], model);
+            assert_eq!(upstream["reasoning"], reasoning);
+            assert_eq!(upstream["tools"], tools);
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn explicit_prompt_cache_options_are_preserved() {
         let (base_url, mut requests, server) = capture_server().await;
         let provider = ProviderConfig {

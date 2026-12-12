@@ -121,7 +121,7 @@ impl Default for AiGatewayConfig {
     }
 }
 
-/// Metadata for a Codex-visible model that is not part of the embedded catalog.
+/// Optional overrides applied only when the user selects this model.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CodexModelProfile {

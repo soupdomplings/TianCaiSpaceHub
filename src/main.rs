@@ -295,31 +295,26 @@ async fn run_daemon(config_path: PathBuf, config: AppConfig) -> anyhow::Result<(
         tracing::info!(target: "codexhub::startup", "starting Codex App environment synchronization");
         let result = tokio::task::spawn_blocking(move || {
             tracing::info!(target: "codexhub::startup", "Codex App environment synchronization entered blocking worker");
-            let gui_api_base = codex_app_config::configure_gui_environment(&backend_url, true);
+            let gui_environment = codex_app_config::sync_gui_environment_on_startup(&backend_url);
             let proxy_cleanup = codex_app_config::cleanup_legacy_app_server_proxy_environment();
-            (gui_api_base, proxy_cleanup)
+            (gui_environment, proxy_cleanup)
         })
         .await;
 
         match result {
-            Ok((gui_api_base, proxy_cleanup)) => {
+            Ok((gui_environment, proxy_cleanup)) => {
+                let (level, status) = match gui_environment {
+                    Ok(change) => ("info", format!("action={}", change.as_str())),
+                    Err(error) => ("warn", format!("action=failed error={error}")),
+                };
                 tracing::info!(
                     target: "codexhub::startup",
-                    configured = gui_api_base.configured,
+                    status = %status,
                     proxy_cleanup_ok = proxy_cleanup.is_ok(),
                     "Codex App environment synchronization finished"
                 );
                 environment_state
-                    .push_event(
-                        "info",
-                        "codex_app_direct_api_environment_checked",
-                        format!(
-                            "configured={} value={} error={}",
-                            gui_api_base.configured,
-                            gui_api_base.value.as_deref().unwrap_or_default(),
-                            gui_api_base.error.as_deref().unwrap_or_default()
-                        ),
-                    )
+                    .push_event(level, "codex_app_direct_api_environment_checked", status)
                     .await;
                 environment_state
                     .push_event(

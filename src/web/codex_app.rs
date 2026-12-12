@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
-    ai_gateway::catalog::configured_models_response_with_etag,
+    ai_gateway::catalog::selected_codex_model_ids,
     app_state::SharedState,
     codex_app_config::{self, ConfigureCodexAppOptions},
     codex_app_enhanced, codex_session_history,
@@ -252,14 +252,14 @@ pub(super) async fn uninstall_codex_app(State(state): State<SharedState>) -> imp
                     "info",
                     "codex_app_uninstalled",
                     format!(
-                        "codex_home={} config={} auth={} removed_chatgpt_base_url={} removed_model_provider={} removed_auth={} gui_api_base={}",
+                        "codex_home={} config={} auth={} removed_chatgpt_base_url={} removed_model_provider={} removed_auth={} gui_api_base_configured={}",
                         report.codex_home.display(),
                         report.config_path.display(),
                         report.auth_path.display(),
                         report.removed_chatgpt_base_url,
                         report.removed_model_provider,
                         report.removed_auth,
-                        report.gui_api_base.value.as_deref().unwrap_or_default()
+                        report.gui_api_base.configured
                     ),
                 )
                 .await;
@@ -575,14 +575,7 @@ pub(super) async fn launch_codex_app_enhanced(
 ) -> impl IntoResponse {
     let (models, backend_url) = {
         let config = state.config.lock().await;
-        let (response, _) = configured_models_response_with_etag(&config.ai_gateway);
-        let models = response["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|model| model.get("slug").and_then(serde_json::Value::as_str))
-            .map(str::to_string)
-            .collect::<Vec<_>>();
+        let models = selected_codex_model_ids(&config.ai_gateway);
         (models, config.remote_control_base_url())
     };
     state
@@ -723,7 +716,10 @@ pub(super) async fn repair_codex_app_gui_environment(
     let config = state.config.lock().await.clone();
     let backend_url = config.remote_control_base_url();
     let status = codex_app_config::inspect_codex_app_config_for_mode(None, &backend_url, true);
-    if !status.config_ok || !status.auth_ok {
+    if !matches!(codex_app_config::codex_app_initialized(), Ok(true))
+        || !status.config_ok
+        || !status.auth_ok
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({
@@ -751,18 +747,17 @@ pub(super) async fn repair_codex_app_gui_environment(
                 );
             }
         };
-    let gui_api_base = codex_app_config::configure_gui_environment(&backend_url, true);
+    // The daemon's startup worker owns API environment reconciliation. This GUI
+    // callback can still refresh the native remote-control preference.
+    let gui_api_base = codex_app_config::inspect_gui_api_base_url(&backend_url);
     state
         .push_event(
             "info",
             "codex_app_gui_environment_configured",
             format!(
-                "gui_api_base={} login_issuer={} remote_control_switch={}",
-                gui_api_base.value.as_deref().unwrap_or_default(),
-                gui_api_base
-                    .login_issuer_value
-                    .as_deref()
-                    .unwrap_or_default(),
+                "gui_api_base_configured={} login_issuer_configured={} remote_control_switch={}",
+                gui_api_base.configured,
+                gui_api_base.login_issuer_configured,
                 remote_control_switch.configured
             ),
         )

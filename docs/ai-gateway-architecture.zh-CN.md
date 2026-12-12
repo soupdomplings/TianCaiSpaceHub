@@ -157,7 +157,7 @@ model_provider = "ai-gateway"
 
 新增渠道时 `models` 初始为空。模型列表只来自手工添加或远端模型列表同步；空列表不会按渠道名自动匹配模型。
 
-Codex 可见模型由 `aiGateway.codexVisibleModels` 控制。它不是 provider 上游模型列表的简单合并，而是一个显式白名单：只有配置在该列表里，并且内置 `src/ai_gateway/models.json` 中 `supported_in_api = true`、`visibility = "list"` 的模型，才会出现在 `GET /ai-gateway/v1/models` 返回值里。
+V1.0.73 起，`GET /ai-gateway/v1/models`、启动兼容数据和增强启动共用 [已保存的选择](../src/ai_gateway/catalog.rs)。仅处理 `aiGateway.codexVisibleModels`，空清单维持为空，不再读取内置模型目录。按渠道实际映射和用户参数生成 [Codex 协议字段](../src/ai_gateway/catalog/capabilities.rs)，参见[模型与持续模式](dynamic-codex-models.zh-CN.md)。
 
 `AI_GATEWAY_API_KEY` 第一阶段可以是本地占位 key。真实上游 provider key 放在 `codexhub` 运行环境里，不写入 Codex 配置。
 

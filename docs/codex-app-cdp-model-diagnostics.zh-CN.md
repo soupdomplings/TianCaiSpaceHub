@@ -1,5 +1,7 @@
 # Codex App 模型选择器 CDP 诊断
 
+V1.0.73：仅见 Ultra、缺少 ∞ 时，先核对[已保存的型号、渠道映射和客户端偏好](dynamic-codex-models.zh-CN.md)，再看[默认六档迁移条件](customizations/codex-startup-repair.md#增强启动与-persistent-modev1073)。Fast 或 Ultra 诊断成功不能证明持续模式可用。
+
 2026-10-20：按用户要求提交此前兼容修复源码，身份及发布边界见 [最新交付](releases/v0.4.30-5.md#2026-10-20-兼容修复源码提交与-fast-参数核对)。Fast 的实际出站核对使用 Hub 现有“请求日志 → 记录详情”，对比目标调用的入站、上游请求和上游回报，见 [参数判读](dynamic-codex-models.zh-CN.md#fast-实际请求核对)；MAX 已观察到 `priority` 完整传递，但不据此认定其他强度不支持。下方未推送等状态保留各轮当时事实。
 
 现行策略（2026-10-19）：Fast UI/请求、Ultra 和设置入口独立适配，缺项保留原脚本及已成功项，不再作为启动失败条件；可选 browser 连接失败/中断只记诊断，继续独立 page 基础配置，必要模型、语言等仍须真实完成。可选补装最多占原 45 秒同步预算中的 30 秒；新首窗已有任一 v2 适配时不因缺项刷新。普通日志如实保留各项布尔值，启动成功不证明 Fast 请求档位或全部增强项可用。现行使用与回退见 [模型控制选项](dynamic-codex-models.zh-CN.md#初始化开启-maxultra-与-fast-选项)，本轮必要编译、本地测试 MSI 与待用户验收见 [交付](releases/v0.4.30-5.md#2026-10-19-模型增强按能力启用且不阻塞启动)；未推送或发布。下方旧阶段强制标记/连接错误条件保留当时事实，已由本段替代。
@@ -228,7 +230,7 @@ CODEX_API_BASE_URL
   > https://chatgpt.com/backend-api
 ```
 
-旧 8000 快速模式实际使用的是轻量 `/api` 协议路径，而不是端口本身带来加速。当前 CodexHub 默认把 `CODEX_API_BASE_URL` 设为 `http://127.0.0.1:3847/api`：继续由 3847 主服务承载，但保留旧 dev API 的启动语义，并清理遗留 `CODEX_API_ENDPOINT`。远程控制 server 与插件接口同时提供 `/api` 别名，因此不需要 8000 listener，也不牺牲现有功能。
+旧 8000 快速模式使用轻量 `/api` 协议。Hub 接入使用主服务的 `/api`，默认地址为 `http://127.0.0.1:3847/api`，同步时清理遗留 `CODEX_API_ENDPOINT`。远程控制和插件接口也提供 `/api` 路径。 [当前地址同步条件](customizations/codex-startup-repair.md#hub-启动时同步-chatgpt-地址)
 
 但该环境变量不会修改 renderer Statsig 地址。Statsig client 的实际运行时配置仍为：
 

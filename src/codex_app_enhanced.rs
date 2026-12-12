@@ -207,6 +207,9 @@ pub async fn launch_and_inject(
     backend_url: &str,
 ) -> Result<EnhancedLaunchReport> {
     let _access = crate::codex_access::operation()?;
+    if !crate::codex_app_config::codex_app_initialized()? {
+        bail!("请先在接入设置中初始化 Codex 配置。");
+    }
     tokio::time::timeout(
         ENHANCED_LAUNCH_TIMEOUT,
         launch_and_inject_inner(models, backend_url),
@@ -1925,7 +1928,7 @@ fn enhanced_statsig_script(
         ? values.values[current.v]
         : {{}}),
       available_models: state.models,
-      default_model: state.models[0] ?? "gpt-5.6-sol",
+      default_model: state.models[0] ?? null,
       use_hidden_models: false,
     }};
     const nextConfig = {{
@@ -2742,7 +2745,7 @@ fn enhanced_statsig_script(
     const nextValue = {{
       ...(isObject(value) ? value : {{}}),
       available_models: state.models,
-      default_model: state.models[0] ?? value?.default_model ?? "gpt-5.6-sol",
+      default_model: state.models[0] ?? null,
       use_hidden_models: false,
     }};
     try {{

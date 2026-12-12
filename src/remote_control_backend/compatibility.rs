@@ -14,7 +14,7 @@ use axum::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::{ai_gateway::catalog::configured_models_response_with_etag, app_state::SharedState};
+use crate::{ai_gateway::catalog::selected_codex_model_ids, app_state::SharedState};
 
 pub(super) async fn accounts_check() -> Json<Value> {
     Json(json!({
@@ -69,14 +69,7 @@ fn current_time_ms() -> u64 {
 
 async fn configured_model_slugs(state: &SharedState) -> Vec<String> {
     let config = state.config.lock().await;
-    let (models, _) = configured_models_response_with_etag(&config.ai_gateway);
-    models["models"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|model| model.get("slug").and_then(Value::as_str))
-        .map(str::to_string)
-        .collect()
+    selected_codex_model_ids(&config.ai_gateway)
 }
 
 fn statsig_response_headers() -> HeaderMap {
@@ -118,7 +111,7 @@ fn statsig_bootstrap_payload(now_ms: u64, model_slugs: &[String]) -> Value {
     let model_list_config = json!({
         "available_models": model_slugs,
         "use_hidden_models": false,
-        "default_model": model_slugs.first().map(String::as_str).unwrap_or("gpt-5.5"),
+        "default_model": model_slugs.first(),
     });
 
     json!({

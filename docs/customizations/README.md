@@ -1,5 +1,9 @@
 # 二开功能总表
 
+V1.0.73 · TC-006 / TC-007 / TC-023。ChatGPT 只处理已选模型，移除内置目录和启动默认型号。GPT-6.3 Astra 增加持续模式入口，旧版受管默认档位按条件迁移；天才搭档可读写已选型号的能力覆盖。[模型及官方核对](../dynamic-codex-models.zh-CN.md) · [增强启动](codex-startup-repair.md#增强启动与-persistent-modev1073) · [交付记录](../releases/v1.0.73.md)
+
+V1.0.72 · TC-006 / TC-007。未初始化 ChatGPT 或恢复配置后，启动 Hub 会自动还原 `CODEX_API_BASE_URL` 原值，或移除旧版留下的 Hub 地址。 [使用说明](codex-startup-repair.md#hub-启动时同步-chatgpt-地址) · [交付记录](../releases/v1.0.72.md)
+
 V1.0.70 · TC-002 / TC-006 / TC-018 / TC-027。ChatGPT 接入设置支持修改当前配置的上下文大小和自动压缩阈值。WorkBuddy 模型增加上下文大小，新建预填 272000 token 或已知较小的天工来源上限。小程序源码补齐连接码和 iPhone 风格界面。桌面构建与实机状态见交付记录。[ChatGPT](../dynamic-codex-models.zh-CN.md#codex-上下文设置v1070) · [WorkBuddy](../workbuddy.md#设置上下文大小) · [小程序](wechat-mini.md) · [V1.0.70](../releases/v1.0.70.md)
 
 V1.0.69 · TC-007 / TC-009 / TC-019。更新自动检查改为每次启动后一次。API 密钥导入完整成功后关闭窗口，主窗口显示 3 秒悬浮提醒，新建且取得模型的渠道默认启用。Windows 本地测试包已完成，待用户验收。[正式版更新](desktop-and-packaging.md#hub-正式版更新) · [导入反馈与默认启用](../hub-external-import.md#导入完成反馈与默认启用v1069) · [本批交付](../releases/v1.0.69.md)。
