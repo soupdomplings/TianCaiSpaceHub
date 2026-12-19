@@ -1,6 +1,8 @@
 # 二开变更记录
 
-## V1.1.0 · 2026-12-19 · 正式版集成
+## V1.1.0 · 2026-12-19 · 正式发布
+
+已发布至 [GitHub Latest](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.0)。Windows、macOS 及国产桌面原生 Actions 通过，更新清单和附件核验通过。麒麟、统信提供四个试用包及配套校验文件；实机使用待验收。
 
 从 V1.0.73 集成 TC-006、TC-007 的远端模型保存、长请求压缩、日志详情与清理、可取消更新，以及 TC-028 工作台移除和 TC-029 国产桌面首批适配。Windows 与 macOS 沿用标签构建和更新清单；麒麟、统信由独立工作流按系统和架构生成试用 DEB。版本、源码、Actions 和发布核验见[本批记录](../releases/v1.1.0.md)，旧测试版本及产物身份不变。
 

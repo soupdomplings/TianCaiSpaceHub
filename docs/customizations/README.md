@@ -185,7 +185,7 @@ TC-016 视觉呈现共用基线：页面间距/表面/字体/控件见 [桌面�
 
 | 编号 | 功能 | 当前实现与边界 | 专题 |
 | --- | --- | --- | --- |
-| TC-029 | 银河麒麟与统信 UOS 桌面 | 仅桌面 V10 / V20 的 amd64、arm64。压缩包、DEB 和校验文件均标明系统及架构。独立手动 Actions，试用包与实机验收分开记录。 | [平台和配置](kylin-uos.md) · [交付记录](../releases/v1.1.0.md) |
+| TC-029 | 银河麒麟与统信 UOS 桌面 | V1.1.0 已提供四个试用 DEB（V10 / V20 的 amd64、arm64），包名注明操作系统和架构。原生构建和离线检查通过，实机安装待验。 | [平台和配置](kylin-uos.md) · [交付记录](../releases/v1.1.0.md) |
 | TC-028 | AI 协作工作台（V1.0.88 已移除） | 旧项目不再加载或派发，保留数据库、工作目录、成果与原生会话。V1.0.74 至 V1.0.82 的操作说明仅适用于旧版。 | [移除与回退](ai-collaboration.md#移除后的数据与回退) · [旧版资料与成果](collaboration-library.md) · [现有远程会话](remote-sessions.md) |
 | TC-026 | XshellB-MCP | Windows 侧栏「聊天接入」上方；为 ChatGPT / Codex、WorkBuddy、ZCode 接入所选 Xshell 8 标签页，可用 Agent 列出标签页验证接入。支持逐条登记自定义巡检及客户端内确认，默认不写入客户端、不预先自动同意 | [XshellB-MCP](xshellb-mcp.md) |
 | TC-025 | Hub 远程连接与浏览器会话 | Codex／天工、Windows／macOS；默认关闭、确认准备、双向设备配对、隔离会话服务和两套网页布局。浏览器续读原会话，附件独立保留；Windows 本地测试包按 V32 单独登记，双机和 macOS 待验 | [远程连接](remote-connection.md)、[网络](remote-network.md)、[会话](remote-sessions.md)、[网页](remote-web.md) |

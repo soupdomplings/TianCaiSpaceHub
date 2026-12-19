@@ -1,6 +1,6 @@
 # TianCaiSpaceHub 文档总入口
 
-[V1.1.0 发布与下载核验](releases/v1.1.0.md) · [银河麒麟 V10 / 统信 UOS V20 选包和使用](customizations/kylin-uos.md)
+[V1.1.0 已正式发布](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.0) · [构建与下载核验](releases/v1.1.0.md) · [银河麒麟 V10 / 统信 UOS V20 选包和使用](customizations/kylin-uos.md)
 
 [V1.0.89 国产桌面适配与构建状态](releases/v1.0.89.md) · [银河麒麟 V10 / 统信 UOS V20 选包和使用](customizations/kylin-uos.md)
 

@@ -10,11 +10,13 @@
 
 ## 下载安装
 
-| 系统 | 在下方 Assets 中选择 |
+| 系统 | 下载 |
 | --- | --- |
-| Windows x64 | `-windows-x64.msi` 安装版，或 `-windows-x64.zip` 便携版 |
-| macOS（Apple 芯片和 Intel） | `-macos-universal.dmg` 通用版 |
-| 银河麒麟桌面 V10（试用） | `-Kylin-V10-amd64.deb` 或 `-Kylin-V10-arm64.deb` |
-| 统信桌面 UOS V20（试用） | `-UOS-V20-amd64.deb` 或 `-UOS-V20-arm64.deb` |
+| Windows x64 | [MSI 安装版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-v1.1.0-windows-x64.msi) · [ZIP 便携版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-v1.1.0-windows-x64.zip) |
+| macOS（Apple 芯片和 Intel） | [DMG 通用版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-v1.1.0-macos-universal.dmg) |
+| 银河麒麟桌面 V10（试用） | [amd64 DEB](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-Kylin-V10-amd64.deb) · [arm64 DEB](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-Kylin-V10-arm64.deb) |
+| 统信桌面 UOS V20（试用） | [amd64 DEB](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-UOS-V20-amd64.deb) · [arm64 DEB](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-UOS-V20-arm64.deb) |
 
-国产桌面版首批提供 AI Gateway、天才小分队、请求日志、基础设置及 Codex 和 WorkBuddy 的模型配置。Codex 面向共用本地配置的 CLI 和编辑器，不含 ChatGPT 桌面客户端或增强启动。用 `dpkg --print-architecture` 核对架构；不提供龙芯和服务器版。DEB 通过独立构建核验后附加到本页，实机兼容性待验证。[选包及使用说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.0/docs/customizations/kylin-uos.md)
+Windows 和 macOS 旧版用户可在「帮助 → 版本与维护 → 检查更新」获取新版。
+
+国产桌面试用版首批提供 AI Gateway、天才小分队、请求日志、基础设置及 Codex 和 WorkBuddy 的模型配置。Codex 面向共用本地配置的 CLI 和编辑器，不含 ChatGPT 桌面客户端或增强启动。请用 `dpkg --print-architecture` 核对架构，选择对应系统的 DEB 手动安装。下方 Assets 提供同名 `.sha256` 校验文件。不提供龙芯和服务器版，实机兼容性待验证。[选包及使用说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/main/docs/customizations/kylin-uos.md)
