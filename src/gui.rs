@@ -177,6 +177,7 @@ mod provider;
 mod provider_form;
 mod request_browser;
 mod request_log_detail;
+mod request_log_limit;
 mod request_logs;
 mod remote_connection;
 mod request_view;
@@ -484,7 +485,6 @@ fn build_ui(
     app.set_top_window(&frame);
     frame.set_icon(&app_icon_bitmap(48));
     let quitting = Rc::new(AtomicBool::new(false));
-    let updater = update::Updater::new(frame, &gui_timers, text, &quitting, &gui_tx);
     let diagnostics_export_result: DiagnosticsExportResultStore = Arc::new(Mutex::new(None));
     let tray_controller = Rc::new(tray::install(&frame, &gui_timers, text, quitting.clone()));
     let session_ending = Rc::new(AtomicBool::new(false));
@@ -507,6 +507,7 @@ fn build_ui(
     enable_full_repaint_on_resize(&root);
 
     let root_sizer = BoxSizer::builder(Orientation::Vertical).build();
+    let updater = update::Updater::new(frame, root, &gui_timers, text, &quitting, &gui_tx);
 
     let (status_box, status_section) = card_section(&root, text.status_overview());
     let status_row = BoxSizer::builder(Orientation::Horizontal).build();
@@ -621,8 +622,10 @@ fn build_ui(
     let notebook = shell.book;
     let overview_ui = overview::Overview::new(&shell, frame, api.clone(), text);
     let squad_ui = squad::SquadPage::new(&shell, frame, api.clone());
-    let assistant_ui = assistant::AssistantUi::new(&frame, &shell, api.clone());
-    let remote_ui = remote_connection::RemotePage::new(&frame, &shell, api.clone(), text);
+    let assistant_ui = (!cfg!(target_os = "linux"))
+        .then(|| assistant::AssistantUi::new(&frame, &shell, api.clone()));
+    let remote_ui = (!cfg!(target_os = "linux"))
+        .then(|| remote_connection::RemotePage::new(&frame, &shell, api.clone(), text));
     let client_pages = crate::desktop::clients::ClientId::VISIBLE
         .into_iter()
         .map(|id| clients::ClientPage::new(&shell, id, frame, api.clone()))
@@ -1090,6 +1093,8 @@ fn build_ui(
     ai_gw_enable_log_details.set_foreground_color(theme::theme().ink_primary);
     ai_gw_enable_log_details.set_tooltip(text.enable_request_log_details_help());
     ai_gw_enable_log_details.enable(false);
+    let request_log_limit =
+        request_log_limit::Picker::new(&request_logs_page, text, api.clone(), gui_tx.clone());
 
     let request_log_clear_old_button = Button::builder(&request_logs_page)
         .with_label(text.request_log_clear_old())
@@ -1127,6 +1132,12 @@ fn build_ui(
     );
     request_log_toolbar.add(
         &ai_gw_enable_log_details,
+        0,
+        SizerFlag::Right | SizerFlag::AlignCenterVertical,
+        10,
+    );
+    request_log_toolbar.add(
+        &request_log_limit.choice,
         0,
         SizerFlag::Right | SizerFlag::AlignCenterVertical,
         10,
@@ -1276,14 +1287,25 @@ fn build_ui(
     );
     client_pages[1].attach_model(&workbuddy_tab.page);
     enable_full_repaint_on_resize(&workbuddy_tab.page);
-    let gmclaw_tab = gmclaw::create_with_settings(
-        &client_pages[2].model_host,
-        text,
-        Some(&client_pages[2].settings_host),
-        Some((client_pages[2].launch, client_pages[2].reload)),
-    );
-    client_pages[2].attach_model(&gmclaw_tab.page);
-    enable_full_repaint_on_resize(&gmclaw_tab.page);
+    let gmclaw_tab = crate::desktop::clients::ClientId::VISIBLE.iter()
+        .position(|id| *id == crate::desktop::clients::ClientId::Tiangong)
+        .map(|index| {
+            let page = &client_pages[index];
+            let tab = gmclaw::create_with_settings(
+                &page.model_host, text, Some(&page.settings_host), Some((page.launch, page.reload)),
+            );
+            page.attach_model(&tab.page);
+            enable_full_repaint_on_resize(&tab.page);
+            page.on_model_add({
+                let tab = tab.clone();
+                move || gmclaw::begin_model_draft(&tab, text)
+            });
+            page.on_model_refresh({
+                let (tab, api, tx) = (tab.clone(), api.clone(), gui_tx.clone());
+                move |rebase| gmclaw::refresh(&tab, &api, text, &tx, false, rebase)
+            });
+            tab
+        });
     let nvwa_tab = nvwa::create(&notebook, text);
     enable_full_repaint_on_resize(&nvwa_tab.page);
 
@@ -1348,6 +1370,12 @@ fn build_ui(
         8,
     );
 
+    root_sizer.add(
+        &updater.panel(),
+        0,
+        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
+        root.from_dip(8),
+    );
     root.set_sizer(root_sizer, true);
     let frame_sizer = BoxSizer::builder(Orientation::Vertical).build();
     frame_sizer.add(&root, 1, SizerFlag::Expand, 0);
@@ -1401,6 +1429,7 @@ fn build_ui(
         request_log_rows,
         request_log_model,
         request_log_disabled_hint,
+        request_log_limit,
     };
 
     let daemon_child: Rc<RefCell<Option<Child>>> = Rc::new(RefCell::new(None));
@@ -1441,23 +1470,18 @@ fn build_ui(
         client_pages[0].on_model_saved(move || codex_tab::invalidate_visible_models(&tab));
     }
     workbuddy::bind_actions(&workbuddy_tab, &api, &frame, text, &gui_tx);
-    gmclaw::bind_actions(&gmclaw_tab, &api, &frame, text, &gui_tx);
+    if let Some(tab) = &gmclaw_tab {
+        gmclaw::bind_actions(tab, &api, &frame, text, &gui_tx);
+    }
     {
         let tab = workbuddy_tab.clone();
         client_pages[1].on_model_add(move || workbuddy::begin_model_draft(&tab));
-        let tab = gmclaw_tab.clone();
-        client_pages[2].on_model_add(move || gmclaw::begin_model_draft(&tab, text));
     }
     {
         let (tab, api, tx) = (workbuddy_tab.clone(), api.clone(), gui_tx.clone());
         client_pages[1].on_model_refresh(move |rebase| {
             workbuddy::refresh_configuration(&tab, &api, &tx, false, rebase)
         });
-    }
-    {
-        let (tab, api, tx) = (gmclaw_tab.clone(), api.clone(), gui_tx.clone());
-        client_pages[2]
-            .on_model_refresh(move |rebase| gmclaw::refresh(&tab, &api, text, &tx, false, rebase));
     }
     {
         let (api, refresh) = (api.clone(), dashboard_refresh.clone());
@@ -1469,7 +1493,7 @@ fn build_ui(
             force_dashboard_refresh(&api, &refresh);
         });
     }
-    {
+    if let Some(assistant_ui) = &assistant_ui {
         let clients = client_pages.clone();
         let api = api.clone();
         let refresh = dashboard_refresh.clone();
@@ -1893,8 +1917,12 @@ fn build_ui(
             }
             overview_ui.enter(page);
             squad_ui.enter(page);
-            assistant_ui.enter(page);
-            remote_ui.enter(page);
+            if let Some(ui) = &assistant_ui {
+                ui.enter(page);
+            }
+            if let Some(ui) = &remote_ui {
+                ui.enter(page);
+            }
             #[cfg(windows)]
             if page == PageId::XshellB {
                 open_xshellb();
@@ -2195,11 +2223,19 @@ fn build_ui(
                                 if matches!(result, AiGwActionResult::ChannelToggle { .. }) {
                                     needs_dashboard_refresh = true;
                                 }
+                                if let AiGwActionResult::RequestLogLimit(outcome) = &result {
+                                    // Invalidate any dashboard read that started before this save.
+                                    force_dashboard_refresh(&api, &dashboard_refresh);
+                                    if outcome.is_ok() && request_logs_active.get() {
+                                        request_browser.refresh();
+                                    }
+                                }
                                 apply_pending_ai_gw_action(&handles, &frame, result);
                             }
                             GuiMessage::GmClaw(result) => {
+                                let Some(tab) = &gmclaw_tab else { continue };
                                 gmclaw::apply_result(
-                                    &gmclaw_tab,
+                                    tab,
                                     &frame,
                                     handles.text,
                                     &api,
@@ -2241,11 +2277,13 @@ fn build_ui(
                                     &daemon_child_for_idle,
                                     &gui_timers_for_idle,
                                 );
-                                gmclaw::refresh_display(
-                                    &gmclaw_tab,
-                                    handles.text,
-                                    cached_dashboard_snapshot(&dashboard_refresh).as_ref(),
-                                );
+                                if let Some(tab) = &gmclaw_tab {
+                                    gmclaw::refresh_display(
+                                        tab,
+                                        handles.text,
+                                        cached_dashboard_snapshot(&dashboard_refresh).as_ref(),
+                                    );
+                                }
                             }
                             GuiMessage::DiagnosticsExport => {
                                 apply_pending_diagnostics_export(
@@ -2299,9 +2337,11 @@ fn build_ui(
         let gui_timers = gui_timers.clone();
         let tray_controller = tray_controller.clone();
         let daemon_child = daemon_child.clone();
+        let updater = updater.clone();
         app.on_end_session(move |event| {
             session_ending.store(true, Ordering::SeqCst);
             quitting.store(true, Ordering::SeqCst);
+            updater.shutdown();
             dashboard_refresh.closing.store(true, Ordering::SeqCst);
             gui_timers.stop_for_session_end();
             tray_controller.remove_icon();
@@ -2322,6 +2362,7 @@ fn build_ui(
         let tray_controller = tray_controller.clone();
         let session_ending = session_ending.clone();
         let quitting = quitting.clone();
+        let updater = updater.clone();
         frame.on_close(move |event| {
             let _single_instance_guard = &single_instance_guard;
             let can_veto = matches!(&event,
@@ -2337,6 +2378,7 @@ fn build_ui(
             let session_exit =
                 session_ending.load(Ordering::SeqCst) || (!was_quitting && !can_veto);
             quitting.store(true, Ordering::SeqCst);
+            updater.shutdown();
             dashboard_refresh.closing.store(true, Ordering::SeqCst);
             feedback::dismiss_all();
             tray_controller.remove_icon();
@@ -2539,6 +2581,9 @@ fn save_gui_theme(mode: ThemeMode) -> Result<(), String> {
 }
 
 fn load_dumpling_mcp_visibility() -> bool {
+    if cfg!(target_os = "linux") {
+        return false;
+    }
     daemon_config_path()
         .and_then(|path| AppConfig::load_or_default(&path).ok())
         .is_some_and(|config| config.show_dumpling_mcp)
@@ -3969,6 +4014,7 @@ fn show_ai_gw_channel_dialog(
             let fetch_models_closed = fetch_models_closed.clone();
             thread::spawn(move || {
                 let outcome = fetch_remote_models(
+                    None,
                     &base_url,
                     models_url.as_deref(),
                     &fallback_models_urls,
@@ -5646,6 +5692,7 @@ mod model_mapping_tests {
 }
 
 fn fetch_remote_models(
+    config: Option<&AppConfig>,
     base_url: &str,
     models_url: Option<&str>,
     fallback_models_urls: &[String],
@@ -5653,11 +5700,18 @@ fn fetch_remote_models(
     timeout_secs: u64,
 ) -> Result<(Vec<String>, String), String> {
     let timeout = Duration::from_secs(timeout_secs.max(1));
-    let client = apply_outbound_blocking_proxy(
-        reqwest::blocking::Client::builder()
-            .timeout(timeout)
-            .connect_timeout(Duration::from_secs(5)),
-    )?
+    let builder = reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(5));
+    let client = match config {
+        Some(config) => crate::outbound_http::apply_blocking_proxy(
+            builder,
+            &config.outbound_proxy,
+            config.local_listen_port(),
+        )
+        .map_err(|err| err.to_string())?,
+        None => apply_outbound_blocking_proxy(builder)?,
+    }
     .build()
     .map_err(|err| err.to_string())?;
     let mut errors = Vec::new();
@@ -5773,7 +5827,7 @@ mod model_url_repair_tests {
     #[test]
     fn discovery_uses_original_then_v1_and_returns_only_verified_base() {
         let (url, server) = catalog_server(vec![404, 200]);
-        let (models, corrected) = fetch_remote_models(&url, None, &[], "synthetic-key", 3).unwrap();
+        let (models, corrected) = fetch_remote_models(None, &url, None, &[], "synthetic-key", 3).unwrap();
         assert_eq!(models, ["test-model"]);
         assert_eq!(corrected, format!("{url}/v1"));
         assert_eq!(
@@ -5781,7 +5835,7 @@ mod model_url_repair_tests {
             ["GET /models HTTP/1.1", "GET /v1/models HTTP/1.1"]
         );
         let (url, server) = catalog_server(vec![200]);
-        let (_, retained) = fetch_remote_models(&url, None, &[], "synthetic-key", 3).unwrap();
+        let (_, retained) = fetch_remote_models(None, &url, None, &[], "synthetic-key", 3).unwrap();
         assert_eq!(retained, url);
         assert_eq!(server.join().unwrap().len(), 1);
     }
@@ -5789,7 +5843,7 @@ mod model_url_repair_tests {
     #[test]
     fn discovery_failure_keeps_the_original_error() {
         let (url, server) = catalog_server(vec![404, 401]);
-        let error = fetch_remote_models(&url, None, &[], "synthetic-key", 3).unwrap_err();
+        let error = fetch_remote_models(None, &url, None, &[], "synthetic-key", 3).unwrap_err();
         assert!(error.starts_with(&format!("{url}/models: HTTP 404")));
         assert!(!error.contains("HTTP 401"));
         assert_eq!(server.join().unwrap().len(), 2);
@@ -6146,6 +6200,7 @@ struct UiHandles {
     request_log_rows: RequestLogRows,
     request_log_model: RequestLogModel,
     request_log_disabled_hint: StaticText,
+    request_log_limit: request_log_limit::Picker,
 }
 
 #[derive(Clone)]
@@ -6623,6 +6678,13 @@ fn show_dashboard_startup_error(handles: &UiHandles, detail: &str) {
 
 fn update_dashboard(handles: &UiHandles, snapshot: &DashboardSnapshot, daemon_starting: bool) {
     let text = handles.text;
+    handles.request_log_limit.sync(
+        snapshot
+            .ai_gateway
+            .as_ref()
+            .filter(|_| snapshot.service_online)
+            .map(|gw| gw.request_log_max_mb),
+    );
     update_service_badge(
         &handles.shell.service,
         snapshot.service_online,
@@ -6889,7 +6951,8 @@ fn start_request_log_detail_load(
     thread::spawn(move || {
         let outcome = thread_api
             .ai_gateway_request_log_detail(id)
-            .map(|response| response.log);
+            .map(|response| response.log)
+            .map_err(|error| error.to_string());
         if let Ok(mut slot) = result_store.lock() {
             slot.replace((id, outcome));
         }

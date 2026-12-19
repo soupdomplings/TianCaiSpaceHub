@@ -92,12 +92,16 @@ pub struct AiGatewayConfig {
     /// Hub 受管 Codex 客户端的默认生图模型；未设置时保留客户端请求。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_image_model: Option<String>,
+    /// 转发大请求前通过当前渠道的 Responses 压缩历史，明确不支持触发项时再试独立压缩接口。
+    pub codex_auto_compact_large_requests: bool,
     /// 是否启用请求日志记录。
     #[serde(default = "default_false")]
     pub request_logging_enabled: bool,
     /// 是否记录请求/响应/SSE 详情。关闭时仍保留摘要指标。
     #[serde(default = "default_false")]
     pub request_log_details_enabled: bool,
+    /// 请求日志库自动清理阈值，单位 MiB。设为 0 关闭，旧配置默认 1 GiB。
+    pub request_log_max_mb: u32,
 }
 
 fn default_false() -> bool {
@@ -115,8 +119,10 @@ impl Default for AiGatewayConfig {
             codex_model_profiles: Vec::new(),
             filter_image_generation_tool: false,
             codex_image_model: None,
+            codex_auto_compact_large_requests: true,
             request_logging_enabled: false,
             request_log_details_enabled: false,
+            request_log_max_mb: 1024,
         }
     }
 }
@@ -1072,10 +1078,55 @@ mod tests {
     }
 
     #[test]
+    fn codex_large_request_compaction_preserves_opt_out_across_config_upgrade() {
+        use crate::config::AppConfig;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[aiGateway]\ncodexVisibleModels = ['selected']\nrequestLoggingEnabled = false\n",
+        )
+        .unwrap();
+        let mut config = AppConfig::load_or_default(&path).unwrap();
+        assert!(config.ai_gateway.codex_auto_compact_large_requests);
+
+        config.ai_gateway.codex_auto_compact_large_requests = false;
+        let payload = serde_json::to_value(config).unwrap();
+        assert_eq!(payload["aiGateway"]["codexAutoCompactLargeRequests"], false);
+        let mut submitted: AppConfig = serde_json::from_value(payload).unwrap();
+        submitted.save(&path).unwrap();
+
+        let reloaded = AppConfig::load_or_default(&path).unwrap().ai_gateway;
+        assert!(!reloaded.codex_auto_compact_large_requests);
+        assert!(!reloaded.request_logging_enabled);
+        assert_eq!(reloaded.codex_visible_models, ["selected"]);
+    }
+
+    #[test]
     fn request_log_details_default_to_disabled() {
         let config = AiGatewayConfig::default();
         assert!(!config.request_logging_enabled);
         assert!(!config.request_log_details_enabled);
+    }
+
+    #[test]
+    fn request_log_max_mb_defaults_on_upgrade_and_preserves_explicit_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[aiGateway]\nrequestLoggingEnabled = true\n").unwrap();
+        let mut config = crate::config::AppConfig::load_or_default(&path).unwrap();
+        assert_eq!(config.ai_gateway.request_log_max_mb, 1024);
+        for mb in [512, 0] {
+            config.ai_gateway.request_log_max_mb = mb;
+            let api = serde_json::to_value(&config).unwrap();
+            assert_eq!(api["aiGateway"]["requestLogMaxMb"], mb);
+            config = serde_json::from_value(api).unwrap();
+            config.save(&path).unwrap();
+            config = crate::config::AppConfig::load_or_default(&path).unwrap();
+            assert_eq!(config.ai_gateway.request_log_max_mb, mb);
+            assert!(config.ai_gateway.request_logging_enabled);
+        }
     }
 
     #[test]

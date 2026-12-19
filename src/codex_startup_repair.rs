@@ -309,7 +309,7 @@ pub(crate) fn locations() -> Result<(PathBuf, PathBuf)> {
 }
 
 pub(crate) fn locate_cli() -> Result<PathBuf> {
-    let mut candidates = Vec::new();
+    let mut candidates: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
     {
         let source = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); @(Get-AppxPackage | Where-Object {$_.Name -in @('OpenAI.Codex','OpenAI.ChatGPT')} | Select-Object -ExpandProperty InstallLocation) | ConvertTo-Json -Compress";

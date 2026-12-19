@@ -30,6 +30,9 @@ impl ClientId {
     ];
     /// Desktop navigation and user-selectable destinations. Hidden clients
     /// remain in ALL so existing configurations and API integrations work.
+    #[cfg(target_os = "linux")]
+    pub const VISIBLE: [Self; 2] = [Self::Codex, Self::WorkBuddy];
+    #[cfg(not(target_os = "linux"))]
     pub const VISIBLE: [Self; 5] = [
         Self::Codex,
         Self::WorkBuddy,
@@ -154,10 +157,15 @@ impl RecentClients {
     pub fn normalize_visible(&mut self) {
         for index in 0..self.slots.len() {
             if !self.slots[index].is_visible() {
-                self.slots[index] = ClientId::VISIBLE
+                // Older profiles store three distinct slots, even where only
+                // two clients are available. Keep an unused slot intact.
+                let Some(next) = ClientId::VISIBLE
                     .into_iter()
                     .find(|id| !self.slots.contains(id))
-                    .expect("visible clients can fill three recent slots");
+                else {
+                    continue;
+                };
+                self.slots[index] = next;
                 self.last_used[index] = 0;
             }
         }
@@ -232,6 +240,28 @@ mod tests {
             assert_eq!(parameter_support(id, "native"), ParameterSupport::default());
         }
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_desktop_destinations_keep_legacy_three_slot_profiles_readable() {
+        let mut recent: RecentClients = serde_json::from_value(serde_json::json!({
+            "slots":["vscode","zcode","webstorm"],"last_used":[9,7,8],"serial":9
+        }))
+        .unwrap();
+        recent.normalize_visible();
+        assert!(recent.validate());
+        assert_eq!(
+            recent.slots(),
+            &[ClientId::Codex, ClientId::WorkBuddy, ClientId::WebStorm]
+        );
+        assert_eq!(recent.last_used, [0, 0, 8]);
+        recent.visit(ClientId::WorkBuddy);
+        let saved = serde_json::to_value(&recent).unwrap();
+        recent.visit(ClientId::Tiangong);
+        recent.normalize_visible();
+        assert_eq!(serde_json::to_value(&recent).unwrap(), saved);
+    }
+
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn recent_keeps_slots_and_replaces_only_oldest() {
         let mut recent = RecentClients::default();
@@ -254,6 +284,7 @@ mod tests {
             &[ClientId::Codex, ClientId::ZCode, ClientId::DeepSeekHarness]
         );
     }
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn hidden_clients_keep_backend_identity_but_do_not_enter_recent_navigation() {
         for id in [ClientId::VsCode, ClientId::WebStorm] {

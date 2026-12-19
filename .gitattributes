@@ -1,2 +1,7 @@
 scripts/repair-codex-startup-macos.command text eol=lf
 assets/codex-repair/** text eol=lf
+scripts/linux-deb-ci.sh text eol=lf
+scripts/package-linux-deb.sh text eol=lf
+packaging/linux/preinst.in text eol=lf
+packaging/linux/Dockerfile text eol=lf
+packaging/linux/TianCaiSpaceHub-deb.desktop text eol=lf

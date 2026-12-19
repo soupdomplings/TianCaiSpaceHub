@@ -877,6 +877,14 @@ impl GuiText {
     ) -> String {
         use super::api::ModelListRefresh::*;
         let mut message = match (self.locale, refresh) {
+            (GuiLocale::ZhCn, CcSwitchCatalog) if cfg!(target_os = "linux") =>
+                "模型已保存。请在「接入设置」更新配置，再重新打开 Codex CLI 或编辑器。".to_owned(),
+            (GuiLocale::EnUs, CcSwitchCatalog) if cfg!(target_os = "linux") =>
+                "Saved. Update the connection settings and restart Codex CLI or your editor.".to_owned(),
+            (GuiLocale::ZhCn, Disconnected | MissingFromRuntime(_)) if cfg!(target_os = "linux") =>
+                "模型已保存。请重新打开 Codex CLI 或编辑器，在模型列表中查看。".to_owned(),
+            (GuiLocale::EnUs, Disconnected | MissingFromRuntime(_)) if cfg!(target_os = "linux") =>
+                "Saved. Restart Codex CLI or your editor to check the model list.".to_owned(),
             (GuiLocale::ZhCn, NeedsSetup) => "模型已保存到 Hub。请在「接入设置」初始化或更新 ChatGPT / Codex 配置，再打开客户端模型菜单。".to_owned(),
             (GuiLocale::EnUs, NeedsSetup) => "Saved in Hub. Initialize or update ChatGPT / Codex in Connection Settings, then open the client model picker.".to_owned(),
             (GuiLocale::ZhCn, CustomCatalog) => "模型已保存到 Hub。Codex 当前使用自定义模型目录，请在客户端配置中核对目录来源。".to_owned(),
@@ -1226,12 +1234,46 @@ impl GuiText {
         }
     }
 
+    pub(super) fn request_log_limit(self, limit_mb: Option<u32>) -> String {
+        let size = |mb: u32| {
+            if mb % 1024 == 0 {
+                format!("{} GB", mb / 1024)
+            } else {
+                format!("{mb} MB")
+            }
+        };
+        match (self.locale, limit_mb) {
+            (GuiLocale::ZhCn, None) => "自动清理：—".into(),
+            (GuiLocale::EnUs, None) => "Auto-clean: —".into(),
+            (GuiLocale::ZhCn, Some(0)) => "自动清理：关闭".into(),
+            (GuiLocale::EnUs, Some(0)) => "Auto-clean: Off".into(),
+            (GuiLocale::ZhCn, Some(mb)) => format!("自动清理：超过 {}", size(mb)),
+            (GuiLocale::EnUs, Some(mb)) => format!("Auto-clean: over {}", size(mb)),
+        }
+    }
+
+    pub(super) fn request_log_limit_help(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => {
+                "启动时检查一次，持续运行每 24 小时检查一次。\n超过上限时，从最旧的已结束请求开始删除，清理到上限的约 80%。\n保留进行中的请求和最新一条记录。已删除日志对应的统计也会移除。"
+            }
+            GuiLocale::EnUs => {
+                "Check at startup and every 24 hours while running.\nAbove the limit, remove the oldest finished requests until usage reaches about 80% of the limit.\nKeep ongoing requests and the newest entry. Deleted logs are also removed from statistics."
+            }
+        }
+    }
+
+    pub(super) fn request_log_limit_failed(self, err: &str) -> String {
+        match self.locale {
+            GuiLocale::ZhCn => format!("保存日志自动清理设置失败：{err}"),
+            GuiLocale::EnUs => format!("Failed to save log auto-clean settings: {err}"),
+        }
+    }
+
     pub(super) fn request_logging_disabled_hint(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "请求日志已关闭。如需查看日志，请在大模型接入管理中启用日志记录。",
-            GuiLocale::EnUs => {
-                "Request logging is disabled. To view logs, enable logging in AI Gateway management."
-            }
+            GuiLocale::ZhCn => "当前不记录新请求",
+            GuiLocale::EnUs => "Logging is off",
         }
     }
 
@@ -2024,12 +2066,24 @@ impl GuiText {
 
     pub(super) fn codex_app_config_uninstalled(self) -> &'static str {
         match self.locale {
+            GuiLocale::ZhCn if cfg!(target_os = "linux") => {
+                "Codex 原有配置已恢复。请重新打开 Codex CLI 或使用此配置的编辑器。"
+            }
+            GuiLocale::EnUs if cfg!(target_os = "linux") => {
+                "Codex configuration was restored. Restart Codex CLI or your editor to apply it."
+            }
             GuiLocale::ZhCn => "Codex 原有配置已恢复。请重启 Codex App 生效。",
             GuiLocale::EnUs => "Codex configuration was restored. Restart Codex App to apply it.",
         }
     }
 
     pub(super) fn codex_app_config_injected(self) -> &'static str {
+        if cfg!(target_os = "linux") {
+            return match self.locale {
+                GuiLocale::ZhCn => "本地模型配置已更新。请重新打开 Codex CLI 或使用此配置的编辑器。",
+                GuiLocale::EnUs => "Local settings updated. Restart Codex CLI or the editor using this configuration.",
+            };
+        }
         match self.locale {
             GuiLocale::ZhCn => "Codex 本地配置已更新。请完全退出 Codex App 后，从 Hub 增强启动。",
             GuiLocale::EnUs => {
@@ -2181,10 +2235,10 @@ impl GuiText {
         windows: bool,
     ) -> String {
         let action = match (self.locale, windows) {
-            (GuiLocale::ZhCn, true) => "下载并校验后，Hub 会退出并打开安装器。请先保存工作，远程连接会暂时断开。",
-            (GuiLocale::EnUs, true) => "After the download is verified, Hub will quit and open the installer. Save your work first. Remote connections will be interrupted.",
-            (GuiLocale::ZhCn, false) => "下载并校验后会打开磁盘映像。请退出 Hub，再把新版本拖到「应用程序」覆盖。",
-            (GuiLocale::EnUs, false) => "After the download is verified, Hub will open the disk image. Quit Hub and drag the new version into Applications.",
+            (GuiLocale::ZhCn, true) => "Hub 会在后台下载并校验更新。你可以继续使用，随时取消。准备好后，点窗口底部的「退出并安装」才会断开远程连接并退出 Hub。",
+            (GuiLocale::EnUs, true) => "Keep using Hub while the update downloads and verifies in the background. You can cancel at any time. Choose Quit and Install at the bottom of the window when ready to disconnect remote sessions and exit.",
+            (GuiLocale::ZhCn, false) => "Hub 会在后台下载并校验更新。你可以继续使用，随时取消。准备好后，点窗口底部的「打开 DMG」，退出 Hub 再把新版拖到「应用程序」覆盖。",
+            (GuiLocale::EnUs, false) => "Keep using Hub while the update downloads and verifies in the background. You can cancel at any time. When ready, choose Open DMG at the bottom of the window, quit Hub and drag the new version into Applications.",
         };
         match self.locale {
             GuiLocale::ZhCn => {
@@ -2200,12 +2254,19 @@ impl GuiText {
         }
     }
 
-    pub(super) fn update_accept(self, windows: bool) -> &'static str {
+    pub(super) fn update_accept(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => "后台下载",
+            GuiLocale::EnUs => "Download in Background",
+        }
+    }
+
+    pub(super) fn update_install(self, windows: bool) -> &'static str {
         match (self.locale, windows) {
-            (GuiLocale::ZhCn, true) => "下载并安装",
-            (GuiLocale::EnUs, true) => "Download and Install",
-            (GuiLocale::ZhCn, false) => "下载并打开 DMG",
-            (GuiLocale::EnUs, false) => "Download and Open DMG",
+            (GuiLocale::ZhCn, true) => "退出并安装",
+            (GuiLocale::EnUs, true) => "Quit and Install",
+            (GuiLocale::ZhCn, false) => "打开 DMG",
+            (GuiLocale::EnUs, false) => "Open DMG",
         }
     }
 
@@ -2258,33 +2319,24 @@ impl GuiText {
         }
     }
 
-    pub(super) fn update_download_started(self) -> &'static str {
+    pub(super) fn update_ready(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "正在下载更新包，下载完成后会打开安装包。",
-            GuiLocale::EnUs => {
-                "Downloading the update. The installer package will open when the download finishes."
-            }
-        }
-    }
-
-    pub(super) fn update_download_title(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "下载更新",
-            GuiLocale::EnUs => "Downloading Update",
+            GuiLocale::ZhCn => "更新已就绪，安装包已通过校验。",
+            GuiLocale::EnUs => "Update ready. The installer has been verified.",
         }
     }
 
     pub(super) fn update_download_preparing(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "正在连接下载服务器…",
-            GuiLocale::EnUs => "Connecting to the download server...",
+            GuiLocale::ZhCn => "正在后台下载更新，连接服务器中…",
+            GuiLocale::EnUs => "Downloading update in background: connecting...",
         }
     }
 
     pub(super) fn update_download_progress(self, downloaded: &str, total: &str) -> String {
         match self.locale {
-            GuiLocale::ZhCn => format!("正在下载更新包… {downloaded} / {total}"),
-            GuiLocale::EnUs => format!("Downloading the update... {downloaded} / {total}"),
+            GuiLocale::ZhCn => format!("正在后台下载更新  {downloaded} / {total}"),
+            GuiLocale::EnUs => format!("Downloading update in background: {downloaded} / {total}"),
         }
     }
 

@@ -111,6 +111,24 @@ impl Default for Feed {
         }
     }
 }
+impl Feed {
+    fn accepts_approval(&self, source: &ApprovalSource) -> bool {
+        let ApprovalSource::Codex { target, params, .. } = source else {
+            return true;
+        };
+        if self.source.as_ref() != Some(target) {
+            return false;
+        }
+        let turn = params["turnId"]
+            .as_str()
+            .or_else(|| params["turn_id"].as_str());
+        match (self.turn_id.as_deref(), turn) {
+            (Some(current), Some(incoming)) if self.status == "starting" => current != incoming,
+            (Some(current), Some(incoming)) if busy(&self.status) => current == incoming,
+            _ => true,
+        }
+    }
+}
 pub(crate) struct SessionService {
     pub(super) feeds: Mutex<HashMap<Scope, Feed>>,
     pub(super) listed_workspaces: Mutex<ListedWorkspaces>,
@@ -168,7 +186,9 @@ impl SessionService {
             feed.source = Some(source);
         }
         for (id, pending) in pending {
-            feed.approvals.entry(id).or_insert(pending);
+            if feed.accepts_approval(&pending.source) {
+                feed.approvals.entry(id).or_insert(pending);
+            }
         }
         if !feed.approvals.is_empty() {
             feed.status = "waiting_approval".into();
@@ -183,6 +203,46 @@ impl SessionService {
     ) {
         let mut feeds = self.feeds.lock().await;
         let feed = feeds.entry(scope.clone()).or_default();
+        self.append(feed, scope, kind, item_id, data, None);
+    }
+    // Native items can finish normalizing after the next turn or connection
+    // has started. Do the final identity check under the publication lock.
+    pub(super) async fn publish_codex(
+        &self,
+        scope: &Scope,
+        source: &CodexTarget,
+        turn: Option<&str>,
+        kind: &str,
+        item_id: Option<String>,
+        data: Value,
+    ) {
+        let mut feeds = self.feeds.lock().await;
+        let Some(feed) = feeds
+            .get_mut(scope)
+            .filter(|f| f.source.as_ref() == Some(source))
+        else {
+            return;
+        };
+        if let (Some(turn), Some(current)) = (turn, feed.turn_id.as_deref()) {
+            if feed.status == "starting" && current == turn {
+                return;
+            }
+            let started = kind == "turn.updated" && data["status"] == "running";
+            if current != turn && feed.status != "starting" && !started {
+                return;
+            }
+        }
+        self.append(feed, scope, kind, item_id, data, turn);
+    }
+    fn append(
+        &self,
+        feed: &mut Feed,
+        scope: &Scope,
+        kind: &str,
+        item_id: Option<String>,
+        data: Value,
+        turn: Option<&str>,
+    ) {
         if kind == "turn.updated" {
             if let Some(status) = data["status"].as_str() {
                 feed.status = status.into();
@@ -199,7 +259,7 @@ impl SessionService {
             kind: kind.into(),
             client_id: scope.client.clone(),
             session_id: scope.session.clone(),
-            turn_id: feed.turn_id.clone(),
+            turn_id: turn.map(str::to_owned).or_else(|| feed.turn_id.clone()),
             item_id,
             data,
         };
@@ -266,7 +326,11 @@ impl SessionService {
     ) {
         {
             let mut feeds = self.feeds.lock().await;
-            let approvals = &mut feeds.entry(scope.clone()).or_default().approvals;
+            let feed = feeds.entry(scope.clone()).or_default();
+            if !feed.accepts_approval(&source) {
+                return;
+            }
+            let approvals = &mut feed.approvals;
             if approvals.contains_key(&id) {
                 return;
             }
@@ -354,14 +418,25 @@ impl SessionService {
             self.resolve_approval(&scope, &id).await;
         }
     }
-    pub(super) async fn clear_native(&self, epoch: u64, client: &str, stream: &str, session: &str) {
+    pub(super) async fn clear_native(
+        &self,
+        epoch: u64,
+        client: &str,
+        stream: &str,
+        session: &str,
+        turn: Option<&str>,
+    ) {
         self.pending_native.lock().await.retain(|(scope, _, p)| {
             !(scope.session == session
                 && match &p.source {
-                    ApprovalSource::Codex { target, .. } => {
+                    ApprovalSource::Codex { target, params, .. } => {
                         target.epoch == epoch
                             && target.client_id == client
                             && target.stream_id == stream
+                            && params["turnId"]
+                                .as_str()
+                                .or_else(|| params["turn_id"].as_str())
+                                .is_none_or(|id| turn == Some(id))
                     }
                     _ => false,
                 })

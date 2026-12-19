@@ -1,5 +1,9 @@
 # 远程原生会话适配
 
+**V1.0.88 · 移除工作台适配**　不再由 Hub 协作项目创建、派发、接管和整理会话；专用的 Codex 技能选择、天工 Work 联合执行、CodeBuddy Code CLI 和人工交接入口已移除。旧项目处理见[移除后的数据与回退](ai-collaboration.md#移除后的数据与回退)。
+
+普通远程会话继续通过[会话服务](../../src/remote_sessions/service.rs)收发消息和处理审批。[Codex 事件](../../src/remote_sessions/codex.rs)保留原连接和轮次的核对，[天工](../../src/remote_sessions/tiangong.rs)保留运行标识校验和子任务消息隔离。网页、手机端协议和配置无需迁移。验证见 [V1.0.88](../releases/v1.0.88.md)。
+
 **V1.0.58 · 共用目标端显示设置**：远程 history 增加 `displayContent:{reasoning,tool,fileChange,artifact}`，每条 SSE 事件的 `data.displayContent` 带同一目标 Hub 在发送时的设置。实时思考、工具、文件变更还由目标端按选择过滤，事件重播仍不补历史过程；已登记文件和原生待办独立保留。网页与小程序据每条事件处理随后生成的内容，改勾选不要求重读历史或重建订阅。写入仅在目标端本机的「远程连接 → 设置」开放。协议见[契约](../development/remote-session-contract.md)，保存见[配置](../../src/remote_network/display.rs)。
 
 **V1.0.57 · 从助手答复下载交付文件**

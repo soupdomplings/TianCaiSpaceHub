@@ -587,7 +587,7 @@ pub(crate) async fn ensure_im_admission(
 }
 
 #[cfg(test)]
-fn test_state() -> (tempfile::TempDir, SharedState) {
+pub(crate) fn test_state() -> (tempfile::TempDir, SharedState) {
     let directory = tempfile::tempdir().unwrap();
     let mut config = crate::config::AppConfig::default();
     config.state_path = directory.path().join("state.json");

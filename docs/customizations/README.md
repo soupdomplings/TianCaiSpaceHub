@@ -1,5 +1,42 @@
 # 二开功能总表
 
+V1.1.0 · [发布记录](../releases/v1.1.0.md)。汇总 V1.0.73 后的远端模型接入、长对话压缩、日志自动清理、后台更新及工作台移除；[TC-029](kylin-uos.md) 采用按系统和架构命名的试用 DEB，实机验收单独记录。
+
+V1.0.89 · TC-029。[国产桌面首批适配](kylin-uos.md)面向麒麟 V10 和 UOS V20，各有 amd64、arm64 两种 DEB 目标。首批为 AI Gateway、天才小分队、请求日志、基础设置、Codex 和 WorkBuddy 模型配置。[构建状态与验证边界](../releases/v1.0.89.md)
+
+V1.0.88 · TC-028。移除 AI 协作工作台、后台调度和协作专用接口。保留原生会话、项目数据库和已有文件。[数据与回退](ai-collaboration.md#移除后的数据与回退) · [验证与交付](../releases/v1.0.88.md)
+
+V1.0.87 · TC-007。[请求日志](../ai-gateway-request-log-detail-patch.zh-CN.md#查看详情与自动清理v1087)双击可看摘要和已有正文，自动清理默认超过 1 GB，启动及每 24 小时检查，可调或关闭。[正式版更新](desktop-and-packaging.md#hub-正式版更新)支持后台下载、随时取消，校验完成后点击安装。[验证与交付](../releases/v1.0.87.md)
+
+V1.0.86 · TC-006 / TC-007。ChatGPT 的模型页[保存远端模型时同步补齐来源渠道](../dynamic-codex-models.zh-CN.md#远端模型保存到来源渠道v1086)，修复已选型号因渠道缺项而返回 HTTP 422 的问题。保留渠道已有型号及别名。[验证与交付](../releases/v1.0.86.md)
+
+V1.0.85 · TC-006 / TC-007。ChatGPT 的 [80 MB 自动压缩](../dynamic-codex-models.zh-CN.md#大请求自动压缩v1085)优先使用当前渠道的对话接口，明确拒绝触发项时才尝试独立压缩接口。[请求日志与事件](../ai-gateway-request-log-detail-patch.zh-CN.md#转发前压缩v1085) · [验证与交付](../releases/v1.0.85.md)
+
+V1.0.84 · TC-006 / TC-007。ChatGPT 大请求改为[转发前压缩](../dynamic-codex-models.zh-CN.md#大请求自动压缩v1084)。在同一轮后续模型调用中也生效，沿用 80 MB 开关。移除 V1.0.83 的轮末触发。[请求大小与结果](../ai-gateway-request-log-detail-patch.zh-CN.md#转发前压缩v1084) · [验证与交付](../releases/v1.0.84.md)
+
+V1.0.83 · TC-006 / TC-007 / TC-015。此版本首次提供[轮末压缩](../releases/v1.0.83.md#使用与验收)。明确的[请求过大](../ai-gateway-request-log-detail-patch.zh-CN.md#大请求与上游超限v1083)不再按地址缺少版本号重发。
+
+<details>
+<summary>TC-028 旧版记录（V1.0.74 至 V1.0.82，功能已移除）</summary>
+
+V1.0.82 · TC-028。新项目默认[直接工作](ai-collaboration.md#直接工作与手动编排)，由主对话决定何时并行，画布展示原生子任务。可以逐条消息或手动逐任务[选择 Skill](collaboration-library.md#按次选择-skill)。[验证与交付](../releases/v1.0.82.md)
+
+V1.0.81 · TC-028。[节点对话和失败继续](ai-collaboration.md#节点对话和失败继续)支持直接发送。普通节点正常输出即显示「已完成」，旧版误报可按原执行回执恢复。执行阶段可移除任务及其后续分支。[文件预览](collaboration-library.md#查看成果与版本) · [自测与交付](../releases/v1.0.81.md)
+
+V1.0.80 · TC-028。[日常对话与请求处理](ai-collaboration.md#日常对话与请求处理)按时间组织成员消息，等待回复时可起草下一问。审阅时标出工作目录，命令、文件、权限或问题逐项确认，过期请求不能再提交。汇总可显示完整表格与代码块。[原生适配](remote-sessions.md) · [自测与交付](../releases/v1.0.80.md)
+
+V1.0.79 · TC-028。[节点对话和失败继续](ai-collaboration.md#节点对话和失败继续)支持从画布直接提问、发送补充、改派和继续制作。可写任务后的只读提问会核对原会话的权限。Hub 可将逐页文字保存成可编辑的 PPTX。[确认记忆](collaboration-library.md#记忆来源与更新影响)后，同一版本只显示一份。[交付记录](../releases/v1.0.79.md) · [内部测试](../releases/v1.0.78.md)
+
+V1.0.77 · TC-028。[AI 协作画布](ai-collaboration.md#画布与讨论)支持自由组织节点、讨论、运行中补充和追加分工。[资料与成果](collaboration-library.md)保存技能、已确认决策、任务交付和文件版本，可在本机预览、比较 PPTX 和 DOCX 正文。天工 Work 可选原会话自动执行，CodeBuddy Code CLI 为独立运行端，WorkBuddy 桌面采用人工交接。[交付记录](../releases/v1.0.77.md)
+
+V1.0.76 · TC-028。[AI 协作 2.0](ai-collaboration.md)支持常驻团队、团队模板、跨轮共享规则、成员交流、串行复用、增援及返工复验。Codex 自动执行，WorkBuddy 和天工 Work 采用[人工交接](ai-collaboration.md#联合-workbuddy-和天工-work)。[交付记录](../releases/v1.0.76.md)
+
+V1.0.75 · TC-028。[AI 协作](ai-collaboration.md)在同一项目继续安排任务，分轮保存交付，支持选择复用执行会话、同步短标题、移除节点和可选归档。[交付记录](../releases/v1.0.75.md)
+
+V1.0.74 · TC-028。[AI 协作工作台](ai-collaboration.md)支持本机 Codex 分工、确认后派发、任务依赖图、审批与汇总。用户已确认首版自动分工、会话并行和最终汇总可用。[交付记录](../releases/v1.0.74.md)
+
+</details>
+
 V1.0.73 · TC-006 / TC-007 / TC-023。ChatGPT 只处理已选模型，移除内置目录和启动默认型号。GPT-6.3 Astra 增加持续模式入口，旧版受管默认档位按条件迁移；天才搭档可读写已选型号的能力覆盖。[模型及官方核对](../dynamic-codex-models.zh-CN.md) · [增强启动](codex-startup-repair.md#增强启动与-persistent-modev1073) · [交付记录](../releases/v1.0.73.md)
 
 V1.0.72 · TC-006 / TC-007。未初始化 ChatGPT 或恢复配置后，启动 Hub 会自动还原 `CODEX_API_BASE_URL` 原值，或移除旧版留下的 Hub 地址。 [使用说明](codex-startup-repair.md#hub-启动时同步-chatgpt-地址) · [交付记录](../releases/v1.0.72.md)
@@ -148,6 +185,8 @@ TC-016 视觉呈现共用基线：页面间距/表面/字体/控件见 [桌面�
 
 | 编号 | 功能 | 当前实现与边界 | 专题 |
 | --- | --- | --- | --- |
+| TC-029 | 银河麒麟与统信 UOS 桌面 | 仅桌面 V10 / V20 的 amd64、arm64。压缩包、DEB 和校验文件均标明系统及架构。独立手动 Actions，试用包与实机验收分开记录。 | [平台和配置](kylin-uos.md) · [交付记录](../releases/v1.1.0.md) |
+| TC-028 | AI 协作工作台（V1.0.88 已移除） | 旧项目不再加载或派发，保留数据库、工作目录、成果与原生会话。V1.0.74 至 V1.0.82 的操作说明仅适用于旧版。 | [移除与回退](ai-collaboration.md#移除后的数据与回退) · [旧版资料与成果](collaboration-library.md) · [现有远程会话](remote-sessions.md) |
 | TC-026 | XshellB-MCP | Windows 侧栏「聊天接入」上方；为 ChatGPT / Codex、WorkBuddy、ZCode 接入所选 Xshell 8 标签页，可用 Agent 列出标签页验证接入。支持逐条登记自定义巡检及客户端内确认，默认不写入客户端、不预先自动同意 | [XshellB-MCP](xshellb-mcp.md) |
 | TC-025 | Hub 远程连接与浏览器会话 | Codex／天工、Windows／macOS；默认关闭、确认准备、双向设备配对、隔离会话服务和两套网页布局。浏览器续读原会话，附件独立保留；Windows 本地测试包按 V32 单独登记，双机和 macOS 待验 | [远程连接](remote-connection.md)、[网络](remote-network.md)、[会话](remote-sessions.md)、[网页](remote-web.md) |
 | TC-024 | 天工 AI Gateway 本地账号与会话历史 | V31 增强工作区和新 IM 会话统一使用 `ai-gateway`；接入设置支持只读列表、多选迁入及恢复原归属，旧历史不自动迁移。调整时要求天工完全退出和 IM 释放会话，保留任务、模型、正文及迁移后上下文。当前适配已知 1.0.4，未来新版智能体待验 | [天工会话历史](tiangong-session-history.md) |
@@ -322,7 +361,7 @@ TC-015 关键入口：[URL 与身份](../../src/ai_gateway/config.rs)、[探测/
 ## 当前边界与后续衔接
 
 - 仓库只保留 `main`，当前 `1.0.16` 累计源码及整理已推送 GitHub（`4f3e3a0`），见 [仓库清理记录](../development/repository-cleanup.md)。版本通过完整二开标签及 GitHub Releases 管理，本轮未触发 Actions、标签或 Release；源码、编译、用户验收和发布分别记录，历史包保持原身份。
-- Windows 优先，macOS 次之；Linux 不纳入新增需求。保留上游 Linux 工作流不代表本次开发和验收覆盖 Linux。
+- Windows 优先，macOS 次之。国产桌面仅覆盖 [TC-029](kylin-uos.md) 明确的系统与功能。历史 Linux 工作流保留原用途。
 - `0.4.29-3` 用户反馈 Windows 本地导入正常；后续流程调整、其他站点及安装/升级/卸载待用户验收。`0.4.29-5` 当时只有 macOS 接入源码，未完成 Mac 构建/验收；前版 `v0.4.30-2` 当时已通过 macOS 原生 Actions 构建并交付 universal 包；本版 `v0.4.30-3` 双架构包亦已构建发布，实机导入仍待用户验收。
 - 模型发现与推理调用分开；远端返回模型 ID 不等于证明所有协议和能力可用。导入不发起计费模型测试。
 - Chrome 插件完整兼容、按模型选择 Remote Compact V2、Agent Manager 等研究资料不属于本表已交付功能。用户授权新任务后再更新状态。

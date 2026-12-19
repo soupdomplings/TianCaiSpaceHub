@@ -1,5 +1,5 @@
 //! Whole-database filtering and aggregation. No recent-row sampling.
-use super::{RequestLogStore, RequestLogWrite, try_lock_maintenance};
+use super::{RequestLogStore, RequestLogWrite};
 use rusqlite::{params, params_from_iter, types::Value as SqlValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -155,9 +155,7 @@ impl RequestLogStore {
         filter
             .validate()
             .map_err(|e| rusqlite::Error::InvalidParameterName(e))?;
-        let _maintenance = try_lock_maintenance(&self.inner.maintenance)?;
-        self.flush_pending_writes()?;
-        self.with_conn(|conn|{
+        self.read_snapshot(|conn|{
             let(clause,mut args)=filter.sql();
             let total:i64=conn.query_row(&format!("SELECT COUNT(*) FROM ai_gateway_request_logs l WHERE {clause}"),params_from_iter(args.iter()),|r|r.get(0))?;
             args.push(SqlValue::Integer(if filter.limit==0{50}else{filter.limit.min(200)}as i64));args.push(SqlValue::Integer(filter.offset.min(i64::MAX as usize)as i64));
@@ -175,9 +173,7 @@ impl RequestLogStore {
         filter
             .validate()
             .map_err(|e| rusqlite::Error::InvalidParameterName(e))?;
-        let _maintenance = try_lock_maintenance(&self.inner.maintenance)?;
-        self.flush_pending_writes()?;
-        self.with_conn(|conn|{
+        self.read_snapshot(|conn|{
             let(clause,args)=filter.sql();
             // input_tokens has already been normalised by each upstream adapter.
             // Adding read/write cache columns here would double count Anthropic.

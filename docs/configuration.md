@@ -63,6 +63,7 @@ Do not mix them. `TianCaiSpaceHub` stores IM channel and bridge settings. Codex 
 | --- | --- | --- |
 | NVWA MCP 独立环境/凭据 | `<stem>.nvwa.json`、`<stem>.nvwa.lock`、`<stem>.nvwa-secrets/`；默认 `127.0.0.1:3849`，64 环境/1 MiB；DPAPI/Keychain 存 secret/token/连接凭据/目标前像；普通配置不接受秘密，回退前移除/恢复客户端 | [NVWA MCP](customizations/nvwa-mcp.md) |
 | `aiGateway.codexVisibleModels` | Saved model IDs displayed to Codex; visibility and provider routing are separate | [Dynamic models](dynamic-codex-models.zh-CN.md) |
+| `aiGateway.requestLogMaxMb` | V1.0.87 起默认 1024 MiB，0 关闭；后台服务启动及每 24 小时检查一次。超限删除最早的已结束请求，对应的本地用量统计减少 | [请求日志容量与备份](ai-gateway-request-log-detail-patch.zh-CN.md#查看详情与自动清理v1087) |
 | `aiGateway.codexModelProfiles` | Explicit model capability overrides take priority over inferred family defaults | [Dynamic models](dynamic-codex-models.zh-CN.md) |
 | Provider `compatibility` / `chatDisableReasoning` | `openai_chat` identifies general Chat Completions; disabling reasoning is per provider | [Chat Completions](openai-chat-completions.md) |
 | Reserved providers `workbuddy` / `workbuddy:<entryId>` | 旧 WorkBuddy 专用渠道与多模型条目，独立地址精确选路；排除 Codex、天工、普通模型同步与导入；源码版本 `0.4.30-2` 起支持多条目 | [WorkBuddy](workbuddy.md) |

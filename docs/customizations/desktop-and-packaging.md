@@ -1,20 +1,26 @@
 # 天才空间品牌、桌面行为与交付
 
+[V1.1.0 正式发布](../releases/v1.1.0.md)沿用 Windows x64 与 macOS Universal 的标签构建和更新清单。麒麟 V10 与统信 UOS V20 使用同一版本的手动工作流，四种 DEB 在核验通过后按试用包附加，不进入 Windows 或 macOS 的自动更新清单。
+
+V1.0.89 增加[银河麒麟 V10、统信 UOS V20 桌面试用](kylin-uos.md)。[独立手动工作流](../../.github/workflows/test-linux-deb.yml)按架构构建、按系统分发。下载压缩包、DEB 和独立校验文件都带 `-Kylin-V10-amd64`、`-Kylin-V10-arm64`、`-UOS-V20-amd64` 或 `-UOS-V20-arm64`，不包含龙芯。构建和实机状态见[本批记录](../releases/v1.0.89.md)。
+
 ## Hub 正式版更新
 
 Windows x64 和 macOS 的 Hub 每次启动后在后台自动检查一次更新，也可在「帮助 → 版本与维护 → 检查更新」立即检查。V1.0.69 起取消运行期间每 6 小时的定时检查。只查询 [GitHub Latest Release](https://github.com/soupdomplings/TianCaiSpaceHub/releases/latest) 的平台清单。相同或更旧的版本不提示安装，后台无更新或查询失败保持安静。手动操作显示版本或失败原因。窗口隐藏、最小化或不在前台时，新版提示等回到 Hub 再显示，一次运行内同版本自动提示一次。
 
-提示列出当前版本、新版和最多四条更新说明。点「稍后」或关闭可继续工作。Windows 点「下载并安装」后，Hub 下载并校验 MSI，经正常退出流程停止自身后台，再由系统打开有界面的安装器。更新会暂时断开 Hub 的远程连接，安装是否完成以安装器为准；正常完成页只有主动点击「打开」才启动新版。macOS 点「下载并打开 DMG」后自行退出旧 Hub，拖动新版到「应用程序」覆盖。没有后台强制安装或重启。
+提示列出当前版本、新版和最多四条更新说明。点「稍后」或关闭可继续工作。V1.0.87 起点「后台下载」，主窗口底部显示进度，仍可切换页面、继续工作或收起到托盘。点「取消」立即收起进度栏，无需等待服务器响应。若要重试，在「帮助 → 版本与维护」重新检查更新。
+
+下载和校验通过后，底栏显示「更新已就绪」，此时仍可取消。Windows 点「退出并安装」后，Hub 按正常流程退出自身后台，再由系统打开有界面的 MSI 安装器。请在操作前保存工作，退出会暂时断开远程连接。安装结果以系统安装器为准，成功页只有点「打开」才启动新版。macOS 点「打开 DMG」后自行退出旧 Hub，拖动新版到「应用程序」覆盖。
 
 更新器只接受本仓库同一正式标签下对应平台的 MSI 或 Universal DMG，要求清单的字节数和 SHA-256 都匹配。取消、下载失败或校验失败会丢弃临时文件并保留当前 Hub。系统的安装、签名和权限策略仍适用。Windows 和 macOS 工作流都核对发布标签与 Cargo 版本一致。等两端的包及各自清单都齐全后再设为 Latest；测试 Release 应标记为 Pre-release。现有未带更新入口的版本需先手动覆盖安装一次。
 
-实现：[更新检查、校验与启动](../../src/gui/update.rs)、[帮助入口](../../src/gui/preferences.rs)、[主窗口生命周期](../../src/gui.rs)、[Windows 发布](../../.github/workflows/release-windows.yml) 和 [macOS 发布](../../.github/workflows/release-macos.yml)。沿用 Hub 出站代理和脱敏检查日志，无用户配置格式迁移；可改回旧版应用恢复原行为，已保存的配置无需回退。
+实现：[更新检查和安装](../../src/gui/update.rs)、[可取消的下载及校验](../../src/gui/update/transfer.rs)、[帮助入口](../../src/gui/preferences.rs)、[主窗口生命周期](../../src/gui.rs)、[Windows 发布](../../.github/workflows/release-windows.yml) 和 [macOS 发布](../../.github/workflows/release-macos.yml)。主窗口复用一个进度计时器，取消时立即分离当前任务，后台中断等待中的请求或数据读取。迟到结果不能触发安装或覆盖下一次下载。真正退出会取消未安装的更新。沿用 Hub 出站代理和脱敏检查日志，更新器无配置迁移；切回旧版应用即恢复原行为。[V1.0.87 验证与交付](../releases/v1.0.87.md)
 
 V1.0.69 已移除周期检查计时器，主窗口启动入口调用一次后台检查。Windows GUI 测试目标离线编译及更新器 12 项定向检查通过，release 和 MSI 核验通过，启动后的实际提示由用户验收。[本批包身份与验收](../releases/v1.0.69.md)
 
 Windows GUI 测试构建的 12 项定向检查和 Windows 工作流版本匹配检查通过。V1.0.67 构建时的 Latest 是 V1.0.61，因此当时检查应显示「没有可用更新」。可用 [V1.0.67 Windows 测试包](../releases/v1.0.67.md) 验收 [V1.0.68 正式版](../releases/v1.0.68.md) 的提示、下载及安装。macOS 原生安装同样由用户验收。
 
-实机验收分两步：
+以下为 V1.0.67 至 V1.0.68 的历史验收步骤：
 
 1. 在 V1.0.67 测试版打开「帮助 → 版本与维护 → 检查更新」，核对更新提示显示 V1.0.68。重新打开 Hub 也可以检查前台自动提示。
 2. Windows 点「下载并安装」，等安装器完成后打开 Hub，核对版本及原有设置。macOS 点「下载并打开 DMG」，核对打开的 DMG 版本，退出旧 Hub 后替换并重开。
@@ -204,7 +210,7 @@ Windows MSI 完整交互的新装、major upgrade，以及使用新 ProductCode 
 
 Windows Actions 在 `Build MSI` 后、`Sign MSI` 前新增 `Verify MSI Upgrade Metadata`，只读查询实际 MSI 的 Property/File/Upgrade 表及待打包 EXE，核对 `REINSTALLMODE=emus`、Upgrade 不含语言过滤、三段版本、文件大小和数字/显示版本；同时核对 Dialog/Control/InstallUISequence/ControlEvent/InstallExecuteSequence 表，检查确认→进度→执行顺序、成功退出条件、默认/取消按钮及按钮事件，确保打开动作只来自成功页按钮而未加入自动执行序列。未通过时阻止后续签名/上传，核验脚本不执行安装。用用户反馈对应的前一轮包只读校验，按预期因数字版本 `.0`、缺少 emus 和 Upgrade 语言 `1033` 而失败，证明升级元数据检查能识别该问题，不是安装或新增界面测试。修复包仍需在 Actions 生成后通过实际表校验与用户升级验收。
 
-新开发以 Windows 为先，macOS 为后续优先级，Linux 不纳入。`0.4.30-2` 发布起，版本标签只自动构建 Windows 和 macOS；Linux 历史工作流保留手动入口，macOS 发布不再等待 Linux 清单。不将历史工作流存在解释为新增功能已完成多平台测试。
+常规开发以 Windows 为先，macOS 为后续优先级。自 `0.4.30-2` 起，版本标签只自动构建 Windows 和 macOS；Linux 历史工作流保留手动入口，macOS 发布不等待 Linux 清单。V1.0.89 的国产系统专项另走手动 DEB 测试流程，支持范围以 [TC-029](kylin-uos.md) 为准。
 
 - [Windows 工作流](../../.github/workflows/release-windows.yml)：使用 Cargo 锁文件构建 MSI、便携 ZIP，ZIP 包含导入说明；有签名凭据时签名。
 - [macOS 工作流](../../.github/workflows/release-macos.yml)：DMG、App ZIP；包含 `tiancaispacehub` 协议声明和导入说明，签名前检查 plist 和双架构程序。保留签名/公证流程和无 Developer ID 凭据时的测试包路径。ad-hoc 签名不等于 Developer ID 签名或公证。普通手动分支构建只上传 Actions artifact；标签触发或显式 `workflow_dispatch.release_tag` 对既有完整标签重建可上传对应 Release，重建使用更新后工作流、原标签产品源码，并校验两者身份。

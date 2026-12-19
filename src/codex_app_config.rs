@@ -312,7 +312,7 @@ pub fn configure_codex_app(options: ConfigureCodexAppOptions) -> Result<Configur
 
     let config_path = codex_home.join("config.toml");
     let auth_path = codex_home.join("auth.json");
-    let rebuilding = !config_path.try_exists()?;
+    let rebuilding = !cfg!(target_os = "linux") && !config_path.try_exists()?;
     ensure_managed_backup(&codex_home, &config_path, &auth_path)?;
     chain_log::write_line(format!(
         "[codex_app_config] event=write_config_start path={}",
@@ -569,7 +569,12 @@ pub fn inspect_codex_app_config_for_mode(
     let gui_ok = gui_api_base.configured && gui_api_base.login_issuer_configured;
     let remote_control_switch = inspect_remote_control_switch_in_home(&codex_home);
     let remote_control_ok = remote_control_switch.configured;
-    let configured = config_ok && auth_ok && provider_ok && gui_ok && remote_control_ok;
+    // Linux clients use the managed local provider, without the desktop
+    // environment injection or a remote-control daemon.
+    let configured = config_ok
+        && auth_ok
+        && provider_ok
+        && (cfg!(target_os = "linux") || (gui_ok && remote_control_ok));
     let config_up_to_date =
         configured && managed_gateway_config_is_current(&config_path, &auth_path, backend_url);
 
@@ -658,6 +663,9 @@ fn enable_remote_control_switch_in_home(
     codex_home: &Path,
     preference: Option<RemoteControlPreferenceInput<'_>>,
 ) -> Result<CodexAppRemoteControlSwitchStatus> {
+    if cfg!(target_os = "linux") {
+        return Ok(inspect_remote_control_switch_in_home(codex_home));
+    }
     let _access = crate::codex_access::operation()?;
     let sqlite_dir = codex_home.join(CODEX_APP_SQLITE_DIR);
     std::fs::create_dir_all(&sqlite_dir).with_context(|| {
@@ -693,6 +701,15 @@ fn enable_remote_control_switch_in_home(
 }
 
 fn inspect_remote_control_switch_in_home(codex_home: &Path) -> CodexAppRemoteControlSwitchStatus {
+    if cfg!(target_os = "linux") {
+        return CodexAppRemoteControlSwitchStatus {
+            supported: false,
+            configured: false,
+            feature_name: CODEX_APP_REMOTE_CONTROL_FEATURE.into(),
+            databases: Vec::new(),
+            error: None,
+        };
+    }
     let databases = codex_app_feature_db_paths(codex_home)
         .into_iter()
         .map(|path| inspect_remote_control_switch_db(&path))
@@ -3673,7 +3690,12 @@ fn platform_codexhub_app_support_dir() -> PathBuf {
         .join("CodexHub")
 }
 
-#[cfg(all(not(target_os = "windows"), not(test)))]
+#[cfg(all(target_os = "linux", not(test)))]
+fn platform_codexhub_app_support_dir() -> PathBuf {
+    crate::platform_app_support_config_path().parent().unwrap().to_path_buf()
+}
+
+#[cfg(all(not(any(target_os = "windows", target_os = "linux")), not(test)))]
 fn platform_codexhub_app_support_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -4540,7 +4562,7 @@ mod tests {
         assert!(auth.contains(&format!("\"auth_mode\": \"{LOCAL_AUTH_MODE}\"")));
         assert!(auth.contains("\"OPENAI_API_KEY\": null"));
         assert!(auth.contains("\"account_id\": \"acct_test\""));
-        assert!(report.remote_control_switch.configured);
+        assert_eq!(report.remote_control_switch.configured, !cfg!(target_os = "linux"));
 
         let _ = std::fs::remove_dir_all(codex_home);
     }
@@ -5918,6 +5940,7 @@ base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
         let _ = std::fs::remove_dir_all(codex_home);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn enable_remote_control_switch_updates_existing_disabled_row() {
         let codex_home = unique_temp_dir();
@@ -6027,6 +6050,7 @@ base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
         let _ = std::fs::remove_dir_all(home);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn configure_codex_app_persists_official_remote_control_preference() {
         let codex_home = unique_temp_dir();
@@ -6088,6 +6112,7 @@ base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
         let _ = std::fs::remove_dir_all(codex_home);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn configure_codex_app_enables_app_server_daemon_remote_control() {
         let codex_home = unique_temp_dir();
@@ -6241,6 +6266,43 @@ experimental_bearer_token = "****未配�"
         assert_eq!(active.key, None);
 
         let _ = std::fs::remove_dir_all(codex_home);
+    }
+
+    #[test]
+    fn linux_codex_provider_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_owned();
+        let config = home.join("config.toml");
+        let auth = home.join("auth.json");
+        let url = "http://127.0.0.1:3847/backend-api";
+        let original = r#"model_provider = "test-original"
+model = "custom-model"
+
+[model_providers.test-original]
+name = "custom"
+base_url = "https://custom.example/v1"
+wire_api = "responses"
+"#;
+        std::fs::write(&config, original).unwrap();
+        std::fs::write(&auth, "{}").unwrap();
+        configure_codex_app(test_configure_options(home.clone())).unwrap();
+        let status = inspect_codex_app_config(Some(home.clone()), url);
+        assert!(status.config_ok && status.auth_ok && status.provider_ok);
+        assert!(managed_gateway_config_is_current(&config, &auth, url));
+        #[cfg(target_os = "linux")]
+        {
+            assert!(status.configured && status.config_up_to_date);
+            assert!(!status.gui_api_base.supported);
+            assert!(!status.remote_control_switch.supported);
+            let daemon = home.join(CODEX_APP_SERVER_DAEMON_DIR);
+            assert!(!daemon.join(CODEX_APP_SERVER_DAEMON_SETTINGS).exists());
+            assert!(!home.join(CODEX_APP_SQLITE_DIR).join(CODEX_APP_PRIMARY_DB).exists());
+        }
+        uninstall_codex_app(Some(home), url).unwrap();
+        let restored = std::fs::read_to_string(config).unwrap();
+        assert!(restored.contains("model_provider = \"test-original\""));
+        assert!(restored.contains("[model_providers.test-original]"));
+        assert_eq!(std::fs::read_to_string(auth).unwrap(), "{}");
     }
 
     #[test]

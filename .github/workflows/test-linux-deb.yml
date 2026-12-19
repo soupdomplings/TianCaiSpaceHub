@@ -1,0 +1,57 @@
+name: Linux desktop DEB (Kylin V10 / UOS V20)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Native DEB tests (${{ matrix.arch }})
+    if: github.ref_type == 'branch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Build embedded remote web resources
+        working-directory: web-remote
+        run: |
+          npm ci
+          npm run build
+      - name: Build once on the common ABI, test offline and verify both DEBs
+        id: packages
+        run: bash scripts/linux-deb-ci.sh ${{ matrix.arch }}
+      - name: Upload Kylin V10 desktop
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.packages.outputs.kylin }}
+          path: |
+            target/linux-deb/${{ steps.packages.outputs.kylin }}.deb
+            target/linux-deb/${{ steps.packages.outputs.kylin }}.deb.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Upload UOS V20 desktop
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.packages.outputs.uos }}
+          path: |
+            target/linux-deb/${{ steps.packages.outputs.uos }}.deb
+            target/linux-deb/${{ steps.packages.outputs.uos }}.deb.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

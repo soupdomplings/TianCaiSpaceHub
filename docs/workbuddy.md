@@ -1,5 +1,9 @@
 # WorkBuddy 多模型接入
 
+V1.0.89 在[银河麒麟桌面 V10、统信桌面 UOS V20](customizations/kylin-uos.md)首批开放模型配置。先从所用系统的商店安装可用客户端，再在 Hub 的「WorkBuddy → 模型」中添加并保存模型，重新打开 WorkBuddy 选择自定义模型。此平台不显示一键启动和账号共享入口，商店版本读取配置的实际效果待验收。
+
+V1.0.88 随 [AI 协作工作台](customizations/ai-collaboration.md#移除后的数据与回退)移除 WorkBuddy 任务单交接和 CodeBuddy Code CLI 自动派发。WorkBuddy 的模型接入和账号设置仍可独立使用。
+
 ## 设置上下文大小
 
 在「WorkBuddy → 模型」点击「添加模型」或选择已保存的 Hub 模型，可以在右侧编辑「上下文大小（token）」。新模型初始填入 `272000`，来源已有更小的上下文上限时采用较小值。可以按所选模型的实际能力填写正整数。切换来源、切回草稿或重新读取渠道列表时，手填值会保留在新建草稿里。
@@ -109,7 +113,7 @@ Windows: %USERPROFILE%\\.workbuddy\\models.json
 macOS/Linux: $HOME/.workbuddy/models.json
 ```
 
-也可以用 `WORKBUDDY_CONFIG_PATH` 指定完整路径。数组中的非目标模型与未知字段保留，旧单对象在增加第二个条目时转换为数组。WorkBuddy 地址、本机 Key、上游模型与缓存键由页签维护；实际凭据由后端从最新普通来源渠道取得，页面不显示真实 Key。Linux 路径仅保留历史资料，不纳入本轮新增支持。
+也可以用 `WORKBUDDY_CONFIG_PATH` 指定完整路径，或用 `WORKBUDDY_CONFIG_DIR` 指定模型配置目录。数组中的非目标模型与未知字段保留，旧单对象在增加第二个条目时转换为数组。WorkBuddy 地址、本机 Key、上游模型与缓存键由页签维护；实际凭据由后端从最新普通来源渠道取得，页面不显示真实 Key。麒麟或统信商店版若使用独立目录，以客户端实际使用的文件为准。
 
 备份均与模型文件同目录：`models.json.bak` 保存最近操作前完整文件（原文件不存在时为空数组）；`models.json.before-restore.bak` 保存还原前安全副本；新增 `models.json.tiancaispacehub-backup.json`（元数据版本 `1`）记录目标行、渠道快照与操作后指纹；`models.json.tiancaispacehub.lock` 为协作锁。元数据可能含渠道凭据，旧文件备份也可能含旧版上游 Key，应按私密配置保管，不提交仓库。
 

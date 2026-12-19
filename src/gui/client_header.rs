@@ -36,6 +36,8 @@ impl ClientSettings {
         title.set_foreground_color(theme::theme().ink_primary);
         col.add(&title, 0, SizerFlag::Bottom, panel.from_dip(12));
         let note = StaticText::builder(&panel).with_label(match client {
+            ClientId::Codex if cfg!(target_os = "linux") => "保存模型后，在下方初始化接入。重新打开使用此配置的 Codex CLI 或编辑器即可生效。",
+            ClientId::WorkBuddy if cfg!(target_os = "linux") => "请从系统应用商店安装 WorkBuddy。在「模型」页保存后，重新打开 WorkBuddy 选择对应的自定义模型。",
             ClientId::Codex => "初始化、执行连接与历史维护在这里调整。模型在对应页管理。",
             ClientId::WorkBuddy => "保存模型后在 WorkBuddy 中选择使用。配置恢复在下方有备份时显示；不需要额外开启接入。",
             ClientId::Tiangong => "模型保存后在天工 Work 中选择使用。桌面对话同步和配置恢复在下方管理。",
@@ -259,13 +261,13 @@ impl ClientHeader {
                     SizerFlag::Right | SizerFlag::Bottom,
                     left.from_dip(4),
                 );
-                if matches!(label, "Skill" | "MCP") {
+                if matches!(label, "Skill" | "MCP") || (cfg!(target_os = "linux") && label == "状态概览") {
                     b.hide();
                 }
                 b
             })
             .collect::<Vec<_>>();
-        tabs[0].set_selected(true);
+        tabs[if cfg!(target_os = "linux") { 1 } else { 0 }].set_selected(true);
         left.set_sizer(wrap, true);
         row.add(
             &left,
@@ -287,6 +289,9 @@ impl ClientHeader {
         // Keeping it avoids changing the protected legacy editor service wiring.
         reload.hide();
         row.add(&launch, 0, SizerFlag::AlignCenterVertical, 0);
+        if cfg!(target_os = "linux") {
+            launch.hide();
+        }
         panel.set_sizer(row, true);
         Self {
             panel,

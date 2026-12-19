@@ -38,7 +38,9 @@
 
 ## 模型未配置提示
 
-候选渠道缺失仍由共用 `GatewayError::invalid_model` 返回 `HTTP 422`、`error.type=invalid_model_error`、`error.code=invalid_model`；本轮将正文改为以下说明，其中保留客户端请求的模型 ID。网关正文固定中文，不随 GUI 语言切换；客户端自行显示的 HTTP 状态英文外层不由 Hub 控制。
+V1.0.86 起，ChatGPT / Codex 可从模型页[获取远端列表并保存勾选的型号](../dynamic-codex-models.zh-CN.md#远端模型保存到来源渠道v1086)，同时补齐来源渠道。旧版已选却缺少渠道的型号可重新获取后保存。此修复发生在用户保存时。请求到达网关后仍按启用状态和入口范围选择渠道。
+
+找不到候选渠道时，`GatewayError::invalid_model` 仍返回 `HTTP 422`、`error.type=invalid_model_error`、`error.code=invalid_model`。中文提示中保留客户端请求的模型 ID，外围的 HTTP 状态说明由客户端显示。
 
 > 所选模型「模型ID」不在“大模型接入”的相关模型列表中。请新增大模型厂商，或检查对应厂商的模型列表。
 

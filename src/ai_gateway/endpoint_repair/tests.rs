@@ -179,6 +179,27 @@ fn candidate_preserves_prefix_and_skips_explicit_versions_and_special_urls() {
 }
 
 #[tokio::test]
+async fn large_request_errors_are_preserved_without_a_version_retry() {
+    for (status, body) in [
+        (StatusCode::PAYLOAD_TOO_LARGE, "rejected"),
+        (
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"message":"Request payload too large"}}"#,
+        ),
+    ] {
+        let response = axum::http::Response::builder()
+            .status(status)
+            .body(reqwest::Body::from(body))
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let (retained, retry) = retain_error(reqwest::Response::from(response), deadline).await;
+        assert!(!retry);
+        assert_eq!(retained.status(), status);
+        assert_eq!(retained.text().await.unwrap(), body);
+    }
+}
+
+#[tokio::test]
 async fn json_success_corrects_only_after_fallback_and_updates_memory_and_disk() {
     for (suffix, body) in [
         (

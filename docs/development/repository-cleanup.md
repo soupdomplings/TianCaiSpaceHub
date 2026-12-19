@@ -1,5 +1,11 @@
 # 仓库文档与分支清理记录
 
+## 2026-12-19 · V1.0.88 移除 AI 协作工作台
+
+根据用户要求，对照 V1.0.87 的输入清单，从源码目录移除 52 个工作台专用文件（含测试）及 11 个空目录。范围为 `src/collaboration/`、`src/gui/collaboration{.rs,/}`、`src/remote_sessions/collaboration{.rs,/}` 和 `src/remote_sessions/tiangong/joint.rs`。共用文件只移除工作台相关改动。回退用源码归档和差异仅留在本机 `target/v1.0.88-remove-20261219/`，不随安装包分发。
+
+历史测试包、协作数据库、原生会话、工作目录和交付文件均保留。处理范围见[数据与回退](../customizations/ai-collaboration.md#移除后的数据与回退)，构建及核验见 [V1.0.88](../releases/v1.0.88.md)。
+
 ## 2026-11-25 · V1.0.62 C++ 桥定向重建
 
 管理要求本批 Windows 顶栏修复不能沿用旧 C++ 桥。收到产品停写及允许 release 的交接后，仅执行 `cargo clean --release -p wxdragon-sys --locked --offline`，Cargo 记录移除 69 项可再生 release 产物（约 1.7 GiB）；随后移除 `target/release/wxdragon_sys_cmake_build/build/` 内旧 `CMakeFiles/wxdragon.dir/src/frame.cpp.obj` 和 `lib/wxdragon.lib` 两项。未清理 debug、其他 wxWidgets 缓存、工具链或历史安装包。
@@ -257,3 +263,7 @@ EasyTier 生命周期／配对、原生会话服务、原生设置页、React �
 ### 文档核对结果
 
 本轮静态核对覆盖 62 份 Markdown 文档和 322 处同仓库链接，未发现缺失目标；`docs/` 中全部 Markdown 已纳入总索引，Markdown 差异检查通过。本轮未运行产品测试、未启动应用，也未重新构建已交付包。
+
+### 2026-12-15 V1.0.81 隔离回归临时目录
+
+删除本轮唯一的浏览器回归项目 `target/browser-smoke/e15e54e824c04d1ebb537ae3fa1b0536`，其中仅含测试服务生成的 1 份售前演示 PPTX。测试结束并确认服务关闭后，核对完整路径位于 `target/browser-smoke` 中，只删除该 PPTX 及两个空目录。其余测试目录、测试包、工具链和运行缓存保留。

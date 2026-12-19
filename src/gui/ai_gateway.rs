@@ -92,6 +92,7 @@ pub(super) enum AiGwActionResult {
     FilterImageGeneration(Result<bool, String>),
     RequestLogging(Result<bool, String>),
     RequestLogDetails(Result<bool, String>),
+    RequestLogLimit(Result<u32, String>),
 }
 
 pub(super) fn save_ai_gw_provider(
@@ -517,6 +518,12 @@ pub(super) fn apply_pending_ai_gw_action(
         AiGwActionResult::RequestLogDetails(Ok(_enabled)) => {}
         AiGwActionResult::RequestLogDetails(Err(err)) => {
             super::show_error(frame, &handles.text.ai_gw_save_failed(&err));
+        }
+        AiGwActionResult::RequestLogLimit(result) => {
+            handles.request_log_limit.finish(result.as_ref().ok().copied());
+            if let Err(err) = result {
+                super::show_error(frame, &handles.text.request_log_limit_failed(&err));
+            }
         }
     }
 }

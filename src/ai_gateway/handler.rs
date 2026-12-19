@@ -684,6 +684,9 @@ pub(crate) async fn handle_responses_pinned(
         | ProviderType::DeepSeekResponses
         | ProviderType::KimiResponses
         | ProviderType::GrokResponses => {
+            let codex_request = scope.is_none() && pin.is_none() && original.is_none();
+            ctx.watch_large_codex_requests =
+                codex_request && gw_config.codex_auto_compact_large_requests;
             if scope.is_none() && pin.is_none() && !filter_image_generation_tool {
                 let default = openai_images::codex_default_model(
                     gw_config.codex_image_model.as_deref(),
@@ -708,7 +711,10 @@ pub(crate) async fn handle_responses_pinned(
                     set_models_etag_header(&mut resp, &models_etag);
                     resp.into_response()
                 }
-                Err(e) => {
+                Err(mut e) => {
+                    if codex_request {
+                        add_codex_request_size_hint(&mut e);
+                    }
                     update_failed_log(&log_context, &e.message);
                     e.into_response()
                 }
@@ -1875,6 +1881,21 @@ fn insert_initial_alpha_search_log(
     }
 }
 
+fn add_codex_request_size_hint(error: &mut GatewayError) {
+    if error.upstream_status == Some(413)
+        || super::endpoint_repair::is_payload_too_large(&error.message)
+        || super::endpoint_repair::is_payload_too_large(&error.code)
+        || error
+            .upstream_error_type
+            .as_deref()
+            .is_some_and(super::endpoint_repair::is_payload_too_large)
+    {
+        error.message.push_str(
+            "\n上游拒绝了过大的请求。请减少本次附件或粘贴内容。如果仍超限，请新建会话并带上必要的摘要。",
+        );
+    }
+}
+
 fn update_failed_log(log_context: &Option<RequestLogContext>, message: &str) {
     let Some(log_context) = log_context else {
         return;
@@ -1957,6 +1978,38 @@ mod tests {
                 }
             ]
         })
+    }
+
+    #[test]
+    fn large_request_hint_preserves_provider_errors_and_ignores_unrelated_failures() {
+        use super::{GatewayError, add_codex_request_size_hint};
+        use axum::http::StatusCode;
+
+        for (status, message, hint) in [
+            (StatusCode::PAYLOAD_TOO_LARGE, "Rejected", true),
+            (StatusCode::BAD_REQUEST, "Request Payload Too Large", true),
+            (
+                StatusCode::BAD_REQUEST,
+                "Failed to read request body",
+                false,
+            ),
+            (StatusCode::BAD_REQUEST, "Response payload too large", false),
+            (StatusCode::BAD_REQUEST, "Context length exceeded", false),
+        ] {
+            let mut error = GatewayError::upstream_provider(
+                status,
+                "test",
+                message,
+                None,
+                Some("original".into()),
+            );
+            add_codex_request_size_hint(&mut error);
+            assert_eq!(error.status, status);
+            assert_eq!(error.upstream_status, Some(status.as_u16()));
+            assert_eq!(error.code, "original");
+            assert!(error.message.starts_with(message));
+            assert_eq!(error.message.contains("减少本次附件"), hint);
+        }
     }
 
     #[test]

@@ -39,11 +39,15 @@ pub(super) fn entries() -> Vec<(PageId, Icon)> {
     );
     rows.extend([
         (PageId::Logs, Icon::Logs),
+        #[cfg(not(target_os = "linux"))]
         (PageId::Assistant, Icon::Chat),
+        #[cfg(not(target_os = "linux"))]
         (PageId::Dumpling, Icon::Mcp),
         #[cfg(windows)]
         (PageId::XshellB, Icon::Mcp),
+        #[cfg(not(target_os = "linux"))]
         (PageId::Chat, Icon::Chat),
+        #[cfg(not(target_os = "linux"))]
         (PageId::Remote, Icon::Hub),
         (PageId::Settings, Icon::Settings),
         (PageId::Help, Icon::Help),

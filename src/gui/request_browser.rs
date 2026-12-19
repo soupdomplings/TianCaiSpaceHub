@@ -1,7 +1,7 @@
 use super::controls::Button;
 use super::request_view::{RequestView, fit_columns};
 use super::{
-    api::{ApiClient, RequestLogDetail},
+    api::{ApiClient, RequestLogDetailError, RequestLogDetailResponse},
     text::GuiText,
     theme,
 };
@@ -19,6 +19,7 @@ use std::{
 };
 use wxdragon::{prelude::*, timer::Timer};
 type Slot = Arc<Mutex<Option<(u64, Result<Value, String>)>>>;
+type DetailSlot = Arc<Mutex<Option<Result<RequestLogDetailResponse, RequestLogDetailError>>>>;
 #[derive(Clone)]
 pub(super) struct RequestBrowser {
     pub page: Panel,
@@ -171,7 +172,7 @@ impl RequestBrowser {
             v.filter.borrow_mut().offset += 50;
             v.refresh();
         });
-        let detail: Arc<Mutex<Option<Result<RequestLogDetail, String>>>> = Default::default();
+        let detail = DetailSlot::default();
         let detail_busy = Arc::new(AtomicBool::new(false));
         let (rows, worker_api, slot, in_flight) = (
             view.rows.clone(),
@@ -192,10 +193,7 @@ impl RequestBrowser {
             }
             let (api, slot) = (worker_api.clone(), slot.clone());
             std::thread::spawn(move || {
-                let result = api.get_with_timeout(
-                    &format!("/ai-gateway/request-logs/{id}"),
-                    Duration::from_secs(15),
-                );
+                let result = api.ai_gateway_request_log_detail(id);
                 if let Ok(mut s) = slot.lock() {
                     *s = Some(result);
                 }
@@ -223,8 +221,14 @@ impl RequestBrowser {
             if let Some(result) = result {
                 detail_busy.store(false, Ordering::SeqCst);
                 match result {
-                    Ok(detail) => super::request_log_detail::show(&frame, text, &detail),
-                    Err(error) => super::show_error(&frame, &error),
+                    Ok(response) => super::request_log_detail::show(&frame, text, &response.log),
+                    Err(RequestLogDetailError::Missing(message)) => {
+                        super::show_info(&v.page, message);
+                        v.refresh();
+                    }
+                    Err(RequestLogDetailError::Other(error)) => {
+                        super::show_error(&v.page, &text.request_log_detail_failed(&error));
+                    }
                 }
             }
             if v.active.get()
@@ -456,4 +460,90 @@ fn boolean(value: &Value) -> String {
         .as_bool()
         .map(|v| if v { "是" } else { "否" }.into())
         .unwrap_or("—".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ApiClient, GuiText, RequestLogDetailError};
+    use crate::{ai_gateway::request_log::RequestLogRecord, gui::text::GuiLocale};
+    use axum::{Json, Router, http::StatusCode, routing::get};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn request_browser_detail_loads_summaries_bodies_and_reports_cleared_records() {
+        let (directory, state) = crate::remote_sessions::test_state();
+        let store = state.ai_gateway_request_logs.clone();
+        assert!(store.db_path().starts_with(directory.path()));
+        let mut record = RequestLogRecord {
+            request_id: "summary".into(),
+            model: "test-model".into(),
+            stream: true,
+            channel: "test-channel".into(),
+            provider_type: "responses".into(),
+            status: "completed".into(),
+            usage: Default::default(),
+            cost_usd: None,
+            latency_ms: Some(123),
+            ttft_ms: None,
+            created_at_ms: 1_700_000_000_000,
+            error_message: None,
+            request_headers_json: None,
+            request_json: None,
+            upstream_request_body_bytes: Some(100),
+            upstream_request_headers_json: None,
+            upstream_request_json: None,
+            upstream_response_sse: None,
+            response_json: None,
+        };
+        let summary_id = store.insert_record(&record).unwrap();
+        record.request_id = "detail".into();
+        record.request_json = Some(r#"{"input":"test"}"#.into());
+        record.upstream_request_json = Some(r#"{"model":"test-model"}"#.into());
+        record.response_json = Some(r#"{"status":"completed"}"#.into());
+        let detail_id = store.insert_record(&record).unwrap();
+
+        let app = Router::new()
+            .nest("/ai-gateway", crate::ai_gateway::router())
+            .route(
+                "/ai-gateway/request-logs/-1",
+                get(|| async { (StatusCode::NOT_FOUND, Json(json!({"error":"wrong route"}))) }),
+            )
+            .route(
+                "/ai-gateway/request-logs/-2",
+                get(|| async { Json(json!({"log":{}})) }),
+            )
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::task::spawn_blocking(move || {
+            let api = ApiClient::new(url, GuiText::new(GuiLocale::ZhCn));
+            let summary = api.ai_gateway_request_log_detail(summary_id).unwrap().log;
+            assert_eq!(summary.summary.id, summary_id);
+            assert_eq!(summary.summary.latency_ms, Some(123));
+            assert_eq!(summary.summary.upstream_request_body_bytes, Some(100));
+            assert!(summary.request_json.is_none() && summary.response_json.is_none());
+
+            let detail = api.ai_gateway_request_log_detail(detail_id).unwrap().log;
+            assert_eq!(detail.summary.id, detail_id);
+            assert_eq!(detail.request_json, record.request_json);
+            assert_eq!(detail.upstream_request_json, record.upstream_request_json);
+            assert_eq!(detail.response_json, record.response_json);
+
+            store.delete_all().unwrap();
+            assert!(matches!(
+                api.ai_gateway_request_log_detail(detail_id),
+                Err(RequestLogDetailError::Missing(_))
+            ));
+            for id in [-1, -2] {
+                assert!(matches!(
+                    api.ai_gateway_request_log_detail(id),
+                    Err(RequestLogDetailError::Other(_))
+                ));
+            }
+        })
+        .await
+        .unwrap();
+        server.abort();
+    }
 }

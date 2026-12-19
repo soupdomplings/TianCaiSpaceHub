@@ -1,0 +1,30 @@
+#!/bin/sh
+# dpkg also invokes preinst during rollback; never block recovery or removal.
+set -eu
+case "${1:-}" in
+    install|upgrade) ;;
+    *) exit 0 ;;
+esac
+
+unset ID VERSION_ID NAME PRETTY_NAME VARIANT_ID VARIANT VERSION VERSION_US
+if [ -r /etc/os-release ]; then
+    . /etc/os-release
+elif [ -r /usr/lib/os-release ]; then
+    . /usr/lib/os-release
+fi
+
+target='@SYSTEM@'
+arch='@ARCH@'
+version=${VERSION_ID:-}
+case "$target:${ID:-}:${version#[Vv]}" in
+    Kylin-V10:kylin:10|Kylin-V10:kylin:10.[0-9]*) ;;
+    UOS-V20:uos:20|UOS-V20:uos:20.[0-9]*) ;;
+    *) echo "TianCaiSpaceHub: 请使用与系统匹配的安装包。本包适用于 $target。" >&2; exit 1 ;;
+esac
+case "${NAME:-} ${PRETTY_NAME:-} ${VARIANT_ID:-} ${VARIANT:-} ${VERSION:-} ${VERSION_US:-}" in
+    *[Ss][Ee][Rr][Vv][Ee][Rr]*|*服务器*) echo "TianCaiSpaceHub: 本包仅适用于桌面版。" >&2; exit 1 ;;
+esac
+case "$arch:$(dpkg --print-architecture):$(uname -m)" in
+    amd64:amd64:x86_64|arm64:arm64:aarch64) ;;
+    *) echo "TianCaiSpaceHub: 本包适用于 $arch 原生架构。" >&2; exit 1 ;;
+esac

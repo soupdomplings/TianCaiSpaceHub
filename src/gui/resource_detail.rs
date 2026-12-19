@@ -420,7 +420,9 @@ pub(super) fn open_directory(path: &std::path::Path) -> Result<(), String> {
         .spawn();
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open").arg(&directory).spawn();
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    let result = std::process::Command::new("xdg-open").arg(&directory).spawn();
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let result: std::io::Result<std::process::Child> =
         Err(std::io::Error::other("unsupported platform"));
     result

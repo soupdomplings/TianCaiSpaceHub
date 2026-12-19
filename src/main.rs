@@ -30,6 +30,8 @@ mod gui;
 mod im;
 mod im_runtime;
 mod local_assistance;
+#[cfg(any(test, target_os = "linux"))]
+mod linux_desktop;
 mod assistant;
 mod nvwa;
 mod outbound_http;
@@ -240,10 +242,10 @@ async fn run_daemon(config_path: PathBuf, config: AppConfig) -> anyhow::Result<(
     );
     // Recover only Hub-owned temporary sessions, before accepting new work.
     // Persistent Server binaries and saved client configuration are separate.
-    if let Err(error) = local_assistance::recover_runs(&state.config_path) {
+    if !cfg!(target_os = "linux") && let Err(error) = local_assistance::recover_runs(&state.config_path) {
         tracing::warn!(error = %error, "天工协助临时内容待清理");
     }
-    if let Err(error) = assistant::recover_runs(&state.config_path).await {
+    if !cfg!(target_os = "linux") && let Err(error) = assistant::recover_runs(&state.config_path).await {
         tracing::warn!(error = %error, "天才搭档临时内容待清理");
     }
     {
@@ -273,9 +275,13 @@ async fn run_daemon(config_path: PathBuf, config: AppConfig) -> anyhow::Result<(
         .with_context(|| format!("invalid bind address `{bind}`"))?;
     tracing::info!(target: "codexhub::startup", addr = %addr, "binding local service");
     let listener = bind_service_listener(addr).await?;
-    let assistant_supervisor = tokio::spawn(assistant::run(state.clone()));
+    let assistant_supervisor = (!cfg!(target_os = "linux"))
+        .then(|| tokio::spawn(assistant::run(state.clone())));
     let remote_state = state.clone();
     let remote_startup = tokio::spawn(async move {
+        if cfg!(target_os = "linux") {
+            return;
+        }
         if let Err(error) = remote_network::startup(remote_state.clone()).await {
             remote_state
                 .push_event("warn", "remote_network_startup_failed", error.to_string())
@@ -292,6 +298,9 @@ async fn run_daemon(config_path: PathBuf, config: AppConfig) -> anyhow::Result<(
     let backend_url = state.config.lock().await.remote_control_base_url();
     let environment_state = state.clone();
     tokio::spawn(async move {
+        if cfg!(target_os = "linux") {
+            return;
+        }
         tracing::info!(target: "codexhub::startup", "starting Codex App environment synchronization");
         let result = tokio::task::spawn_blocking(move || {
             tracing::info!(target: "codexhub::startup", "Codex App environment synchronization entered blocking worker");
@@ -343,7 +352,13 @@ async fn run_daemon(config_path: PathBuf, config: AppConfig) -> anyhow::Result<(
             }
         }
     });
+    #[cfg(not(target_os = "linux"))]
     tokio::spawn(run_daemon_startup_tasks(state.clone()));
+    tokio::spawn(ai_gateway::request_log::retention::monitor(
+        state.clone(),
+        server_shutdown_rx.clone(),
+    ));
+    #[cfg(not(target_os = "linux"))]
     tokio::spawn(gmclaw_runtime::run_connection_monitor(
         state.clone(),
         server_shutdown_rx.clone(),
@@ -351,6 +366,9 @@ async fn run_daemon(config_path: PathBuf, config: AppConfig) -> anyhow::Result<(
     let nvwa_state = state.clone();
     let nvwa_shutdown = server_shutdown_rx.clone();
     let mut nvwa_task = tokio::spawn(async move {
+        if cfg!(target_os = "linux") {
+            return;
+        }
         match nvwa::NvwaService::new(&nvwa_state.config_path, nvwa_state.clone()) {
             Ok(service) => {
                 if service.serve(nvwa_shutdown).await.is_err() {
@@ -392,6 +410,9 @@ async fn run_daemon(config_path: PathBuf, config: AppConfig) -> anyhow::Result<(
         let _ = shutdown_task_tx.send(true);
         remote_startup.abort();
         let _ = remote_startup.await;
+        if cfg!(target_os = "linux") {
+            return;
+        }
         remote_network::shutdown(&shutdown_state).await;
         let (_, assistance) = tokio::join!(
             assistant::shutdown_and_cleanup(&shutdown_state),
@@ -410,7 +431,9 @@ async fn run_daemon(config_path: PathBuf, config: AppConfig) -> anyhow::Result<(
         let _ = state.request_shutdown().await;
     }
     let _ = shutdown_task.await;
-    assistant_supervisor.abort();
+    if let Some(supervisor) = assistant_supervisor {
+        supervisor.abort();
+    }
     crate::desktop::mcp_bridge::shutdown().await;
     if tokio::time::timeout(Duration::from_millis(1200), &mut nvwa_task)
         .await
@@ -439,6 +462,7 @@ async fn run_daemon(config_path: PathBuf, config: AppConfig) -> anyhow::Result<(
         }
     }
     primary_result?;
+    #[cfg(not(target_os = "linux"))]
     match vscode_extension_patch::restore_remote_control() {
         Ok(report) => {
             tracing::info!(
@@ -603,7 +627,12 @@ fn platform_app_support_config_path() -> PathBuf {
     base.join("CodexHub").join("config.toml")
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn platform_app_support_config_path() -> PathBuf {
+    linux_desktop::config_path(env::var_os("HOME"), env::var_os("XDG_CONFIG_HOME"))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn platform_app_support_config_path() -> PathBuf {
     let base = env::var_os("HOME")
         .map(PathBuf::from)

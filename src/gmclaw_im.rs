@@ -1405,6 +1405,7 @@ mod tests {
                 PathBuf::from(":memory:"),
             ),
             ai_gateway_routing: Mutex::new(Default::default()),
+            ai_gateway_compaction: Default::default(),
             persisted: Mutex::new(Default::default()),
             runtime: Mutex::new(Default::default()),
             gmclaw_im: GmClawImState::default(),

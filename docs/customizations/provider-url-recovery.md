@@ -5,6 +5,8 @@
 
 ## 当前行为
 
+V1.0.83 起，收到 HTTP 413 或在保留的错误体中识别到明确的请求过大提示时，[地址修正](../../src/ai_gateway/endpoint_repair.rs)直接返回原错误，不补 `/v1` 重发同一份请求。普通 Codex Responses 请求另附[上游超限处理建议](../ai-gateway-request-log-detail-patch.zh-CN.md#大请求与上游超限v1083)。其他可重放错误沿用以下规则。
+
 普通 API 渠道保存时只清理首尾空白和末尾 `/`，不再凭地址外形直接补 `/v1`。请求先使用用户填写的 Base URL，加上协议对应的 `/responses`、`/chat/completions` 或 `/messages`。例如填写 `https://example.invalid/proxy`，先请求 `/proxy/responses`；明确返回 HTTP 失败后，再尝试一次同源的 `/proxy/v1/responses`。
 
 补版本的请求沿用同一模型、请求体、鉴权与协议，不切换提供商。补版本成功并确认是对应协议的有效结果，才保存该渠道的 `/v1` 地址；后续请求直接使用保存后的地址。两次都失败，保留原地址、原 HTTP 状态和错误正文。原地址成功时只请求一次；连接超时、响应状态未知、请求体无法重放或已开始的成功流，不额外换路径重放。原有传输重试和 WorkBuddy/天工 502/503 同地址重试保留，补版本至多额外一次。

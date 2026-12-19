@@ -1254,6 +1254,7 @@ where
 }
 
 /// Read-only location for the installed model adapter. Does not launch a client.
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn model_archive(config: &GmClawBridgeConfig) -> Result<PathBuf> {
     let executable = config
         .desktop_path
@@ -1272,12 +1273,12 @@ pub(crate) fn model_archive(config: &GmClawBridgeConfig) -> Result<PathBuf> {
         .and_then(Path::parent)
         .context("天工安装位置无效")?
         .join("Resources");
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let resources = {
-        let _ = executable;
-        anyhow::bail!("当前平台不支持天工内置模型")
-    };
     Ok(resources.join("app.asar"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn model_archive(_: &GmClawBridgeConfig) -> Result<PathBuf> {
+    anyhow::bail!("当前平台不支持天工内置模型")
 }
 
 fn resolve_executable(path: &Path) -> Option<PathBuf> {

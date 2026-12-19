@@ -6,6 +6,8 @@ use axum::http::{HeaderMap, HeaderName};
 pub struct GatewayContext {
     pub(super) config_state: Option<std::sync::Weak<crate::app_state::AppState>>,
     pub(super) upstream_deadline: Option<tokio::time::Instant>,
+    // Enabled by the plain Codex Responses route only, never by a request header.
+    pub(super) watch_large_codex_requests: bool,
     pub request_id: String,
     pub activity_id: Option<String>,
     pub session_id: Option<String>,
@@ -109,6 +111,7 @@ impl GatewayContext {
         Self {
             config_state: None,
             upstream_deadline: None,
+            watch_large_codex_requests: false,
             request_id,
             activity_id: get_header(headers, crate::desktop::activity::INTERNAL_HEADER),
             session_id: session_id.or(metadata_session_id),

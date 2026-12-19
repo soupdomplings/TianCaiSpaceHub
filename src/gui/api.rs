@@ -9,7 +9,7 @@ use crate::codex_app_config::{ContextSettings, ContextSettingsRequest, ContextSe
 use crate::config::{AppConfig, LocalConnectionMode};
 use crate::daemon_process::DaemonIdentity;
 
-use super::text::GuiText;
+use super::text::{GuiLocale, GuiText};
 use super::{
     GUI_ACTION_TIMEOUT, GUI_CODEX_ENHANCED_PREFLIGHT_TIMEOUT, GUI_CONFIG_TIMEOUT,
     GUI_CONNECT_TIMEOUT, GUI_STATUS_TIMEOUT,
@@ -44,6 +44,21 @@ pub(super) enum ModelListRefresh {
 pub(super) enum EnhancedLaunchError {
     CdpStartTimeout(String),
     Other(String),
+}
+
+#[derive(Debug)]
+pub(super) enum RequestLogDetailError {
+    Missing(&'static str),
+    Other(String),
+}
+
+impl std::fmt::Display for RequestLogDetailError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(message) => f.write_str(message),
+            Self::Other(error) => f.write_str(error),
+        }
+    }
 }
 
 impl EnhancedLaunchError {
@@ -593,11 +608,31 @@ impl ApiClient {
     pub(super) fn ai_gateway_request_log_detail(
         &self,
         id: i64,
-    ) -> Result<RequestLogDetailResponse, String> {
-        self.get_with_timeout(
-            &format!("/ai-gateway/request-logs/{id}"),
-            GUI_CONFIG_TIMEOUT,
-        )
+    ) -> Result<RequestLogDetailResponse, RequestLogDetailError> {
+        use RequestLogDetailError::{Missing, Other};
+
+        let path = format!("/ai-gateway/request-logs/{id}");
+        let response = self
+            .send_request(
+                self.http.get(self.url(&path)).timeout(GUI_CONFIG_TIMEOUT),
+                false,
+            )
+            .map_err(Other)?;
+        let status = response.status();
+        let body = response.text().map_err(|error| Other(error.to_string()))?;
+        if status == reqwest::StatusCode::NOT_FOUND
+            && serde_json::from_str::<Value>(&body)
+                .is_ok_and(|value| value["error"] == "request log not found")
+        {
+            return Err(Missing(match self.text.locale {
+                GuiLocale::ZhCn => "这条请求日志已不存在，可能已被清理。",
+                GuiLocale::EnUs => "This request log no longer exists. It may have been cleared.",
+            }));
+        }
+        if !status.is_success() {
+            return Err(Other(format!("HTTP {status}: {body}")));
+        }
+        self.parse_response(&path, &body).map_err(Other)
     }
 
     pub(super) fn ai_gateway_clear_old_request_logs(

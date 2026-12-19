@@ -83,16 +83,22 @@ impl InlineLogin {
             WebViewBackend::WebKit
         };
         let Some(view) = WebView::try_private(&self.host, backend) else {
-            self.show_error("登录组件不可用。Windows 请安装或修复 Microsoft Edge WebView2 Runtime，再点击重新加载登录页。");
+            self.show_error(if cfg!(target_os = "linux") {
+                "内置登录组件不可用。请点击「返回」，选择「在浏览器中登录」。"
+            } else {
+                "登录组件不可用。Windows 请安装或修复 Microsoft Edge WebView2 Runtime，再点击重新加载登录页。"
+            });
             return;
         };
         view.enable_access_to_dev_tools(false);
         view.enable_context_menu(false);
         if !view.add_script_message_handler("TianCaiLogin") {
             view.destroy();
-            self.show_error(
-                "无法建立安全登录通道，请重新加载登录页；仍失败时请修复 WebView2 Runtime。",
-            );
+            self.show_error(if cfg!(target_os = "linux") {
+                "无法建立安全登录通道。请点击「返回」，选择「在浏览器中登录」。"
+            } else {
+                "无法建立安全登录通道，请重新加载登录页；仍失败时请修复 WebView2 Runtime。"
+            });
             return;
         }
         let nonce = uuid::Uuid::new_v4().to_string();
@@ -102,9 +108,11 @@ impl InlineLogin {
         if !view.add_user_script(&script, WebViewUserScriptInjectionTime::AtDocumentStart) {
             view.remove_script_message_handler("TianCaiLogin");
             view.destroy();
-            self.show_error(
-                "无法准备登录回传，请重新加载登录页；仍失败时请修复 WebView2 Runtime。",
-            );
+            self.show_error(if cfg!(target_os = "linux") {
+                "无法从内置登录页获取登录结果。请点击「返回」，选择「在浏览器中登录」。"
+            } else {
+                "无法准备登录回传，请重新加载登录页；仍失败时请修复 WebView2 Runtime。"
+            });
             return;
         }
         let (result, origin) = (self.session.clone(), self.origin);
@@ -141,7 +149,11 @@ impl InlineLogin {
         let page = self.page;
         let retry = self.retry;
         view.on_error(move |_| {
-            status.set_label("登录页未能加载，请检查网络或代理后重新加载。若一直为空白，请修复 WebView2 Runtime。");
+            status.set_label(if cfg!(target_os = "linux") {
+                "登录页未能加载，请检查网络或代理后重试，也可点击「返回」，选择「在浏览器中登录」。"
+            } else {
+                "登录页未能加载，请检查网络或代理后重新加载。若一直为空白，请修复 WebView2 Runtime。"
+            });
             status.set_foreground_color(theme::theme().error);
             status.wrap(page.from_dip(520));
             retry.enable(true);

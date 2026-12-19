@@ -5,6 +5,7 @@ use super::{
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     rc::Rc,
 };
 use wxdragon::prelude::*;
@@ -18,6 +19,9 @@ pub(super) struct ChannelModels {
     list: CheckListBox,
     groups: Rc<RefCell<Vec<Vec<String>>>>,
     selected: Rc<RefCell<Vec<String>>>,
+    // The selection is global, but a newly checked remote ID belongs to the
+    // channel that supplied it, even after switching channels or filtering.
+    origins: Rc<RefCell<BTreeMap<String, String>>>,
     rendered_group: Rc<Cell<Option<u32>>>,
     changed: Rc<RefCell<Option<Rc<dyn Fn(Vec<String>)>>>>,
 }
@@ -51,8 +55,10 @@ fn codex_discovery_is_visible_and_deletion_is_staged_without_filtering_other_mod
         picker.list.check(0, true);
         picker.toggle_visible(0);
         assert_eq!(picker.selected_models(), ["orphan", "saved", "new-b"]);
+        assert_eq!(picker.selected_origins()["new-b"], "合成渠道");
         picker.list.check(0, false);
         picker.toggle_visible(0);
+        assert!(picker.selected_origins().is_empty());
         picker.search.change_value("");
         picker.render();
         picker.remove_model("orphan"); // Missing from the source, still removable.
@@ -104,6 +110,7 @@ impl ChannelModels {
             list,
             groups: Default::default(),
             selected: Default::default(),
+            origins: Default::default(),
             rendered_group: Default::default(),
             changed: Default::default(),
         };
@@ -145,6 +152,7 @@ impl ChannelModels {
         }
     }
     pub fn remove_model(&self, model: &str) {
+        self.origins.borrow_mut().remove(&model.to_ascii_lowercase());
         self.selected
             .borrow_mut()
             .retain(|m| !m.eq_ignore_ascii_case(model));
@@ -170,6 +178,7 @@ impl ChannelModels {
     pub fn update(&self, groups: Vec<Vec<String>>, selected: Option<&[String]>) {
         if let Some(selected) = selected {
             *self.selected.borrow_mut() = selected.to_vec();
+            self.origins.borrow_mut().clear();
         }
         let initialize = selected.is_some();
         if !initialize
@@ -199,11 +208,18 @@ impl ChannelModels {
     }
     pub fn replace_selected_models(&self, models: &[String]) {
         *self.selected.borrow_mut() = models.to_vec();
+        self.origins.borrow_mut().clear();
         self.render();
         self.notify_changed();
     }
     pub fn selected_models(&self) -> Vec<String> {
         self.selected.borrow().clone()
+    }
+    pub fn selected_origins(&self) -> BTreeMap<String, String> {
+        self.origins.borrow().clone()
+    }
+    pub fn has_pending_checks(&self) -> bool {
+        !self.origins.borrow().is_empty()
     }
     pub fn enable(&self, enabled: bool) {
         let has_channel = self.channel.get_selection().is_some();
@@ -218,10 +234,14 @@ impl ChannelModels {
         {
             let mut selected = self.selected.borrow_mut();
             if self.list.is_checked(index) {
+                if let Some(channel) = self.channel.get_string_selection() {
+                    self.origins.borrow_mut().insert(name.to_ascii_lowercase(), channel);
+                }
                 if !selected.iter().any(|m| m.eq_ignore_ascii_case(&name)) {
                     selected.push(name);
                 }
             } else {
+                self.origins.borrow_mut().remove(&name.to_ascii_lowercase());
                 selected.retain(|m| !m.eq_ignore_ascii_case(&name));
             }
         }
@@ -301,6 +321,8 @@ fn direct_checks_from_empty_survive_channel_switch_save_and_reopen() {
         assert!(picker.list.is_checked(1));
         picker.list.check(0, true); // beta in the second channel
         picker.toggle_visible(0);
+        assert_eq!(picker.selected_origins()["shared"], "one");
+        assert_eq!(picker.selected_origins()["beta"], "two");
         assert!(super::codex_tab::prepare_visible_models(
             &mut config.ai_gateway, picker.selected_models(), Some(Vec::new())
         ).unwrap());

@@ -1,5 +1,42 @@
 # TianCaiSpaceHub 文档总入口
 
+[V1.1.0 发布与下载核验](releases/v1.1.0.md) · [银河麒麟 V10 / 统信 UOS V20 选包和使用](customizations/kylin-uos.md)
+
+[V1.0.89 国产桌面适配与构建状态](releases/v1.0.89.md) · [银河麒麟 V10 / 统信 UOS V20 选包和使用](customizations/kylin-uos.md)
+
+[V1.0.88 Windows 测试交付](releases/v1.0.88.md) · [移除 AI 协作后的历史项目与文件](customizations/ai-collaboration.md#移除后的数据与回退)
+
+[V1.0.87 Windows 测试交付](releases/v1.0.87.md) · [请求日志双击与容量清理](ai-gateway-request-log-detail-patch.zh-CN.md#查看详情与自动清理v1087) · [后台下载、取消与安装](customizations/desktop-and-packaging.md#hub-正式版更新)
+
+[V1.0.86 ChatGPT 远端模型保存修复](releases/v1.0.86.md) · [补齐渠道并处理已选模型的 422 错误](dynamic-codex-models.zh-CN.md#远端模型保存到来源渠道v1086)
+
+[V1.0.85 ChatGPT 大请求压缩与上游实测](releases/v1.0.85.md) · [同一轮内何时触发](dynamic-codex-models.zh-CN.md#大请求自动压缩v1085) · [识别压缩方式和实际发送大小](ai-gateway-request-log-detail-patch.zh-CN.md#转发前压缩v1085)
+
+[V1.0.84 ChatGPT 请求转发前压缩](releases/v1.0.84.md) · [80 MB 开关与适用范围](dynamic-codex-models.zh-CN.md#大请求自动压缩v1084) · [查看实际请求大小](ai-gateway-request-log-detail-patch.zh-CN.md#转发前压缩v1084)
+
+[V1.0.83 轮末压缩历史交付](releases/v1.0.83.md) · [超限提示和处理](ai-gateway-request-log-detail-patch.zh-CN.md#大请求与上游超限v1083)
+
+<details>
+<summary>AI 协作旧版记录（V1.0.74 至 V1.0.82，功能已移除）</summary>
+
+[V1.0.82 AI 协作直接工作](releases/v1.0.82.md) · [主对话与手动编排](customizations/ai-collaboration.md#直接工作与手动编排) · [按次选择 Skill](customizations/collaboration-library.md#按次选择-skill)
+
+[V1.0.81 节点状态、直接发送与任务移除](releases/v1.0.81.md) · [继续任务与恢复旧记录](customizations/ai-collaboration.md#节点对话和失败继续) · [移除范围](customizations/ai-collaboration.md#短标题与移除)
+
+[V1.0.80 日常任务与权限确认](releases/v1.0.80.md) · [从对话到审批](customizations/ai-collaboration.md#日常对话与请求处理)
+
+[V1.0.79 Windows 测试交付](releases/v1.0.79.md) · [节点对话、失败继续与制作 PPTX](customizations/ai-collaboration.md#节点对话和失败继续) · [记忆确认与版本](customizations/collaboration-library.md#记忆来源与更新影响) · [V1.0.78 内部测试记录](releases/v1.0.78.md)。
+
+[V1.0.77 Windows 测试交付](releases/v1.0.77.md) · [协作画布与讨论](customizations/ai-collaboration.md#画布与讨论) · [资料、技能、记忆与成果](customizations/collaboration-library.md) · [跨客户端自动执行](customizations/remote-sessions.md)。
+
+[V1.0.76 Windows 测试交付](releases/v1.0.76.md) · [AI 协作 2.0 团队与任务](customizations/ai-collaboration.md#团队与任务) · [中途增援和返工](customizations/ai-collaboration.md#中途增援和返工) · [WorkBuddy 和天工 Work 交接](customizations/ai-collaboration.md#联合-workbuddy-和天工-work)。
+
+[V1.0.75 Windows 测试交付](releases/v1.0.75.md) · [AI 协作多轮任务、汇总与会话整理](customizations/ai-collaboration.md#在同一项目安排新任务)。
+
+[V1.0.74 Windows 测试交付](releases/v1.0.74.md) · [AI 协作工作台](customizations/ai-collaboration.md) · [桌面入口与画布](development/desktop-visual-system.md#v1074--ai-协作工作台)。在 Hub 审阅分工，用本机多个 Codex 会话执行和汇总。
+
+</details>
+
 [V1.0.73 Windows 和 macOS 正式发布](releases/v1.0.73.md) · [已选模型、Persistent mode 与官方配置核对](dynamic-codex-models.zh-CN.md) · [增强启动迁移](customizations/codex-startup-repair.md#增强启动与-persistent-modev1073)。
 
 [V1.0.72 Windows 测试交付](releases/v1.0.72.md) · [ChatGPT 未初始化时自动撤回 Hub 地址](customizations/codex-startup-repair.md#hub-启动时同步-chatgpt-地址)。
@@ -284,18 +321,19 @@
 
 二开总表描述当前实现，变更记录描述版本演进，专题文档保存细节。下方技术资料同时包含上游已有实现、历史方案和调试记录；文档标题包含“计划”不代表已经实现。发生冲突时，先核对当前代码和用户最新决定，再修正文档，不能用旧方案覆盖现行行为。
 
-当前平台重点为 Windows，macOS 次之，Linux 不纳入新增需求。当前开发与测试分工见 [维护规范](development/documentation.md)；构建成功和历史测试通过不能替代本次用户验收。
+当前平台重点为 Windows，macOS 次之。V1.0.89 首批国产桌面范围仅含银河麒麟 V10、统信 UOS V20 的 amd64 和 arm64。当前开发与测试分工见 [维护规范](development/documentation.md)；构建成功和历史测试通过不能替代本次用户验收。
 
 ## 当前二开专题
 
 | 文档 | 用途与状态 |
 | --- | --- |
+| [银河麒麟与统信 UOS 桌面版](customizations/kylin-uos.md) | TC-029 / V1.0.89：按系统、主版本和架构选择 DEB，配置模型、账户、日志及客户端；[构建与验证进度](releases/v1.0.89.md) |
 | [Dumpling-MCP / NVWA MCP](customizations/nvwa-mcp.md) | TC-014 / v0.4.30-12：紧凑客户端选择与“连接并检测”，自动核对、确认接入/修复并检测；手工检查/刷新/单独上游检测/退出登录入口移除，“⋯”只保留断开、撤销和删除环境。已保存凭据回显、同身份恢复、定向备份与工具摘要保留；实际验证见 v12 交付，本次 Windows 试用用户反馈成功，其他范围及 macOS 另行验收 |
 | [WorkBuddy](workbuddy.md) | 模型多条目接入已预发布；v0.4.30-3：接入页提供显式启动桌面按钮，用户本次反馈该按钮可启动，仅覆盖该次本机操作；其他机器及 macOS 待验收。`/wb` 仍提示不可用，外部任务执行尚未接通 |
 | [接入点用途与隔离](customizations/client-channel-scope.md) | 普通/专用渠道标识、各接入点及同模型条目的精确路由、模型未配置中文指引、保留名称与回滚注意项 |
 | [天工 Work 模型](customizations/gmclaw.md) | v8 移除默认控件，统一管理模型/渠道和按钮；新旧模型与独立路由保留，流式补全推理/工具状态；适配和本地包见 v8，实机待验收 |
 | [天工 Work 外部消息](customizations/gmclaw-im.md) | v8 主 run 收尾/审批、原生任务模型绑定、后台任务与重连/队列保护；旧授权、会话、目录、平台交互和持久关联保留；隔离验证通过，真实 IM/桌面链路待用户验收 |
-| [请求日志详情](ai-gateway-request-log-detail-patch.zh-CN.md) | v0.4.30-3：保留 `stream` 的客户端语义，新增可空 `upstreamStream` 记录实际最终上游请求；天工非流式客户端与上游流式聚合分别展示，旧日志上游模式未知 |
+| [请求日志详情](ai-gateway-request-log-detail-patch.zh-CN.md) | V1.0.87 修复双击查看，新增容量上限、启动及每日清理。保留 `stream` 的客户端语义，`upstreamStream` 记录实际最终上游请求；旧日志上游模式未知 |
 | [OpenAI Chat Completions](openai-chat-completions.md) | 通用兼容渠道与按渠道关闭推理；已实现 |
 | [动态模型](dynamic-codex-models.zh-CN.md) | 手填、远端获取、路由补齐和能力继承；v5 普通/ChatGPT 厂商空列表保存先自动获取，成功继续保存、失败留窗，客户端未配置模型中文指引；本轮状态见 v5 交付，实机待用户验收 |
 | [Codex 启动修复](customizations/codex-startup-repair.md) | TC-007：v7 程序路径与状态库独立检查/修复；可重新绑定当前内置程序，原路径/已知冲突分别备份恢复，Hub 保持运行；实机待用户验收 |

@@ -6,6 +6,8 @@ use std::{
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 
+#[cfg(any(test, target_os = "linux"))]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -42,7 +44,11 @@ impl SecretStore {
         {
             macos::get(&name)
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        {
+            linux::get(&name)
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = name;
             anyhow::bail!("NVWA 系统保护凭据仅支持 Windows 和 macOS")
@@ -67,7 +73,11 @@ impl SecretStore {
         {
             macos::set(&name, value)
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        {
+            linux::set(&name, value)
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = (name, value);
             anyhow::bail!("NVWA 系统保护凭据仅支持 Windows 和 macOS")
@@ -88,7 +98,11 @@ impl SecretStore {
         {
             macos::delete(&name)
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        {
+            linux::delete(&name)
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = name;
             anyhow::bail!("NVWA 系统保护凭据仅支持 Windows 和 macOS")

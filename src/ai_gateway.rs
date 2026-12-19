@@ -15,6 +15,7 @@ pub(crate) mod gmclaw_stream;
 pub mod handler;
 #[allow(dead_code)]
 pub mod ir;
+pub(crate) mod large_request;
 pub mod model;
 pub mod providers;
 pub mod request_log;

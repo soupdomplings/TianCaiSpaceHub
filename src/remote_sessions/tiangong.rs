@@ -478,18 +478,7 @@ pub(super) async fn history(state: &SharedState, scope: &Scope, page: &PageQuery
                 scope,
                 &context,
                 run.clone(),
-                Some(OwnedReply {
-                    row,
-                    text: String::new(),
-                    steps: Vec::new(),
-                    artifacts: Vec::new(),
-                    last_saved: Instant::now(),
-                    persist_to_native: false,
-                    replay_until: baseline,
-                    replaying: baseline > 0,
-                    replay_pending: None,
-                    verified_decisions_through: None,
-                }),
+                Some(OwnedReply::observe(row, baseline)),
             )
             .await?;
         }
@@ -573,6 +562,22 @@ struct OwnedReply {
     replaying: bool,
     replay_pending: Option<(u64, Value)>,
     verified_decisions_through: Option<u64>,
+}
+impl OwnedReply {
+    fn observe(row: i64, baseline: u64) -> Self {
+        Self {
+            row,
+            text: String::new(),
+            steps: Vec::new(),
+            artifacts: Vec::new(),
+            last_saved: Instant::now(),
+            persist_to_native: false,
+            replay_until: baseline,
+            replaying: baseline > 0,
+            replay_pending: None,
+            verified_decisions_through: None,
+        }
+    }
 }
 async fn prepare_turn(
     state: &SharedState,
@@ -680,16 +685,8 @@ async fn prepare_turn(
         context,
         run,
         OwnedReply {
-            row: assistant_row,
-            text: String::new(),
-            steps: Vec::new(),
-            artifacts: Vec::new(),
-            last_saved: Instant::now(),
             persist_to_native: true,
-            replay_until: 0,
-            replaying: false,
-            replay_pending: None,
-            verified_decisions_through: None,
+            ..OwnedReply::observe(assistant_row, 0)
         },
     ))
 }
@@ -747,12 +744,20 @@ async fn observe_run(
     });
     Ok(())
 }
+fn valid_run(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && !matches!(id, "." | "..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 fn validate_run(run: &Value, session: &str, expected: Option<&str>) -> Result<()> {
     ensure!(
-        run["run_id"]
-            .as_str()
-            .is_some_and(|id| !id.is_empty() && expected.is_none_or(|original| id == original))
-            && run["session_id"] == session,
+        run["run_id"].as_str().is_some_and(
+            |id| valid_run(id) && expected.is_none_or(|original| id == original)
+        ) && run["session_id"] == session,
         "天工运行返回的会话标识不一致，未订阅其他任务"
     );
     Ok(())
@@ -924,10 +929,7 @@ async fn process_line(
     // Work 1.1 wraps child frames in the parent's run/session/seq identity.
     // Consume their sequence without treating child text or confirmations as
     // the parent's reply or approval.
-    let child = ["subagent_run_id", "child_session_id"].iter().any(|key| {
-        data.get(*key)
-            .is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
-    });
+    let child = child_frame(&data);
     let kind = if child { "subagent" } else { native_kind };
     if let Some(observed) = owned.as_mut().filter(|o| o.replaying) {
         if seq <= observed.replay_until {
@@ -1058,6 +1060,12 @@ async fn process_line(
         }
     }
     Ok(false)
+}
+fn child_frame(data: &Value) -> bool {
+    ["subagent_run_id", "child_session_id"].iter().any(|key| {
+        data.get(*key)
+            .is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
+    })
 }
 fn checked_event(data: &Value, run: &str, session: &str, after: u64) -> Result<Option<u64>> {
     // Child runs remain distinct. Never approve or append their events to the
@@ -1595,18 +1603,7 @@ mod tests {
         }
     }
     fn observed(row: i64, baseline: u64) -> OwnedReply {
-        OwnedReply {
-            row,
-            text: String::new(),
-            steps: Vec::new(),
-            artifacts: Vec::new(),
-            last_saved: Instant::now(),
-            persist_to_native: false,
-            replay_until: baseline,
-            replaying: baseline > 0,
-            replay_pending: None,
-            verified_decisions_through: None,
-        }
+        OwnedReply::observe(row, baseline)
     }
     #[tokio::test]
     async fn opening_inflight_native_task_does_not_append_old_deltas_or_write_native_rows() {

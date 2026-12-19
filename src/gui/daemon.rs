@@ -774,7 +774,12 @@ pub(super) fn platform_app_support_config_path() -> PathBuf {
     base.join("CodexHub").join("config.toml")
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub(super) fn platform_app_support_config_path() -> PathBuf {
+    crate::platform_app_support_config_path()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub(super) fn platform_app_support_config_path() -> PathBuf {
     let base = env::var_os("HOME")
         .map(PathBuf::from)

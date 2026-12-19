@@ -39,6 +39,8 @@ impl PageId {
     fn visible_destination(self) -> Self {
         match self {
             Self::Client(id) if !id.is_visible() => Self::Overview,
+            Self::Assistant | Self::Remote | Self::Chat | Self::Dumpling
+                if cfg!(target_os = "linux") => Self::Overview,
             _ => self,
         }
     }
@@ -473,6 +475,20 @@ fn place_launcher(host: Panel, button: Button, viewport: bool) {
 mod visibility_tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_desktop_destinations() {
+        let pages: Vec<_> = rail::entries().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(pages, [
+            PageId::Overview, PageId::Sources, PageId::Squad,
+            PageId::Client(ClientId::Codex), PageId::Client(ClientId::WorkBuddy),
+            PageId::Logs, PageId::Settings, PageId::Help,
+        ]);
+        for page in [PageId::Assistant, PageId::Chat, PageId::Remote, PageId::Dumpling] {
+            assert_eq!(page.visible_destination(), PageId::Overview);
+        }
+    }
+
     #[test]
     fn hidden_client_navigation_returns_to_overview() {
         for id in ClientId::ALL {
@@ -485,6 +501,10 @@ mod visibility_tests {
                 }
             );
         }
-        assert_eq!(PageId::Assistant.visible_destination(), PageId::Assistant);
+        assert_eq!(PageId::Assistant.visible_destination(), if cfg!(target_os = "linux") {
+            PageId::Overview
+        } else {
+            PageId::Assistant
+        });
     }
 }

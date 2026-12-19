@@ -151,11 +151,25 @@ pub(super) fn create(
             "在“模型与渠道”添加渠道和模型。ChatGPT / Codex 只需选择模型，Hub 会匹配提供该模型的渠道。",
             PageId::Sources,
         ),
+        #[cfg(not(target_os = "linux"))]
         (
             "天才搭档",
             "启用后可协助配置模型与渠道，并解答 Hub 和小分队使用问题。",
             PageId::Assistant,
         ),
+        #[cfg(target_os = "linux")]
+        (
+            "ChatGPT / Codex",
+            "选择模型后，在「接入设置」初始化，再重新打开 Codex CLI 或编辑器。",
+            PageId::Client(crate::desktop::clients::ClientId::Codex),
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "WorkBuddy",
+            "从系统应用商店安装客户端，保存模型后，在 WorkBuddy 中选择自定义模型。",
+            PageId::Client(crate::desktop::clients::ClientId::WorkBuddy),
+        ),
+        #[cfg(not(target_os = "linux"))]
         (
             "ChatGPT 接入与修复",
             "初始化、增强启动、历史恢复及检查修复集中在 ChatGPT / Codex 的接入设置。",
@@ -279,12 +293,13 @@ fn settings_page(
             Err(e) => super::show_error(&frame, &e),
         }
     });
-    let integration = SettingsCard::new(&page, &top, "启动与集成");
+    let integration = SettingsCard::new(&page, &top, if cfg!(target_os = "linux") { "本地数据" } else { "启动与集成" });
     #[cfg(windows)]
     startup::add(&integration.panel, &integration.body, frame);
     let actions = WrapSizer::builder(Orientation::Horizontal)
         .with_flags(WrapSizerFlag::RemoveLeadingSpaces)
         .build();
+    #[cfg(not(target_os = "linux"))]
     for (register, title) in [(true, "启用网页导入"), (false, "解除网页导入")] {
         let button = Button::builder(&integration.panel)
             .with_label(title)
@@ -308,11 +323,19 @@ fn settings_page(
             }
         });
     }
-    caption(
-        &integration.panel,
-        &integration.body,
-        "允许网站通过已注册的链接把配置导入 Hub。",
-    );
+    if cfg!(target_os = "linux") {
+        caption(&integration.panel, &integration.body, "管理本机 Hub 配置和请求日志。小分队登录凭据保存在系统钥匙环中。");
+        let open = integration.action("打开配置目录", ButtonKind::Secondary);
+        open.on_click(move |_| {
+            let path = super::daemon::daemon_config_path()
+                .unwrap_or_else(super::daemon::app_support_config_path);
+            if let Err(error) = super::resource_detail::open_directory(&path) {
+                super::show_error(&frame, &error);
+            }
+        });
+    } else {
+        caption(&integration.panel, &integration.body, "允许网站通过已注册的链接把配置导入 Hub。");
+    }
     integration
         .body
         .add_sizer(&actions, 0, SizerFlag::Expand, 0);
@@ -365,21 +388,25 @@ fn settings_page(
         ));
         network.panel.layout();
     });
-    let clients = SettingsCard::new(&page, &bottom, "客户端与扩展");
-    caption(
-        &clients.panel,
-        &clients.body,
-        "使用非默认配置目录时，可为对应客户端添加位置。",
-    );
-    let custom = clients.action("添加其他配置位置", ButtonKind::Secondary);
-    let a = api.clone();
-    custom.on_click(move |_| target_editor(&frame, a.clone()));
-    add_recovery(&clients.panel, &clients.body);
+    let clients = SettingsCard::new(&page, &bottom, if cfg!(target_os = "linux") { "客户端接入" } else { "客户端与扩展" });
+    if cfg!(target_os = "linux") {
+        caption(&clients.panel, &clients.body, "ChatGPT / Codex：选择模型并初始化接入。");
+        caption(&clients.panel, &clients.body, "WorkBuddy：保存模型后，在客户端的自定义模型中选择。");
+    } else {
+        caption(&clients.panel, &clients.body, "使用非默认配置目录时，可为对应客户端添加位置。");
+        let custom = clients.action("添加其他配置位置", ButtonKind::Secondary);
+        let a = api.clone();
+        custom.on_click(move |_| target_editor(&frame, a.clone()));
+        add_recovery(&clients.panel, &clients.body);
+    }
     let dumpling = CheckBox::builder(&clients.panel)
         .with_label("显示 Dumpling-MCP 环境管理")
         .with_value(values.dumpling)
         .build();
     dumpling.set_foreground_color(theme::theme().ink_primary);
+    if cfg!(target_os = "linux") {
+        dumpling.hide();
+    }
     dumpling.set_background_color(theme::theme().bg_card);
     clients.body.add(
         &dumpling,

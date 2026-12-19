@@ -119,7 +119,7 @@ impl ClientPage {
         graph.set_background_color(t.bg_app);
         status_sizer.add(&graph, 0, SizerFlag::Expand, 0);
         super::shell::inset_page_content(&status_page, status_sizer);
-        book.add_page(&status_page, "状态概览", true, None);
+        book.add_page(&status_page, "状态概览", !cfg!(target_os = "linux"), None);
         let model_view = super::model_fields::ModelPage::new(&book, id);
         let add = model_view.add;
         add.enable(false);
@@ -132,7 +132,7 @@ impl ClientPage {
             Some(model_view.workspace.fields.clone()),
         );
         let model_host = model_view.legacy_host;
-        book.add_page(&model_view.page, "模型", false, None);
+        book.add_page(&model_view.page, "模型", cfg!(target_os = "linux"), None);
         let hosts = std::array::from_fn::<_, 3, _>(|i| {
             let viewport = ScrolledWindow::builder(&book)
                 .with_style(ScrolledWindowStyle::VScroll)
@@ -157,7 +157,7 @@ impl ClientPage {
                 page.from_dip(18),
             );
         }
-        let workbuddy_share = (id == ClientId::WorkBuddy).then(|| {
+        let workbuddy_share = (id == ClientId::WorkBuddy && !cfg!(target_os = "linux")).then(|| {
             super::workbuddy_share_settings::ShareSettings::new(&hosts[2], frame, api.clone())
         });
         column.add(&book, 1, SizerFlag::Expand, 0);

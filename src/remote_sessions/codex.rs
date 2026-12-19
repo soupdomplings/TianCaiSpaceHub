@@ -469,7 +469,8 @@ pub(super) async fn history(state: &SharedState, scope: &Scope, page: &PageQuery
     {
         let native_status = last["status"].as_str().unwrap_or("unknown");
         let native_turn = last["id"].as_str();
-        if matches!(native_status, "inProgress" | "in_progress" | "running")
+        if (matches!(native_status, "inProgress" | "in_progress" | "running")
+            && !super::types::busy(&status))
             || native_turn == turn_id.as_deref()
         {
             let still_waiting = matches!(native_status, "inProgress" | "in_progress" | "running")
@@ -485,8 +486,10 @@ pub(super) async fn history(state: &SharedState, scope: &Scope, page: &PageQuery
             turn_id = native_turn.map(str::to_owned);
             state
                 .remote_sessions
-                .publish(
+                .publish_codex(
                     scope,
+                    &target,
+                    native_turn,
                     "turn.updated",
                     None,
                     json!({"status":status,"turnId":turn_id}),
@@ -715,6 +718,7 @@ pub(super) async fn send(state: &SharedState, scope: &Scope, input: &TurnRequest
     let turn = response
         .pointer("/turn/id")
         .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
         .context("Codex 未返回执行标识，请刷新核对结果，不会自动重发")
         .map_err(super::unconfirmed)?;
     let reply = json!({"turnId":turn,"status":"running"});
@@ -960,6 +964,11 @@ pub(crate) async fn observe(
         return;
     };
     let params = &message["params"];
+    let turn = params["turnId"]
+        .as_str()
+        .or_else(|| params["turn_id"].as_str())
+        .or_else(|| params["turn"]["id"].as_str())
+        .filter(|id| !id.is_empty());
     if method == "serverRequest/resolved"
         && let Some(id) = params.get("requestId")
     {
@@ -984,7 +993,7 @@ pub(crate) async fn observe(
     if method == "turn/completed" {
         state
             .remote_sessions
-            .clear_native(epoch, client_id, stream_id, session)
+            .clear_native(epoch, client_id, stream_id, session, turn)
             .await;
     }
     if let Some(request_id) = message.get("id")
@@ -1067,9 +1076,12 @@ pub(crate) async fn observe(
                 if params.pointer("/status/type").and_then(Value::as_str) == Some("active") =>
             {
                 clear_first_turn(state, &scope, &target).await;
-                let has_card = !state.remote_sessions.snapshot(&scope).await.2.is_empty();
-                state.remote_sessions.publish(&scope,"turn.updated",None,json!({
-                    "status":if has_card || waiting(&params["status"]) {"waiting_approval"} else {"running"}
+                let (previous, _, cards, _) = state.remote_sessions.snapshot(&scope).await;
+                if previous == "starting" && turn.is_none() {
+                    continue;
+                }
+                state.remote_sessions.publish_codex(&scope,&target,turn,"turn.updated",None,json!({
+                    "status":if !cards.is_empty() || waiting(&params["status"]) {"waiting_approval"} else {"running"}
                 })).await;
             }
             "thread/status/changed"
@@ -1080,7 +1092,14 @@ pub(crate) async fn observe(
                 if status == "waiting_approval" && cards.is_empty() {
                     state
                         .remote_sessions
-                        .publish(&scope, "turn.updated", None, json!({"status":"idle"}))
+                        .publish_codex(
+                            &scope,
+                            &target,
+                            turn,
+                            "turn.updated",
+                            None,
+                            json!({"status":"idle"}),
+                        )
                         .await;
                 }
             }
@@ -1088,13 +1107,17 @@ pub(crate) async fn observe(
             | "item/commandExecution/outputDelta"
             | "item/fileChange/outputDelta"
             | "item/reasoning/summaryTextDelta" => {
-                let item = params["itemId"].as_str().map(str::to_owned);
+                let item = params["itemId"]
+                    .as_str()
+                    .or_else(|| params["item_id"].as_str())
+                    .map(str::to_owned);
                 let kind = {
                     let feeds = state.remote_sessions.feeds.lock().await;
                     let prior = feeds.get(&scope).and_then(|feed| {
                         feed.events.iter().rev().find(|event| {
                             item.is_some()
                                 && event.item_id == item
+                                && event.turn_id.as_deref() == turn.or(feed.turn_id.as_deref())
                                 && matches!(event.kind.as_str(), "item.updated" | "message.delta")
                         })
                     });
@@ -1113,8 +1136,10 @@ pub(crate) async fn observe(
                 };
                 state
                     .remote_sessions
-                    .publish(
+                    .publish_codex(
                         &scope,
+                        &target,
+                        turn,
                         "message.delta",
                         item,
                         json!({"text":params["delta"],
@@ -1136,8 +1161,10 @@ pub(crate) async fn observe(
                 {
                     state
                         .remote_sessions
-                        .publish(
+                        .publish_codex(
                             &scope,
+                            &target,
+                            turn,
                             "item.updated",
                             item["id"].as_str().map(str::to_owned),
                             json!({"item":item,"completed":method == "item/completed"}),
@@ -1154,11 +1181,13 @@ pub(crate) async fn observe(
                 };
                 state
                     .remote_sessions
-                    .publish(
+                    .publish_codex(
                         &scope,
+                        &target,
+                        turn,
                         "turn.updated",
                         None,
-                        json!({"status":status,"turnId":params["turn"]["id"]}),
+                        json!({"status":status,"turnId":turn}),
                     )
                     .await;
                 if let Some(error) = params["turn"]["error"]["message"].as_str() {

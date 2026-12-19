@@ -38,9 +38,11 @@ pub fn snapshot(
     if let Some(rows) = cached {
         return attach_requests(rows, requests);
     }
+    let clients = ClientId::ALL
+        .into_iter()
+        .filter(|id| !cfg!(target_os = "linux") || id.is_visible());
     let Ok(_guard) = READ_GATE.try_lock() else {
-        return ClientId::ALL
-            .into_iter()
+        return clients
             .map(|client| ClientRuntime {
                 client,
                 opened: None,
@@ -62,8 +64,7 @@ pub fn snapshot(
         .as_ref()
         .ok()
         .and_then(|(lib, catalog)| lib.targets(catalog).ok());
-    let rows: Vec<_> = ClientId::ALL
-        .into_iter()
+    let rows: Vec<_> = clients
         .map(|client| {
             let opened = client_opened(client, names.as_deref());
             let model_count = match client {
@@ -243,10 +244,10 @@ fn process_names() -> Option<Vec<String>> {
         Some(names)
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn process_names() -> Option<Vec<String>> {
     let output = std::process::Command::new("/bin/ps")
-        .args(["-axo", "comm="])
+        .args([if cfg!(target_os = "linux") { "-xo" } else { "-axo" }, "comm="])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -260,7 +261,7 @@ fn process_names() -> Option<Vec<String>> {
             .collect(),
     )
 }
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn process_names() -> Option<Vec<String>> {
     None
 }

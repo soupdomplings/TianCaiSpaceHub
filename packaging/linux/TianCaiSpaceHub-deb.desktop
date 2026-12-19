@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=TianCaiSpaceHub
+Name[zh_CN]=天才空间 Hub
+Comment=Manage AI models and desktop clients
+Comment[zh_CN]=管理 AI 模型与桌面客户端
+Exec=/usr/bin/TianCaiSpaceHub gui
+TryExec=/usr/bin/TianCaiSpaceHub
+Icon=tiancaispacehub
+Terminal=false
+Categories=Development;Utility;

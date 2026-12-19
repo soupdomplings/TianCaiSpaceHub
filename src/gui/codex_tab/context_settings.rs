@@ -22,6 +22,8 @@ struct State {
     latest: Option<ContextSettingsStatus>,
     enabled: bool,
     busy: bool,
+    large_requests: Option<bool>,
+    saving_large_requests: bool,
 }
 
 #[derive(Clone)]
@@ -32,6 +34,7 @@ pub(super) struct Editor {
     hint: StaticText,
     save: Button,
     reload: Button,
+    large_requests: CheckBox,
     state: Rc<RefCell<State>>,
 }
 
@@ -92,6 +95,26 @@ impl Editor {
         );
         section.add_sizer(&actions, 0, margin, parent.from_dip(8));
 
+        let large_requests = CheckBox::builder(parent)
+            .with_label(tr(
+                text,
+                "上游请求达到 80 MB 时自动压缩会话",
+                "Auto-compact when an upstream request reaches 80 MB",
+            ))
+            .with_value(true)
+            .build();
+        large_requests.set_foreground_color(theme::theme().ink_primary);
+        section.add(&large_requests, 0, margin, parent.from_dip(10));
+        let help = tr(
+            text,
+            "立即生效。Hub 在转发本轮请求前尝试压缩，失败时保留原输入。仅适用于支持压缩的 OpenAI Responses 和 ChatGPT 账号 HTTP 渠道，可能消耗额外额度。",
+            "Applies immediately. Hub tries to compact before forwarding the current request and keeps the original input if that fails. Requires a compatible OpenAI Responses or ChatGPT account channel over HTTP. May use extra credits.",
+        );
+        let note = StaticText::builder(parent).with_label(help).build();
+        note.set_foreground_color(theme::theme().ink_muted);
+        note.wrap(parent.from_dip(580));
+        section.add(&note, 0, margin, parent.from_dip(8));
+
         let editor = Self {
             text,
             window,
@@ -99,6 +122,7 @@ impl Editor {
             hint,
             save,
             reload,
+            large_requests,
             state: Default::default(),
         };
         for input in [window, compact] {
@@ -119,6 +143,29 @@ impl Editor {
     pub(super) fn enable(&self, enabled: bool) {
         self.state.borrow_mut().enabled = enabled;
         self.refresh_controls();
+    }
+
+    pub(super) fn sync_large_requests(&self, enabled: bool) {
+        let mut state = self.state.borrow_mut();
+        if !state.saving_large_requests {
+            state.large_requests = Some(enabled);
+            self.large_requests.set_value(enabled);
+            self.large_requests.enable(state.enabled);
+        }
+    }
+
+    pub(super) fn finish_large_requests(&self, result: Result<bool, String>, frame: &Frame) {
+        let mut state = self.state.borrow_mut();
+        state.saving_large_requests = false;
+        if let Ok(enabled) = &result {
+            state.large_requests = Some(*enabled);
+        }
+        self.large_requests.set_value(state.large_requests.unwrap_or(true));
+        drop(state);
+        self.refresh_controls();
+        if let Err(error) = result {
+            show_error(frame, &error);
+        }
     }
 
     pub(super) fn sync(&self, latest: Option<&ContextSettingsStatus>) {
@@ -183,6 +230,9 @@ impl Editor {
         self.save
             .enable(available && fresh && self.has_draft(&state));
         self.reload.enable(available && !fresh);
+        self.large_requests.enable(
+            state.enabled && state.large_requests.is_some() && !state.saving_large_requests,
+        );
         let error = state.latest.as_ref().and_then(|s| s.error.as_deref());
         let message = if state.busy {
             tr(self.text, "正在保存…", "Saving…")
@@ -252,6 +302,7 @@ pub(super) fn bind(
     tx: &UnboundedSender<super::super::GuiMessage>,
     in_flight: &Arc<AtomicBool>,
 ) {
+    bind_large_requests(api, frame, tab, refresh, tx, in_flight);
     let editor = tab.context_settings.clone();
     let (api, frame, refresh, tx, in_flight) = (
         api.clone(),
@@ -300,6 +351,59 @@ pub(super) fn bind(
             in_flight.store(false, Ordering::SeqCst);
             let _ = tx.send(crate::gui::GuiMessage::CodexAction(
                 CodexActionResult::ContextSettings(result),
+            ));
+            wxdragon::wake_up_idle();
+        });
+    });
+}
+
+fn bind_large_requests(
+    api: &ApiClient,
+    frame: &Frame,
+    tab: &CodexTab,
+    refresh: &DashboardRefresh,
+    tx: &UnboundedSender<super::super::GuiMessage>,
+    in_flight: &Arc<AtomicBool>,
+) {
+    let editor = tab.context_settings.clone();
+    let checkbox = editor.large_requests;
+    let (api, frame, refresh, tx, in_flight) = (
+        api.clone(),
+        *frame,
+        refresh.clone(),
+        tx.clone(),
+        in_flight.clone(),
+    );
+    checkbox.on_toggled(move |_| {
+        let enabled = checkbox.get_value();
+        let state = editor.state.borrow();
+        let Some(previous) = state.large_requests else {
+            return;
+        };
+        if state.saving_large_requests || in_flight.swap(true, Ordering::SeqCst) {
+            checkbox.set_value(previous);
+            return;
+        }
+        drop(state);
+        if !ensure_service_ready_for_action(&api, &frame, &refresh) {
+            checkbox.set_value(previous);
+            in_flight.store(false, Ordering::SeqCst);
+            return;
+        }
+        editor.state.borrow_mut().saving_large_requests = true;
+        checkbox.enable(false);
+        let (api, tx, in_flight) = (api.clone(), tx.clone(), in_flight.clone());
+        thread::spawn(move || {
+            let result = api.get_app_config().and_then(|mut config| {
+                if config.ai_gateway.codex_auto_compact_large_requests != enabled {
+                    config.ai_gateway.codex_auto_compact_large_requests = enabled;
+                    api.save_app_config(&config)?;
+                }
+                Ok(enabled)
+            });
+            in_flight.store(false, Ordering::SeqCst);
+            let _ = tx.send(crate::gui::GuiMessage::CodexAction(
+                CodexActionResult::LargeRequestCompaction(result),
             ));
             wxdragon::wake_up_idle();
         });

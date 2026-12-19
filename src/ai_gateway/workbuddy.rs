@@ -1479,6 +1479,7 @@ mod tests {
             activity_id: None,
             config_state: None,
             upstream_deadline: None,
+            watch_large_codex_requests: false,
             request_id: "request-1".to_string(),
             session_id: None,
             thread_id: None,

@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     error::Error,
     fs,
-    io::{Read, Write},
+    io::Read,
     path::Path,
     process::Command,
     rc::Rc,
@@ -19,21 +19,22 @@ use std::{
 
 use reqwest::{blocking::Client, redirect::Policy};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use url::Url;
 use wxdragon::{prelude::*, timer::Timer};
 
+mod transfer;
+use super::controls::{Button, ButtonKind};
 use super::text::GuiText;
 use super::{
     FrameTimerStore, GuiMessage, GuiTimers, PROJECT_HOME_URL, apply_outbound_blocking_proxy,
-    feedback, show_error, show_info,
+    feedback, show_error, show_info, theme,
 };
+use transfer::{DownloadProgress, download_update};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
-const PROGRESS_SCALE: i32 = 1000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Platform {
@@ -111,7 +112,86 @@ enum Activity {
     Idle,
     Checking { manual: bool },
     Prompting,
-    Downloading,
+}
+
+#[derive(Default)]
+enum Transfer {
+    #[default]
+    Idle,
+    Downloading(Arc<DownloadProgress>),
+    Ready(DownloadedUpdate),
+}
+
+impl Transfer {
+    fn cancel(&mut self) {
+        // Detach first: a worker finishing after this point owns only its own
+        // result slot and can never publish to a later download.
+        if let Self::Downloading(progress) = std::mem::take(self) {
+            progress.cancel();
+        }
+    }
+
+    fn take_ready(&mut self) -> Option<DownloadedUpdate> {
+        if !matches!(self, Self::Ready(_)) {
+            return None;
+        }
+        let Self::Ready(file) = std::mem::take(self) else {
+            unreachable!()
+        };
+        Some(file)
+    }
+}
+
+struct UpdateBar {
+    root: Panel,
+    panel: Panel,
+    status: StaticText,
+    cancel: Button,
+    install: Button,
+}
+
+impl UpdateBar {
+    fn new(root: Panel, text: GuiText) -> Self {
+        let panel = Panel::builder(&root).build();
+        panel.set_background_color(theme::theme().bg_card);
+        let row = BoxSizer::builder(Orientation::Horizontal).build();
+        let status = StaticText::builder(&panel)
+            .with_label(text.update_download_preparing())
+            .build();
+        status.set_font(&theme::font(theme::TextRole::Body));
+        status.set_foreground_color(theme::theme().ink_primary);
+        let cancel = Button::builder(&panel).with_label(text.cancel()).build();
+        let install = Button::builder(&panel)
+            .with_label(text.update_install(cfg!(target_os = "windows")))
+            .with_kind(ButtonKind::Primary)
+            .build();
+        let center = SizerFlag::AlignCenterVertical;
+        row.add(&status, 1, center | SizerFlag::Left, panel.from_dip(16));
+        row.add(&cancel, 0, center | SizerFlag::All, panel.from_dip(8));
+        row.add(&install, 0, center | SizerFlag::Right, panel.from_dip(8));
+        panel.set_sizer(row, false);
+        panel.hide();
+        Self {
+            root,
+            panel,
+            status,
+            cancel,
+            install,
+        }
+    }
+
+    fn display(&self, message: &str, ready: bool) {
+        self.status.set_label(message);
+        self.install.show(ready);
+        self.panel.show(true);
+        self.root.layout();
+        self.panel.layout();
+    }
+
+    fn hide(&self) {
+        self.panel.hide();
+        self.root.layout();
+    }
 }
 
 #[derive(Clone)]
@@ -120,7 +200,9 @@ pub(super) struct Updater(Rc<UpdaterState>);
 struct UpdaterState {
     frame: Frame,
     text: GuiText,
-    timers: GuiTimers,
+    bar: UpdateBar,
+    timer: FrameTimerStore,
+    transfer: RefCell<Transfer>,
     quitting: Rc<AtomicBool>,
     gui_tx: tokio::sync::mpsc::UnboundedSender<GuiMessage>,
     active: Cell<bool>,
@@ -132,6 +214,7 @@ struct UpdaterState {
 impl Updater {
     pub(super) fn new(
         frame: Frame,
+        root: Panel,
         timers: &GuiTimers,
         text: GuiText,
         quitting: &Rc<AtomicBool>,
@@ -140,7 +223,9 @@ impl Updater {
         let state = Rc::new(UpdaterState {
             frame,
             text,
-            timers: timers.clone(),
+            bar: UpdateBar::new(root, text),
+            timer: Rc::new(RefCell::new(None)),
+            transfer: RefCell::new(Transfer::Idle),
             quitting: quitting.clone(),
             gui_tx: gui_tx.clone(),
             active: Cell::new(false),
@@ -149,6 +234,27 @@ impl Updater {
             last_prompted: RefCell::new(None),
         });
         if Platform::current().is_some() {
+            let weak = Rc::downgrade(&state);
+            state.bar.cancel.on_click(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    Self(state).cancel();
+                }
+            });
+            let weak = Rc::downgrade(&state);
+            state.bar.install.on_click(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    Self(state).install();
+                }
+            });
+            let timer = Timer::new(&frame);
+            let weak = Rc::downgrade(&state);
+            timer.on_tick(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    Self(state).poll_download();
+                }
+            });
+            state.timer.replace(Some(timer));
+            timers.track(&state.timer);
             let weak = Rc::downgrade(&state);
             frame.on_activate(move |event| {
                 if let WindowEventData::Activate(event) = &event
@@ -180,7 +286,9 @@ impl Updater {
 
     fn check(&self, platform: Platform, manual: bool) {
         let state = &self.0;
-        if state.quitting.load(Ordering::SeqCst) {
+        if state.quitting.load(Ordering::SeqCst)
+            || !matches!(*state.transfer.borrow(), Transfer::Idle)
+        {
             return;
         }
         match state.activity.get() {
@@ -262,7 +370,7 @@ impl Updater {
                     frame,
                     text.update_dialog_title(),
                     &message,
-                    text.update_accept(download.platform == Platform::Windows),
+                    text.update_accept(),
                     text.update_later(),
                 );
                 if accepted && !state.quitting.load(Ordering::SeqCst) {
@@ -275,85 +383,108 @@ impl Updater {
         }
     }
 
+    pub(super) fn panel(&self) -> Panel {
+        self.0.bar.panel
+    }
+
     fn download(&self, download: UpdateDownload) {
         let state = &self.0;
         let text = state.text;
-        state.activity.set(Activity::Downloading);
         let progress = Arc::new(DownloadProgress::new(download.size));
-        let dialog = ProgressDialog::builder(
-            &state.frame,
-            text.update_download_title(),
-            text.update_download_preparing(),
-            PROGRESS_SCALE,
-        )
-        .can_abort()
-        .smooth()
-        .build();
-
-        let store: FrameTimerStore = Rc::new(RefCell::new(None));
-        let timer = Timer::new(&state.frame);
-        let weak_timer = Rc::downgrade(&store);
-        let weak_state = Rc::downgrade(state);
-        let ui_progress = progress.clone();
-        timer.on_tick(move |_| {
-            let Some(state) = weak_state.upgrade() else {
-                return;
-            };
-            let progress = &ui_progress;
-            if state.quitting.load(Ordering::SeqCst) || dialog.was_cancelled() {
-                progress.cancel.store(true, Ordering::Relaxed);
-            }
-            let result = progress.result.lock().ok().and_then(|mut slot| slot.take());
-            if let Some(result) = result {
-                if let Some(store) = weak_timer.upgrade()
-                    && let Some(timer) = store.borrow().as_ref()
-                {
-                    timer.stop();
-                }
-                // Destroy the progress window before triggering the ordinary Hub quit path.
-                dialog.destroy();
-                state.activity.set(Activity::Idle);
-                if state.quitting.load(Ordering::SeqCst) {
-                    return;
-                }
-                if progress.cancelled() {
-                    show_info(&state.frame, text.update_download_cancelled());
-                    return;
-                }
-                match result.and_then(|file| launch_verified_update(text, file)) {
-                    Ok(()) => {
-                        if cfg!(target_os = "windows") {
-                            super::tray::request_app_quit(&state.frame, &state.quitting);
-                        } else {
-                            show_info(&state.frame, text.update_installer_started());
-                        }
-                    }
-                    Err(error) => show_error(&state.frame, &error),
-                }
-            } else if !progress.cancelled() {
-                let bytes = progress.downloaded.load(Ordering::Relaxed);
-                let ratio = ((bytes * PROGRESS_SCALE as u64) / progress.total) as i32;
-                let did_continue = dialog.update(
-                    ratio.min(PROGRESS_SCALE - 1),
-                    Some(&text.update_download_progress(
-                        &format_download_bytes(bytes),
-                        &format_download_bytes(progress.total),
-                    )),
-                );
-                if !did_continue {
-                    progress.cancel.store(true, Ordering::Relaxed);
-                }
-            }
-        });
-        timer.start(120, false);
-        store.replace(Some(timer));
-        state.timers.track(&store);
+        state
+            .transfer
+            .replace(Transfer::Downloading(progress.clone()));
+        state.activity.set(Activity::Idle);
+        state.bar.display(text.update_download_preparing(), false);
+        if let Some(timer) = state.timer.borrow().as_ref() {
+            timer.start(180, false);
+        }
         thread::spawn(move || {
             let result = download_update(text, &download, &progress);
-            if let Ok(mut slot) = progress.result.lock() {
-                slot.replace(result);
+            if !progress.cancelled()
+                && let Ok(mut slot) = progress.result.lock()
+            {
+                *slot = Some(result);
             }
         });
+    }
+
+    fn poll_download(&self) {
+        let state = &self.0;
+        if state.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let progress = match &*state.transfer.borrow() {
+            Transfer::Downloading(task) => task.clone(),
+            _ => return,
+        };
+        let result = progress
+            .result
+            .try_lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        let text = state.text;
+        match result {
+            None => {
+                let bytes = progress.downloaded.load(Ordering::Relaxed);
+                if bytes == 0 {
+                    return;
+                }
+                let label = if bytes == progress.total {
+                    text.update_download_verifying().to_owned()
+                } else {
+                    text.update_download_progress(
+                        &format_download_bytes(bytes),
+                        &format_download_bytes(progress.total),
+                    )
+                };
+                state.bar.status.set_label(&label);
+            }
+            Some(Ok(file)) => {
+                self.stop_timer();
+                state.transfer.replace(Transfer::Ready(file));
+                state.bar.display(text.update_ready(), true);
+            }
+            Some(Err(error)) => {
+                self.cancel();
+                show_error(&state.frame, &error);
+            }
+        }
+    }
+
+    fn stop_timer(&self) {
+        if let Some(timer) = self.0.timer.borrow().as_ref() {
+            timer.stop();
+        }
+    }
+
+    pub(super) fn shutdown(&self) {
+        // GUI teardown already stops all tracked timers. Do not touch widgets.
+        self.0.transfer.borrow_mut().cancel();
+    }
+
+    fn cancel(&self) {
+        self.stop_timer();
+        self.0.transfer.borrow_mut().cancel();
+        self.0.bar.hide();
+    }
+
+    fn install(&self) {
+        let state = &self.0;
+        if state.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(file) = state.transfer.borrow_mut().take_ready() else {
+            return;
+        };
+        state.bar.hide();
+        match launch_verified_update(state.text, file) {
+            Ok(()) if cfg!(target_os = "windows") => {
+                super::tray::request_app_quit(&state.frame, &state.quitting);
+            }
+            Ok(()) => show_info(&state.frame, state.text.update_installer_started()),
+            Err(error) => show_error(&state.frame, &error),
+        }
     }
 }
 
@@ -361,28 +492,6 @@ impl Updater {
 struct DownloadedUpdate {
     path: tempfile::TempPath,
     url: String,
-}
-
-struct DownloadProgress {
-    downloaded: AtomicU64,
-    total: u64,
-    cancel: AtomicBool,
-    result: Mutex<Option<Result<DownloadedUpdate, String>>>,
-}
-
-impl DownloadProgress {
-    fn new(total: u64) -> Self {
-        Self {
-            total,
-            downloaded: AtomicU64::new(0),
-            cancel: AtomicBool::new(false),
-            result: Mutex::new(None),
-        }
-    }
-
-    fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
-    }
 }
 
 fn trusted_redirect(url: &Url) -> bool {
@@ -403,19 +512,23 @@ fn trusted_redirect(url: &Url) -> bool {
     }
 }
 
+fn update_redirect_policy() -> Policy {
+    Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 || !trusted_redirect(attempt.url()) {
+            attempt.error("untrusted update redirect")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
 fn update_client(text: GuiText, timeout: Duration) -> Result<Client, String> {
     apply_outbound_blocking_proxy(
         Client::builder()
             .connect_timeout(CHECK_TIMEOUT)
             .timeout(timeout)
             .https_only(true)
-            .redirect(Policy::custom(|attempt| {
-                if attempt.previous().len() >= 5 || !trusted_redirect(attempt.url()) {
-                    attempt.error("untrusted update redirect")
-                } else {
-                    attempt.follow()
-                }
-            })),
+            .redirect(update_redirect_policy()),
     )?
     .build()
     .map_err(|error| text.update_client_failed(&update_error_details(&error)))
@@ -599,78 +712,6 @@ fn compact_update_notes(notes: &str) -> String {
     truncate_for_dialog(&compact, MAX_CHARS)
 }
 
-fn download_update(
-    text: GuiText,
-    download: &UpdateDownload,
-    progress: &DownloadProgress,
-) -> Result<DownloadedUpdate, String> {
-    let url = download.url.as_str();
-    let error = |error: &dyn Error| text.update_download_failed(url, &error.to_string());
-    let client = update_client(text, DOWNLOAD_TIMEOUT)?;
-    let mut response = client
-        .get(url)
-        .header("User-Agent", "TianCaiSpaceHub")
-        .send()
-        .map_err(|err| text.update_download_failed(url, &update_error_details(&err)))?;
-    if !response.status().is_success() {
-        return Err(text.update_download_http_failed(url, &response.status().to_string()));
-    }
-    let suffix = format!(".{}", download.platform.asset().1);
-    let mut file = tempfile::Builder::new()
-        .prefix("TianCaiSpaceHub-update-")
-        .suffix(&suffix)
-        .tempfile()
-        .map_err(|e| error(&e))?;
-    verify_download(text, download, progress, &mut response, &mut file)?;
-    Ok(DownloadedUpdate {
-        path: file.into_temp_path(),
-        url: url.to_owned(),
-    })
-}
-
-fn verify_download(
-    text: GuiText,
-    download: &UpdateDownload,
-    progress: &DownloadProgress,
-    mut source: impl Read,
-    mut target: impl Write,
-) -> Result<(), String> {
-    let error = |error: &(dyn Error + 'static)| {
-        text.update_download_failed(&download.url, &update_error_details(error))
-    };
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    let mut downloaded = 0;
-    loop {
-        if progress.cancelled() {
-            return Err(text.update_download_cancelled().to_owned());
-        }
-        let read = source.read(&mut buffer).map_err(|e| error(&e))?;
-        if read == 0 {
-            break;
-        }
-        downloaded += read as u64;
-        if downloaded > download.size {
-            return Err(text.update_size_mismatch(download.size, downloaded));
-        }
-        let bytes = &buffer[..read];
-        target.write_all(bytes).map_err(|e| error(&e))?;
-        hasher.update(bytes);
-        progress.downloaded.store(downloaded, Ordering::Relaxed);
-    }
-    if progress.cancelled() {
-        return Err(text.update_download_cancelled().to_owned());
-    }
-    if downloaded != download.size {
-        return Err(text.update_size_mismatch(download.size, downloaded));
-    }
-    let actual = format!("{:x}", hasher.finalize());
-    if actual != download.sha256 {
-        return Err(text.update_checksum_mismatch(&download.sha256, &actual));
-    }
-    target.flush().map_err(|e| error(&e))
-}
-
 fn format_download_bytes(bytes: u64) -> String {
     const MIB: f64 = 1024.0 * 1024.0;
     const KIB: f64 = 1024.0;
@@ -764,6 +805,8 @@ fn truncate_for_dialog(value: &str, max_chars: usize) -> String {
 mod update_tests {
     use super::super::text::{GuiLocale, GuiText};
     use super::*;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
 
     #[test]
     fn update_transport_errors_preserve_direct_and_proxy_causes() {
@@ -984,45 +1027,35 @@ mod update_tests {
     }
 
     #[test]
-    fn checks_received_file_size_and_sha_before_it_can_be_kept() {
-        let text = GuiText::new(GuiLocale::EnUs);
-        let bytes = b"synthetic installer payload";
-        let platform = Platform::Windows;
-        let offered = check_manifest(
-            text,
-            manifest(platform, "v1.0.68", bytes),
-            platform,
-            "1.0.67",
-        );
-        let Ok(Availability::Newer { download, .. }) = offered else {
-            panic!("fixture installer not selected");
-        };
-        let progress = DownloadProgress::new(download.size);
-        let verify = |input: &[u8], output: &mut Vec<u8>| {
-            verify_download(text, &download, &progress, input, output)
-        };
-        let mut staged = Vec::new();
-        verify(bytes, &mut staged).unwrap();
-        assert_eq!(staged, bytes);
-        assert!(
-            verify(&bytes[..bytes.len() - 1], &mut Vec::new())
-                .unwrap_err()
-                .contains("size")
-        );
-        assert!(
-            verify(&[bytes.as_slice(), b"!"].concat(), &mut Vec::new())
-                .unwrap_err()
-                .contains("size")
-        );
-        assert!(
-            verify(&vec![b'a'; bytes.len()], &mut Vec::new())
-                .unwrap_err()
-                .contains("SHA256")
-        );
-        progress.cancel.store(true, Ordering::Relaxed);
-        staged.clear();
-        assert!(verify(bytes, &mut staged).is_err());
-        assert!(staged.is_empty());
+    fn cancelling_an_update_discards_late_success_and_never_installs_on_retry() {
+        let late = Arc::new(DownloadProgress::new(10));
+        let mut transfer = Transfer::Downloading(late.clone());
+        transfer.cancel();
+        assert!(late.cancelled());
+        let next = Arc::new(DownloadProgress::new(20));
+        transfer = Transfer::Downloading(next.clone());
+        let path = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let original = path.to_path_buf();
+        *late.result.lock().unwrap() = Some(Ok(DownloadedUpdate {
+            path,
+            url: String::new(),
+        }));
+        assert!(transfer.take_ready().is_none());
+        assert!(!next.cancelled());
+        assert!(next.result.lock().unwrap().is_none());
+        drop(late);
+        assert!(!original.exists());
+        transfer.cancel();
+
+        let path = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let original = path.to_path_buf();
+        transfer = Transfer::Ready(DownloadedUpdate {
+            path,
+            url: String::new(),
+        });
+        transfer.cancel();
+        assert!(!original.exists());
+        assert!(transfer.take_ready().is_none());
     }
 
     #[cfg(target_os = "windows")]

@@ -814,6 +814,12 @@ mod scope_tests {
     }
 }
 
+#[cfg(not(any(windows, target_os = "macos")))]
+fn installed_renderer(_: &Path) -> Result<PathBuf> {
+    anyhow::bail!("此平台不支持天工桌面消息同步")
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn installed_renderer(executable: &Path) -> Result<PathBuf> {
     ensure!(super::valid_executable(executable), "天工桌面安装无法核验");
     let executable = executable
@@ -830,11 +836,6 @@ fn installed_renderer(executable: &Path) -> Result<PathBuf> {
         .and_then(Path::parent)
         .ok_or_else(|| anyhow::anyhow!("天工桌面安装路径无效"))?
         .join("Resources");
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let resources = {
-        let _ = executable;
-        anyhow::bail!("此平台不支持天工桌面消息同步")
-    };
     let archive = resources.join("app.asar");
     let mut file =
         std::fs::File::open(&archive).map_err(|_| anyhow::anyhow!("天工桌面资源无法读取"))?;

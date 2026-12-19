@@ -1,5 +1,7 @@
 mod context_settings;
 mod image_model;
+#[cfg(test)]
+mod remote_models_tests;
 #[cfg(windows)]
 mod client_restart;
 
@@ -7,6 +9,7 @@ use super::controls::Button;
 use crate::gui::controls::Choice;
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     rc::Rc,
     sync::{
         Arc,
@@ -22,6 +25,7 @@ use crate::ai_gateway::config::AiGatewayConfig;
 use crate::config::LocalConnectionMode;
 
 use super::api::{ApiClient, ConfigureRequest, EnhancedLaunchError, ModelListRefresh};
+use super::codex_model_catalog::{Discoveries, Discovery, merge_selected, source_index};
 use super::text::GuiText;
 use super::theme;
 use super::widgets::card_section;
@@ -55,7 +59,7 @@ pub(super) struct CodexTab {
     model_provider: Choice,
     model_provider_names: Rc<RefCell<Vec<String>>>,
     models_updated: Panel,
-    discovered_models: Rc<RefCell<std::collections::BTreeMap<String, Vec<String>>>>,
+    discovered_models: Rc<RefCell<Discoveries>>,
     base_models: Rc<RefCell<Option<Vec<String>>>>,
     latest_models: Rc<RefCell<Option<Vec<String>>>>,
     list_saved: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
@@ -177,6 +181,12 @@ pub(super) fn create_with_settings(
         .with_label(text.open_codex_session_history())
         .build();
     session_history_button.enable(false);
+    if cfg!(target_os = "linux") {
+        startup_repair_button.hide();
+        session_hint.hide();
+        session_history_button.hide();
+        enhanced_launch_button.hide();
+    }
     local_config_section.add(
         &session_hint,
         0,
@@ -482,6 +492,8 @@ pub(super) fn refresh_remote_ready(tab: &CodexTab, remote_ready: bool) {
 }
 
 pub(super) fn initialize_visible_model_checks(tab: &CodexTab, gateway_config: &AiGatewayConfig) {
+    tab.context_settings
+        .sync_large_requests(gateway_config.codex_auto_compact_large_requests);
     tab.image_model
         .sync(gateway_config, tab.service_enabled.get());
     *tab.latest_models.borrow_mut() = Some(gateway_config.codex_visible_models.clone());
@@ -498,9 +510,6 @@ pub(super) fn initialize_visible_model_checks(tab: &CodexTab, gateway_config: &A
                 .unwrap_or(0);
             tab.model_provider.set_selection(index as u32);
         }
-        tab.discovered_models
-            .borrow_mut()
-            .retain(|name, _| names.contains(name));
         *tab.model_provider_names.borrow_mut() = names;
         set_candidate_actions_enabled(tab, tab.service_enabled.get());
     }
@@ -509,7 +518,7 @@ pub(super) fn initialize_visible_model_checks(tab: &CodexTab, gateway_config: &A
             groups.get_mut(index),
             tab.discovered_models.borrow().get(name),
         ) {
-            for model in found {
+            for model in &found.models {
                 if !group.iter().any(|m| m.eq_ignore_ascii_case(model)) {
                     group.push(model.clone());
                 }
@@ -517,8 +526,9 @@ pub(super) fn initialize_visible_model_checks(tab: &CodexTab, gateway_config: &A
         }
     }
     let base = tab.base_models.borrow().clone();
-    let has_draft = base.as_ref()
-        .is_some_and(|base| !same_model_set(&tab.model_picker.selected_models(), base));
+    let has_draft = tab.model_picker.has_pending_checks()
+        || base.as_ref()
+            .is_some_and(|base| !same_model_set(&tab.model_picker.selected_models(), base));
     let remote_changed = base
         .as_ref()
         .is_some_and(|base| !same_model_set(base, &gateway_config.codex_visible_models));
@@ -570,6 +580,10 @@ pub(super) fn apply_pending_action(
     set_candidate_actions_enabled(tab, service_enabled);
 
     match result {
+        CodexActionResult::LargeRequestCompaction(result) => {
+            tab.context_settings.finish_large_requests(result, frame);
+            force_dashboard_refresh(api, refresh);
+        }
         CodexActionResult::ContextSettings(result) => {
             tab.context_settings.finish(result, frame);
             force_dashboard_refresh(api, refresh);
@@ -661,7 +675,14 @@ pub(super) fn apply_pending_action(
             if let Some(saved) = tab.list_saved.borrow().clone() {
                 saved();
             }
-            let message = text.codex_models_saved(&saved_models.refresh, &saved_models.unmatched);
+            let mut message = text.codex_models_saved(&saved_models.refresh, &saved_models.unmatched);
+            let added = saved_models.added;
+            if added > 0 {
+                message.push_str(&match text.locale {
+                    super::text::GuiLocale::ZhCn => format!("\n已向对应渠道添加 {added} 个远端模型。"),
+                    super::text::GuiLocale::EnUs => format!("\nRemote models added to their source channels: {added}."),
+                });
+            }
             if matches!(
                 saved_models.refresh,
                 ModelListRefresh::CcSwitchCatalog
@@ -694,15 +715,14 @@ pub(super) fn apply_pending_action(
                 .iter()
                 .position(|name| name == &provider)
             {
-                tab.model_picker.show_discovered(index, &found);
-                show_info(
-                    frame,
-                    &format!(
-                        "已获取 {} 个候选模型。调用时按已启用渠道的模型 ID 或别名匹配。",
-                        found.len()
-                    ),
-                );
+                tab.model_picker.show_discovered(index, &found.models);
+                let count = found.models.len();
                 tab.discovered_models.borrow_mut().insert(provider, found);
+                let message = match text.locale {
+                    super::text::GuiLocale::ZhCn => format!("已获取 {count} 个候选模型。保存模型列表时，勾选的新模型会加入对应渠道。"),
+                    super::text::GuiLocale::EnUs => format!("Fetched {count} models. Saving the list adds newly checked models to their source channels."),
+                };
+                show_info(frame, &message);
             } else {
                 show_error(frame, "所选渠道已变化，请重新读取模型列表");
             }
@@ -794,13 +814,14 @@ fn config_update_enabled(service_enabled: bool, up_to_date: bool, saving: bool) 
 }
 
 pub(super) enum CodexActionResult {
+    LargeRequestCompaction(Result<bool, String>),
     ContextSettings(Result<crate::codex_app_config::ContextSettings, String>),
     ImageModel(Result<Option<String>, String>),
     WebSocket(Result<bool, String>),
     Inject(Result<serde_json::Value, String>),
     Clear(Result<serde_json::Value, String>),
     SaveModels(Result<SavedModels, String>),
-    FetchModels(String, Result<Vec<String>, String>),
+    FetchModels(String, Result<Discovery, String>),
     EnhancedLaunch(Result<serde_json::Value, EnhancedLaunchError>),
     #[cfg(windows)]
     ClientQuit(uuid::Uuid, Result<(), String>),
@@ -1231,11 +1252,15 @@ fn bind_save_models_action(
         tab.save_models_button.enable(false);
         let selected_models = tab.model_picker.selected_models();
         let expected_models = tab.base_models.borrow().clone();
+        let discoveries = tab.discovered_models.borrow().clone();
+        let origins = tab.model_picker.selected_origins();
         let thread_api = api.clone();
         let gui_tx = gui_tx.clone();
         let in_flight = in_flight.clone();
         thread::spawn(move || {
-            let outcome = save_visible_models(&thread_api, selected_models, expected_models);
+            let outcome = save_visible_models(
+                &thread_api, selected_models, expected_models, &discoveries, &origins,
+            );
             in_flight.store(false, Ordering::SeqCst);
             let _ = gui_tx.send(super::GuiMessage::CodexAction(
                 CodexActionResult::SaveModels(outcome),
@@ -1313,6 +1338,7 @@ fn bind_session_history_action(
 #[derive(Debug)]
 pub(super) struct SavedModels {
     confirmed: Vec<String>,
+    added: usize,
     unmatched: Vec<String>,
     refresh: ModelListRefresh,
 }
@@ -1321,9 +1347,13 @@ fn save_visible_models(
     api: &ApiClient,
     models: Vec<String>,
     expected_models: Option<Vec<String>>,
+    discoveries: &Discoveries,
+    origins: &BTreeMap<String, String>,
 ) -> Result<SavedModels, String> {
     let mut config = api.get_app_config()?;
-    if prepare_visible_models(&mut config.ai_gateway, models, expected_models)? {
+    let changed = prepare_visible_models(&mut config.ai_gateway, models, expected_models)?;
+    let added = merge_selected(&mut config.ai_gateway, discoveries, origins)?;
+    if changed || added > 0 {
         api.save_app_config(&config)?;
     }
     let unmatched = config
@@ -1339,6 +1369,7 @@ fn save_visible_models(
         .unwrap_or_else(ModelListRefresh::Failed);
     Ok(SavedModels {
         confirmed: config.ai_gateway.codex_visible_models,
+        added,
         unmatched,
         refresh,
     })
@@ -1368,6 +1399,40 @@ pub(super) fn prepare_visible_models(
 fn selected_model_provider(tab: &CodexTab) -> Option<String> {
     let index = tab.model_provider.get_selection()? as usize;
     tab.model_provider_names.borrow().get(index).cloned()
+}
+
+fn fetch_channel_models(api: &ApiClient, provider_name: &str) -> Result<Discovery, String> {
+    let config = api.get_app_config()?;
+    let index = source_index(&config.ai_gateway, provider_name)?;
+    let provider = &config.ai_gateway.providers[index];
+    if provider.provider_type == crate::ai_gateway::config::ProviderType::ChatGptResponses {
+        let id = provider.chatgpt_auth_id.as_deref().ok_or_else(|| {
+            "Sign in to the selected ChatGPT channel first".to_string()
+        })?;
+        let models = api.post_json_with_timeout::<_, Vec<String>>(
+            "/api/chatgpt/account/models",
+            &serde_json::json!({"id": id}),
+            std::time::Duration::from_secs(75),
+        )?;
+        return Discovery::new(provider, models);
+    }
+    let (models, corrected_base) = super::fetch_remote_models(
+        Some(&config),
+        &provider.base_url,
+        provider.models_url.as_deref(),
+        &super::known_models_urls_for_provider(provider),
+        &provider.api_key,
+        super::GUI_MODEL_LIST_FETCH_TIMEOUT_SECS,
+    )?;
+    super::ai_gateway::save_confirmed_provider_url(api, provider, &corrected_base)?;
+    // Include a verified /v1 correction in the expected source, but never
+    // accept unrelated channel edits that happened while fetching.
+    let mut expected = provider.clone();
+    expected.confirm_base_url(&corrected_base);
+    Discovery::new(
+        &expected,
+        super::filter_fetched_models_for_provider(&expected.provider_type, models),
+    )
 }
 
 fn bind_fetch_models_action(
@@ -1405,47 +1470,10 @@ fn bind_fetch_models_action(
         let gui_tx = gui_tx.clone();
         let in_flight = in_flight.clone();
         thread::spawn(move || {
-            let fetched_provider = provider_name.clone();
-            let outcome = (|| {
-                let config = api.get_app_config()?;
-                let provider = config
-                    .ai_gateway
-                    .providers
-                    .iter()
-                    .find(|provider| {
-                        provider.enabled
-                            && provider.is_client_model_source()
-                            && provider.name == provider_name
-                    })
-                    .ok_or_else(|| "Selected provider is unavailable".to_string())?;
-                if provider.provider_type
-                    == crate::ai_gateway::config::ProviderType::ChatGptResponses
-                {
-                    let id = provider.chatgpt_auth_id.as_deref().ok_or_else(|| {
-                        "Sign in to the selected ChatGPT channel first".to_string()
-                    })?;
-                    return api.post_json_with_timeout::<_, Vec<String>>(
-                        "/api/chatgpt/account/models",
-                        &serde_json::json!({"id": id}),
-                        std::time::Duration::from_secs(75),
-                    );
-                }
-                let (models, corrected_base) = super::fetch_remote_models(
-                    &provider.base_url,
-                    provider.models_url.as_deref(),
-                    &super::known_models_urls_for_provider(provider),
-                    &provider.api_key,
-                    super::GUI_MODEL_LIST_FETCH_TIMEOUT_SECS,
-                )?;
-                super::ai_gateway::save_confirmed_provider_url(&api, provider, &corrected_base)?;
-                Ok(super::filter_fetched_models_for_provider(
-                    &provider.provider_type,
-                    models,
-                ))
-            })();
+            let outcome = fetch_channel_models(&api, &provider_name);
             in_flight.store(false, Ordering::SeqCst);
             let _ = gui_tx.send(super::GuiMessage::CodexAction(
-                CodexActionResult::FetchModels(fetched_provider, outcome),
+                CodexActionResult::FetchModels(provider_name, outcome),
             ));
             wxdragon::wake_up_idle();
         });
@@ -1499,7 +1527,9 @@ mod dynamic_model_tests {
             let text = GuiText::new(super::super::text::GuiLocale::ZhCn);
             let api = ApiClient::new(url, text);
             let chosen = vec!["legacy-manual".to_owned(), "provider-model".to_owned()];
-            let save = |base| save_visible_models(&api, chosen.clone(), Some(base)).unwrap();
+            let discoveries = Discoveries::new();
+            let origins = BTreeMap::new();
+            let save = |base| save_visible_models(&api, chosen.clone(), Some(base), &discoveries, &origins).unwrap();
             let first = save(vec!["legacy-manual".into()]);
             assert_eq!(first.refresh, ModelListRefresh::CcSwitchCatalog);
             assert!(first.unmatched.contains(&"legacy-manual".into()));
@@ -1513,7 +1543,7 @@ mod dynamic_model_tests {
                 ModelListRefresh::MissingFromRuntime("provider-model".into())
             );
             assert_eq!(save(chosen.clone()).refresh, ModelListRefresh::Queried);
-            assert!(save_visible_models(&api, vec![], Some(vec![])).is_err()); // A stale edit may not refresh.
+            assert!(save_visible_models(&api, vec![], Some(vec![]), &discoveries, &origins).is_err()); // A stale edit may not refresh.
         })
         .await
         .unwrap();

@@ -6,7 +6,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, TryLockError,
-        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicI64, AtomicU64, Ordering},
         mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
     },
     task::{Context, Poll},
@@ -25,6 +25,7 @@ use crate::config::AppConfig;
 
 const DB_FILE_NAME: &str = "ai-gateway-request-logs.sqlite";
 pub mod desktop;
+pub(crate) mod retention;
 const WRITE_QUEUE_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, Default)]
@@ -186,7 +187,6 @@ struct RequestLogStoreInner {
     write_tx: SyncSender<RequestLogWrite>,
     next_id: AtomicI64,
     dropped_writes: AtomicU64,
-    maintenance_active: AtomicBool,
     maintenance: Mutex<()>,
 }
 
@@ -261,7 +261,6 @@ impl RequestLogStore {
                 write_tx,
                 next_id: AtomicI64::new(next_id),
                 dropped_writes: AtomicU64::new(0),
-                maintenance_active: AtomicBool::new(false),
                 maintenance: Mutex::new(()),
             }),
         }
@@ -299,12 +298,7 @@ impl RequestLogStore {
     }
 
     pub fn list_recent(&self, limit: usize) -> rusqlite::Result<Vec<RequestLogEntry>> {
-        if self.inner.maintenance_active.load(Ordering::Acquire) {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        let _maintenance = try_lock_maintenance(&self.inner.maintenance)?;
-        self.flush_pending_writes()?;
-        self.with_conn(|conn| list_recent_with_conn(conn, limit))
+        self.read_snapshot(|conn| list_recent_with_conn(conn, limit))
     }
 
     pub fn delete_older_than(&self, cutoff_ms: i64) -> rusqlite::Result<usize> {
@@ -316,12 +310,27 @@ impl RequestLogStore {
     }
 
     pub fn get_detail(&self, id: i64) -> rusqlite::Result<Option<RequestLogDetail>> {
-        if self.inner.maintenance_active.load(Ordering::Acquire) {
-            return Err(rusqlite::Error::InvalidQuery);
+        self.read_snapshot(|conn| get_detail_with_conn(conn, id))
+    }
+
+    fn read_snapshot<T>(
+        &self,
+        read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        // Don't queue a barrier behind cleanup. During maintenance, use the
+        // last committed WAL snapshot even if a record is being removed.
+        let guard = match self.inner.maintenance.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(err)) => Some(err.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if guard.is_some() {
+            self.flush_pending_writes()?;
         }
-        let _maintenance = try_lock_maintenance(&self.inner.maintenance)?;
-        self.flush_pending_writes()?;
-        self.with_conn(|conn| get_detail_with_conn(conn, id))
+        self.with_conn(|conn| {
+            let snapshot = conn.unchecked_transaction()?;
+            read(&snapshot)
+        })
     }
 
     fn with_conn<T>(
@@ -377,7 +386,6 @@ impl RequestLogStore {
         operation: impl FnOnce(&Connection) -> rusqlite::Result<usize> + Send + 'static,
     ) -> rusqlite::Result<usize> {
         let _maintenance = lock_maintenance(&self.inner.maintenance);
-        let _active = MaintenanceActiveGuard::new(&self.inner.maintenance_active);
         let (done_tx, done_rx) = sync_channel(0);
         self.inner
             .write_tx
@@ -407,34 +415,6 @@ fn lock_maintenance(mutex: &Mutex<()>) -> MutexGuard<'_, ()> {
             warn!("AI Gateway request log maintenance lock was poisoned; continuing");
             poisoned.into_inner()
         }
-    }
-}
-
-fn try_lock_maintenance(mutex: &Mutex<()>) -> rusqlite::Result<MutexGuard<'_, ()>> {
-    match mutex.try_lock() {
-        Ok(guard) => Ok(guard),
-        Err(TryLockError::WouldBlock) => Err(rusqlite::Error::InvalidQuery),
-        Err(TryLockError::Poisoned(poisoned)) => {
-            warn!("AI Gateway request log maintenance lock was poisoned; continuing");
-            Ok(poisoned.into_inner())
-        }
-    }
-}
-
-struct MaintenanceActiveGuard<'a> {
-    active: &'a AtomicBool,
-}
-
-impl<'a> MaintenanceActiveGuard<'a> {
-    fn new(active: &'a AtomicBool) -> Self {
-        active.store(true, Ordering::Release);
-        Self { active }
-    }
-}
-
-impl Drop for MaintenanceActiveGuard<'_> {
-    fn drop(&mut self) {
-        self.active.store(false, Ordering::Release);
     }
 }
 
@@ -583,7 +563,11 @@ fn app_data_dir() -> Option<PathBuf> {
             .map(|base| base.join("CodexHub"))
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform_app_support_config_path().parent().map(Path::to_path_buf)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -2569,7 +2553,7 @@ mod tests {
             upstream_response_sse: None,
             response_json: Some("x".repeat(512 * 1024)),
         };
-        store.insert_record(&old_record).unwrap();
+        let old_id = store.insert_record(&old_record).unwrap();
         store.list_recent(10).expect("flush seed log");
 
         let (maintenance_started_tx, maintenance_started_rx) = sync_channel(0);
@@ -2595,6 +2579,14 @@ mod tests {
         let writer_store = store.clone();
         let write = std::thread::spawn(move || {
             let result = writer_store.insert_record(&queued_record);
+            let filter = desktop::LogFilter::default();
+            assert!(writer_store.get_detail(old_id).unwrap().is_some());
+            assert_eq!(writer_store.list_recent(10).unwrap().len(), 1);
+            assert_eq!(writer_store.desktop_page(&filter).unwrap()["total"], 1);
+            assert_eq!(
+                writer_store.desktop_usage(&filter).unwrap()["summary"]["requests"],
+                1
+            );
             write_done_tx.send(result).unwrap();
         });
         let queued_id = match write_done_rx.recv_timeout(std::time::Duration::from_secs(1)) {

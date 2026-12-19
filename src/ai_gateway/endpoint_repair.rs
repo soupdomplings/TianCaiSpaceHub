@@ -34,12 +34,27 @@ pub(super) struct Attempt {
     wire: Wire,
 }
 
+pub(super) fn is_payload_too_large(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("request payload too large")
+        || text.contains("request entity too large")
+        || text.contains("request body too large")
+        || text.contains("\"payload too large\"")
+        || text.trim() == "payload too large"
+        || text.contains("payload_too_large")
+        || text.contains("request_too_large")
+}
+
 // Finish reading a small original HTTP error before spending time on the
 // alternate URL. Otherwise its request timeout could expire while it is held.
 pub(super) async fn retain_error(
     response: reqwest::Response,
     deadline: tokio::time::Instant,
 ) -> (reqwest::Response, bool) {
+    // Changing the path does not reduce the size of the body being replayed.
+    if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+        return (response, false);
+    }
     let response: axum::http::Response<reqwest::Body> = response.into();
     let (parts, body) = response.into_parts();
     let mut stream: ByteStream =
@@ -57,7 +72,7 @@ pub(super) async fn retain_error(
                 stream = Box::pin(futures_util::stream::once(async { Err(error) }).chain(stream));
                 break false;
             }
-            Ok(None) => break true,
+            Ok(None) => break !is_payload_too_large(&String::from_utf8_lossy(&prefix)),
             Err(_) => break false,
         }
     };

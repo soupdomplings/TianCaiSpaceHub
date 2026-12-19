@@ -284,6 +284,8 @@ async fn passthrough_to_endpoint(
     let url = chatgpt_auth::endpoint(provider, endpoint.path());
     let mut invalid_encrypted_content_retry = false;
     let mut request_body_read_retry_count = 0usize;
+    let mut compacted = None;
+    let mut preflight = ctx.watch_large_codex_requests && !endpoint.is_compact();
     let upstream_resp = loop {
         // 3. 构建上游请求。密文恢复重试会使用清理后的 body 重建请求。
         let req_builder = client
@@ -316,6 +318,19 @@ async fn passthrough_to_endpoint(
 
         chatgpt_auth::authorize(client, &mut upstream_req, provider, None).await?;
 
+        // Run only once before the first POST. Keep the unmodified JSON for
+        // recovery, and measure the exact body that leaves the gateway.
+        if preflight {
+            preflight = false;
+            compacted =
+                crate::ai_gateway::large_request::prepare(ctx, provider, &raw_body, &upstream_req)
+                    .await;
+        }
+        if let Some(replacement) = &compacted {
+            *upstream_req.body_mut() = Some(replacement.bytes.clone().into());
+        }
+        let body_bytes = upstream_req.body().and_then(|body| body.as_bytes());
+        let request_bytes = body_bytes.map(<[u8]>::len);
         if let Some(log_context) = &log_context {
             let update = RequestLogUpdate {
                 upstream_stream: Some(is_stream),
@@ -329,11 +344,12 @@ async fn passthrough_to_endpoint(
                         }
                     })
                     .flatten(),
-                upstream_request_body_bytes: request_log::json_body_size_bytes(&raw_body),
-                upstream_request_json: log_context
-                    .details_enabled
-                    .then(|| serde_json::to_string(&raw_body).ok())
-                    .flatten(),
+                upstream_request_body_bytes: request_bytes
+                    .and_then(|size| i64::try_from(size).ok()),
+                upstream_request_json: body_bytes
+                    .filter(|_| log_context.details_enabled)
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    .map(str::to_owned),
                 ..RequestLogUpdate::default()
             };
             if let Err(err) = log_context.store.update_record(log_context.log_id, &update) {
@@ -377,13 +393,20 @@ async fn passthrough_to_endpoint(
             } else {
                 upstream_resp.text().await.unwrap_or_default()
             };
+            if crate::ai_gateway::endpoint_repair::is_payload_too_large(&body_text) {
+                return Err(GatewayError::from_upstream_body(
+                    StatusCode::BAD_REQUEST,
+                    &provider.name,
+                    &body_text,
+                ));
+            }
             if is_failed_to_read_request_body_error(StatusCode::BAD_REQUEST, &body_text)
                 && request_body_read_retry_count < UPSTREAM_REQUEST_BODY_READ_MAX_RETRIES
             {
                 request_body_read_retry_count += 1;
                 warn!(
                     provider = %provider.name,
-                    request_body_bytes = request_log::json_body_size_bytes(&raw_body),
+                    request_body_bytes = request_bytes,
                     retry_count = request_body_read_retry_count,
                     max_retries = UPSTREAM_REQUEST_BODY_READ_MAX_RETRIES,
                     "upstream could not finish reading request body; retrying safely"
@@ -397,6 +420,12 @@ async fn passthrough_to_endpoint(
             if !invalid_encrypted_content_retry
                 && is_invalid_encrypted_content_error(StatusCode::BAD_REQUEST, &body_text)
             {
+                if let Some(replacement) = compacted.take() {
+                    replacement.rejected().await;
+                    invalid_encrypted_content_retry = true;
+                    warn!("upstream rejected compacted history; retrying with the original input");
+                    continue;
+                }
                 let cleanup = remove_all_responses_encrypted_content(&mut raw_body);
                 if cleanup.filtered > 0 {
                     invalid_encrypted_content_retry = true;
