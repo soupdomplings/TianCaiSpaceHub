@@ -1,8 +1,11 @@
 # Use the same old libc + libstdc++ for both architectures; newer host libraries
 # must never be linked into a V20 desktop build. This image is a builder only.
 FROM debian:buster-slim@sha256:bb3dc79fddbca7e8903248ab916bb775c96ec61014b3d02b4f06043b604726dc
+# The pinned slim image includes security updates. Keep matching headers and
+# development libraries available from the same signed security archive.
 # bindgen requires Clang >= 9; Buster's unversioned clang points to 7.
 RUN echo 'deb [check-valid-until=no] http://archive.debian.org/debian buster main' > /etc/apt/sources.list \
+    && echo 'deb [check-valid-until=no] http://archive.debian.org/debian-security buster/updates main' >> /etc/apt/sources.list \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential ca-certificates clang-11 libclang-11-dev desktop-file-utils dpkg-dev \
