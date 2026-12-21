@@ -779,9 +779,11 @@ pub(super) async fn codex_app_status(
 }
 
 pub(super) async fn save_context_settings(
+    State(state): State<SharedState>,
     Json(request): Json<codex_app_config::ContextSettingsRequest>,
 ) -> impl IntoResponse {
-    match tokio::task::spawn_blocking(move || codex_app_config::save_codex_context_settings(request))
+    let backend_url = state.config.lock().await.remote_control_base_url();
+    match tokio::task::spawn_blocking(move || codex_app_config::save_codex_context_settings(request, &backend_url))
         .await
     {
         Ok(Ok(settings)) => (StatusCode::OK, Json(json!(settings))),

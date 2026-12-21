@@ -35,6 +35,17 @@ pub(crate) enum Kind {
     Desktop,
 }
 impl Kind {
+    #[cfg(feature = "desktop-runtime-only")]
+    pub const ALL: [Self; 7] = [
+        Self::Startup,
+        Self::ProjectHistory,
+        Self::Models,
+        Self::Plugins,
+        Self::Browser,
+        Self::Ax,
+        Self::Mcp,
+    ];
+    #[cfg(not(feature = "desktop-runtime-only"))]
     pub const ALL: [Self; 14] = [
         Self::Startup,
         Self::ProjectHistory,
@@ -296,7 +307,7 @@ fn candidate(
     let mut count = 0;
     if kind == Kind::Models {
         let desktop = table(&mut doc, "desktop")?;
-        let mut values = match desktop.get("enabled-reasoning-efforts") {
+        let values = match desktop.get("enabled-reasoning-efforts") {
             Some(item) => item
                 .as_array()
                 .cloned()
@@ -310,12 +321,9 @@ fn candidate(
             values.iter().all(|v| v.as_str().is_some()),
             "思考强度列表包含非文本值，未覆盖"
         );
-        for &key in crate::codex_app_config::REQUIRED_DESKTOP_REASONING_EFFORTS {
-            if !values.iter().any(|v| v.as_str() == Some(key)) {
-                values.push(key);
-            }
+        if !desktop.contains_key("enabled-reasoning-efforts") {
+            desktop["enabled-reasoning-efforts"] = toml_edit::value(values);
         }
-        desktop["enabled-reasoning-efforts"] = toml_edit::value(values);
         let features = table(&mut doc, "features")?;
         ensure!(
             features
@@ -674,6 +682,7 @@ fn run_other(
     options: RepairOptions,
     mut progress: impl FnMut(&str),
 ) -> Result<Outcome> {
+    ensure!(Kind::ALL.contains(&kind), "本版本不支持此项修复。");
     if cfg!(target_os = "macos") && matches!(kind, Kind::Surface | Kind::Context | Kind::Screenshot)
     {
         return Ok(Outcome {message:"本项为 Windows 专项，当前 macOS 不适用。电脑操控权限请到系统设置的辅助功能和屏幕录制中确认。".into(),backup:None,applied:false,can_restore:false,needs_repair:false});
@@ -741,6 +750,7 @@ fn run_other(
             );
         }
     }
+    #[cfg(not(feature = "desktop-runtime-only"))]
     if value["packagePlan"].is_object() {
         progress("已生成候选文件，正在备份并执行客户端安装文件修复…");
         startup::require_stopped()?;
@@ -903,14 +913,17 @@ pub(crate) fn records() -> Result<Vec<Record>> {
                     files_done && native_done && related_done && package_done
                 }) || state(&path.join("restore-complete.json"))
                     .is_some_and(|v| v["schemaVersion"] == 1 && v["restored"] == true);
+                let unavailable = cfg!(feature = "desktop-runtime-only") && package.is_file();
                 records.push(Record {
                     path,
                     label: if restored {
                         format!("{label} · 已恢复")
+                    } else if unavailable {
+                        format!("{label} · 本版不支持安装文件还原")
                     } else {
                         label
                     },
-                    can_restore: !restored,
+                    can_restore: !restored && !unavailable,
                 });
             }
         }
@@ -1006,6 +1019,11 @@ pub(crate) fn restore(preview: &RestorePreview, mut progress: impl FnMut(&str)) 
         .map(|(_, db)| db)
         .unwrap_or_else(|_| home.join("state_5.sqlite"));
     let path = preview.path.canonicalize()?;
+    #[cfg(feature = "desktop-runtime-only")]
+    ensure!(
+        !path.join("package-plan.json").is_file(),
+        "本版本不支持还原客户端安装文件，原备份已保留。"
+    );
     if let Some(batch) = &preview.project_batch {
         let _access = crate::codex_access::repair()?;
         startup::require_stopped()?;
@@ -1076,10 +1094,9 @@ pub(crate) fn restore(preview: &RestorePreview, mut progress: impl FnMut(&str)) 
         package::environment_restore(part, false)?;
         file_restore(part, true)?;
     }
+    #[cfg(not(feature = "desktop-runtime-only"))]
     if path.join("package-plan.json").is_file() {
         package::verify_restore(&path)?;
-    }
-    if path.join("package-plan.json").is_file() {
         package::restore(toolkit.path(), &path, &mut progress)?;
     }
     for part in &parts {
@@ -1187,7 +1204,7 @@ mod tests {
                 .iter()
                 .map(|v| v.as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["low", "high", "max", "ultra"]
+            ["low", "high"]
         );
     }
     #[test]

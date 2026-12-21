@@ -20,7 +20,7 @@ use tracing::info;
 
 use crate::app_state::SharedState;
 
-use super::catalog::{configured_models_etag, configured_models_response_with_etag};
+use super::catalog::{desktop_models_etag, desktop_models_with_etag};
 use super::config::{ProviderConfig, ProviderType};
 use super::context::GatewayContext;
 use super::error::GatewayError;
@@ -314,8 +314,8 @@ pub async fn handle_responses_compact(
     let gw_config = config.ai_gateway.clone();
     let request_logging_enabled = gw_config.request_logging_enabled;
     let request_log_details_enabled = gw_config.request_log_details_enabled;
-    let models_etag = configured_models_etag(&gw_config);
     drop(config);
+    let models_etag = desktop_models_etag(&gw_config);
     let in_flight = AI_GATEWAY_IN_FLIGHT.fetch_add(1, Ordering::AcqRel) + 1;
     let _in_flight_guard = AiGatewayInFlightGuard;
 
@@ -509,8 +509,8 @@ pub(crate) async fn handle_responses_pinned(
     let filter_image_generation_tool = gw_config.filter_image_generation_tool;
     let request_logging_enabled = gw_config.request_logging_enabled;
     let request_log_details_enabled = gw_config.request_log_details_enabled;
-    let models_etag = configured_models_etag(&gw_config);
     drop(config);
+    let models_etag = desktop_models_etag(&gw_config);
     let in_flight = AI_GATEWAY_IN_FLIGHT.fetch_add(1, Ordering::AcqRel) + 1;
     let _in_flight_guard = AiGatewayInFlightGuard;
 
@@ -685,6 +685,9 @@ pub(crate) async fn handle_responses_pinned(
         | ProviderType::KimiResponses
         | ProviderType::GrokResponses => {
             let codex_request = scope.is_none() && pin.is_none() && original.is_none();
+            if codex_request {
+                normalize_codex_effort(&mut raw_body, &provider.provider_type);
+            }
             ctx.watch_large_codex_requests =
                 codex_request && gw_config.codex_auto_compact_large_requests;
             if scope.is_none() && pin.is_none() && !filter_image_generation_tool {
@@ -888,8 +891,8 @@ pub(super) async fn handle_client_chat_completions(
     let gw_config = config.ai_gateway.clone();
     let request_logging_enabled = gw_config.request_logging_enabled;
     let request_log_details_enabled = gw_config.request_log_details_enabled;
-    let models_etag = configured_models_etag(&gw_config);
     drop(config);
+    let models_etag = desktop_models_etag(&gw_config);
     let in_flight = AI_GATEWAY_IN_FLIGHT.fetch_add(1, Ordering::AcqRel) + 1;
     let _in_flight_guard = AiGatewayInFlightGuard;
 
@@ -1426,6 +1429,22 @@ fn is_circuit_breaker_failure(status: axum::http::StatusCode) -> bool {
         || status == axum::http::StatusCode::REQUEST_TIMEOUT
 }
 
+// Codex can send the global TOML effort in preference to a model's catalog
+// default. Only translate unsupported levels on the corresponding native route.
+fn normalize_codex_effort(body: &mut serde_json::Value, provider: &ProviderType) {
+    let Some(effort) = body.pointer_mut("/reasoning/effort") else { return };
+    match (provider, effort.as_str()) {
+        (ProviderType::DeepSeekResponses | ProviderType::KimiResponses, Some("medium")) => {
+            *effort = json!("high");
+        }
+        (ProviderType::DeepSeekResponses | ProviderType::KimiResponses, Some("xhigh" | "ultra")) => {
+            *effort = json!("max");
+        }
+        (ProviderType::GrokResponses, Some("max" | "ultra")) => *effort = json!("xhigh"),
+        _ => {}
+    }
+}
+
 fn deserialize_gateway_request(raw_body: serde_json::Value) -> Result<GatewayRequest, String> {
     let deserializer = raw_body.into_deserializer();
     serde_path_to_error::deserialize(deserializer).map_err(|err| err.to_string())
@@ -1618,7 +1637,7 @@ pub async fn handle_models(State(state): State<SharedState>) -> impl IntoRespons
     let gw_config = config.ai_gateway.clone();
     drop(config);
 
-    let (models, models_etag) = configured_models_response_with_etag(&gw_config);
+    let (models, models_etag) = desktop_models_with_etag(&gw_config);
     let mut response = Json(models).into_response();
     set_etag_header(&mut response, &models_etag);
     response
@@ -1958,6 +1977,27 @@ mod tests {
         deserialize_gateway_request, filter_image_generation_tools, insert_initial_image_log,
         strip_hosted_web_search_from_lite_request_tools,
     };
+
+    #[test]
+    fn codex_effort_matches_native_routes_and_preserves_client_choice() {
+        use ProviderType::*;
+        for (provider, effort, expected) in [
+            (DeepSeekResponses, "medium", "high"),
+            (DeepSeekResponses, "xhigh", "max"),
+            (DeepSeekResponses, "low", "low"),
+            (KimiResponses, "ultra", "max"),
+            (GrokResponses, "max", "xhigh"),
+            (OpenAiResponses, "ultra", "ultra"),
+            (ChatGptResponses, "disabled", "disabled"),
+        ] {
+            let mut body = json!({"reasoning":{"effort":effort,"summary":"none"}});
+            super::normalize_codex_effort(&mut body, &provider);
+            assert_eq!(body, json!({"reasoning":{"effort":expected,"summary":"none"}}));
+        }
+        let mut body = json!({});
+        super::normalize_codex_effort(&mut body, &DeepSeekResponses);
+        assert_eq!(body, json!({}));
+    }
 
     fn lite_request(model: &str) -> serde_json::Value {
         json!({

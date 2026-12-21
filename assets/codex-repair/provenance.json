@@ -3,6 +3,13 @@
   "commit": "4c318c42fb1d9faa09418f96a7eb53bf852f9fb4",
   "reviewedIncrements": [
     {
+      "installedReference": "OpenAI.Codex 26.1215.5372.0 Windows x64",
+      "implementedFiles": ["renderer-adapter.js", "hub-repair.cjs"],
+      "scope": "Hub 1.1.1 local compatibility update based on read-only inspection of the split webview. Fast picker, request and per-model speed restore; Ultra list selection and host options. No upstream tool replacement.",
+      "validation": "14 renderer ES modules adapted in memory, parsed without execution and checked for idempotence. No installed resource or user setting was changed.",
+      "acceptance": null
+    },
+    {
       "date": "2026-11-11",
       "localSkillHead": "ffe47a4f6416b7eb54e6afad6302c83c88809644",
       "reviewedUpstreamCommit": "762c170bf5bf9dce1c15363472cf80cc5e4c3ae5",

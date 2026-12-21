@@ -7,7 +7,6 @@ use std::{
     fs,
     io::Read,
     path::Path,
-    process::Command,
     rc::Rc,
     sync::{
         Arc, Mutex,
@@ -19,9 +18,13 @@ use std::{
 
 use reqwest::{blocking::Client, redirect::Policy};
 use serde::Deserialize;
+#[cfg(any(windows, target_os = "macos"))]
+use std::process::Command;
 use url::Url;
 use wxdragon::{prelude::*, timer::Timer};
 
+#[cfg(any(target_os = "linux", test))]
+mod deb;
 mod transfer;
 use super::controls::{Button, ButtonKind};
 use super::text::GuiText;
@@ -35,6 +38,17 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+pub(super) fn linux_target() -> Option<(&'static str, &'static str)> {
+    static TARGET: std::sync::OnceLock<Option<deb::Target>> = std::sync::OnceLock::new();
+    *TARGET.get_or_init(|| {
+        let release = fs::read_to_string("/etc/os-release")
+            .or_else(|_| fs::read_to_string("/usr/lib/os-release"))
+            .ok()?;
+        deb::target(&release, std::env::consts::ARCH)
+    })
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Platform {
@@ -98,6 +112,11 @@ struct UpdateDownload {
 #[derive(Debug)]
 enum Availability {
     Current(String),
+    #[cfg(any(target_os = "linux", test))]
+    Deb {
+        version: String,
+        package: String,
+    },
     Newer {
         version: String,
         notes: Option<String>,
@@ -255,6 +274,8 @@ impl Updater {
             });
             state.timer.replace(Some(timer));
             timers.track(&state.timer);
+        }
+        if Platform::current().is_some() || cfg!(target_os = "linux") {
             let weak = Rc::downgrade(&state);
             frame.on_activate(move |event| {
                 if let WindowEventData::Activate(event) = &event
@@ -272,19 +293,31 @@ impl Updater {
     }
 
     pub(super) fn manual_action(&self) -> Option<Rc<dyn Fn()>> {
-        let platform = Platform::current()?;
         let updater = self.clone();
-        Some(Rc::new(move || updater.check(platform, true)))
+        #[cfg(target_os = "linux")]
+        if let Some(target) = linux_target() {
+            return Some(Rc::new(move || {
+                updater.check(true, move |text| deb::check(text, target))
+            }));
+        }
+        let platform = Platform::current()?;
+        Some(Rc::new(move || {
+            updater.check(true, move |text| check_for_updates(text, platform))
+        }))
     }
 
     pub(super) fn start(&self) {
         let Some(platform) = Platform::current() else {
             return;
         };
-        self.check(platform, false);
+        self.check(false, move |text| check_for_updates(text, platform));
     }
 
-    fn check(&self, platform: Platform, manual: bool) {
+    fn check(
+        &self,
+        manual: bool,
+        fetch: impl FnOnce(GuiText) -> Result<Availability, String> + Send + 'static,
+    ) {
         let state = &self.0;
         if state.quitting.load(Ordering::SeqCst)
             || !matches!(*state.transfer.borrow(), Transfer::Idle)
@@ -308,7 +341,7 @@ impl Updater {
         }
         thread::spawn(move || {
             let started = Instant::now();
-            let result = check_for_updates(text, platform);
+            let result = fetch(text);
             if let Err(error) = &result {
                 write_update_check_diagnostics(started.elapsed(), error);
             }
@@ -352,6 +385,24 @@ impl Updater {
         match result {
             Ok(Availability::Current(latest)) => {
                 show_info(frame, &text.already_latest_version(current, &latest));
+            }
+            #[cfg(any(target_os = "linux", test))]
+            Ok(Availability::Deb { version, package }) => {
+                state.activity.set(Activity::Prompting);
+                let accepted = feedback::confirm_with_cancel(
+                    frame,
+                    text.update_dialog_title(),
+                    &text.new_deb_message(current, &version, &package),
+                    text.open_release_page(),
+                    text.update_later(),
+                );
+                state.activity.set(Activity::Idle);
+                if accepted && !state.quitting.load(Ordering::SeqCst) {
+                    let page = format!("{PROJECT_HOME_URL}/releases/tag/{version}");
+                    if let Err(error) = super::browser::open_url_in_browser(text, &page) {
+                        show_error(frame, &error);
+                    }
+                }
             }
             Ok(Availability::Newer {
                 version,

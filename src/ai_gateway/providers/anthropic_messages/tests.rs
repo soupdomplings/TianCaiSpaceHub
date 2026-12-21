@@ -1453,6 +1453,20 @@ fn builds_glm_reasoning_effort_from_reasoning() {
 }
 
 #[test]
+fn maps_ultra_reasoning_to_the_highest_messages_effort() {
+    let mut req = request(vec![message("user", "think carefully")]);
+    req.reasoning = Some(Reasoning {
+        effort: Some("ultra".into()),
+        budget_tokens: None,
+        generate_summary: None,
+    });
+    let (glm, _) = build_anthropic_request(&req, AnthropicProviderProfile::GlmAnthropic).unwrap();
+    let (claude, _) = build_anthropic_request(&req, AnthropicProviderProfile::Anthropic).unwrap();
+    assert_eq!(glm["reasoning_effort"], "max");
+    assert_eq!(claude["output_config"]["effort"], "max");
+}
+
+#[test]
 fn maps_glm_medium_reasoning_to_high() {
     let mut req = request(vec![message("user", "think carefully")]);
     req.reasoning = Some(Reasoning {

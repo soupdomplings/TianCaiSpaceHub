@@ -41,6 +41,7 @@ pub(super) struct ClientPage {
     pub skills_host: Panel,
     pub mcp_host: Panel,
     settings: super::client_header::ClientSettings,
+    management: Option<super::client_management::Management>,
     workbuddy_share: Option<super::workbuddy_share_settings::ShareSettings>,
     id: ClientId,
     graph: Panel,
@@ -88,7 +89,10 @@ impl ClientPage {
         let column = BoxSizer::builder(Orientation::Vertical).build();
         let state_label = shell.status;
         state_label.set_foreground_color(t.ink_secondary);
-        let header = super::client_header::ClientHeader::new(&page, id);
+        let host = (id == ClientId::Codex)
+            .then(super::client_management::Host::current)
+            .flatten();
+        let header = super::client_header::ClientHeader::with_management(&page, id, host.is_some());
         let reload = header.reload;
         let open = header.launch;
         let buttons = header.tabs;
@@ -149,6 +153,10 @@ impl ClientPage {
             host
         });
         let settings = super::client_header::ClientSettings::new(&hosts[2], id);
+        let management = header
+            .check_clients
+            .zip(host)
+            .map(|(check, host)| super::client_management::Management::new(&book, check, host, frame));
         if let Some(col) = hosts[2].get_sizer() {
             col.add(
                 &settings.panel,
@@ -189,6 +197,7 @@ impl ClientPage {
             mcp_host: hosts[1],
             settings_host: hosts[2],
             settings,
+            management,
             workbuddy_share,
             id,
             graph,
@@ -233,7 +242,9 @@ impl ClientPage {
             let u = ui.clone();
             button.on_click(move |_| {
                 u.select(index);
-                u.fetch();
+                if index != super::client_management::TAB {
+                    u.fetch();
+                }
             });
         }
         if !matches!(id, ClientId::WorkBuddy | ClientId::Tiangong) {
@@ -343,10 +354,19 @@ impl ClientPage {
                 u.render();
             }
             u.apply_pending();
+            if let Some(management) = &u.management {
+                management.poll(
+                    u.book.selection() == super::client_management::TAB as i32
+                        && u.frame.is_shown()
+                        && !u.frame.is_iconized(),
+                );
+            }
             if let Some(share) = &u.workbuddy_share {
                 share.tick(u.book.selection() == 4 && u.frame.is_shown() && !u.frame.is_iconized());
             }
-            if u.last.get().elapsed() > Duration::from_secs(5) {
+            if u.book.selection() != super::client_management::TAB as i32
+                && u.last.get().elapsed() > Duration::from_secs(5)
+            {
                 u.fetch();
             }
             u.graph.refresh(false, None);
@@ -1329,6 +1349,9 @@ impl ClientPage {
         }
         let previous = self.book.selection();
         self.book.change_selection(index);
+        if let Some(management) = &self.management {
+            management.set_visible(index == super::client_management::TAB, self.launch);
+        }
         if index == 1 {
             let draft = self.selected().is_some_and(|r| r["draft"] == true);
             self.model_view.show_draft(draft);

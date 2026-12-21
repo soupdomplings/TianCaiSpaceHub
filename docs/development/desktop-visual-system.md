@@ -1,5 +1,17 @@
 # V1 桌面视觉与组件规范
 
+## V1.1.1 · 接入设置
+
+「ChatGPT / Codex → 接入设置」中，思考强度为一行六个复选项，默认全选，有个人偏好时回填，全部取消时在原位置提示并禁用保存，与上下文、自动压缩阈值共用两列布局和「保存设置」。初始读入配置，保留用户草稿，只有发生冲突时才启用「载入磁盘值」。保存结果放在同一行，成功无需关闭弹窗。见[控件](../../src/gui/codex_tab/context_settings.rs)、[默认全选](../../target/v1.1.1-efforts-20261221/review/codex-efforts.png)、[部分勾选](../../target/v1.1.1-efforts-20261221/review/codex-efforts-subset.png)和[设置规则](../dynamic-codex-models.zh-CN.md#codex-上下文设置v1070)。
+
+## V1.1.1 · 客户端管理
+
+**用途与平台**：在 Windows、macOS、银河麒麟 V10 和统信 UOS V20 比较本机与官方版本，按需安装或升级客户端。沿用 Hub 原生控件、字体、颜色、键盘操作和减少动效设置。参考 [apple-design-skill](https://github.com/NutshellEngineering/apple-design-skill/tree/main/skills/apple-design-skill) 的 macOS 页面组织原则。
+
+**导航与内容**：同一客户端内用[页签切换](https://developer.apple.com/design/human-interface-guidelines/tab-views)；「检查更新」占用原启动按钮位置，切回其他页签时还原。系统与架构在列表上方。按[列表](https://developer.apple.com/design/human-interface-guidelines/lists-and-tables)组织桌面版、CLI 和适用时的桌面版依赖，使用一组细分隔线，名称与来源靠左，结果靠右。窄窗将版本移至说明行，长内容可垂直滚动。
+
+**状态与可访问性**：本机读取、联网查询、下载和预检均为后台操作。使用[就地反馈](https://developer.apple.com/design/human-interface-guidelines/feedback)，「安装」「更新」「检查并修复」按需在行尾出现。在线安装和更新点击后直接开始，Hub 下载时原位置改为「取消」，说明行显示进度。商店没有回传进度时保持原布局、目标版本和「更新」按钮；切回时后台检查对应客户端，确认达标才显示「已更新」。只在导入本地包或单独修复依赖时核对变更。实现与回退见[客户端管理](../customizations/client-management.md)，[布局预览](../releases/v1.1.1.md#验证范围)使用合成数据。
+
 ## V1.0.88 · 移除 AI 协作工作台
 
 [工作空间侧栏](../../src/gui/shell/rail.rs)已移除「AI 协作」和对应图标。[主窗口](../../src/gui.rs)不再创建工作台页面、处理页面切换或同步画布状态。原生会话及工作目录保留，详见[移除后的数据与回退](../customizations/ai-collaboration.md#移除后的数据与回退)。以下两个条目仅保留旧版交付记录的引用。

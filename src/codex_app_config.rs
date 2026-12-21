@@ -8,7 +8,7 @@ mod sidebar_projects;
 pub(crate) use cc_switch::{CatalogConnection, prepare_model_catalog};
 pub(crate) use context_settings::{
     ContextSettings, ContextSettingsConflict, ContextSettingsRequest, ContextSettingsStatus,
-    InvalidContextSettings, save_codex_context_settings,
+    InvalidContextSettings, catalog_settings, save_codex_context_settings,
 };
 pub(crate) use history_location::repair_history_location;
 pub(crate) use project_membership::{
@@ -86,8 +86,9 @@ const PLUGIN_BLOCKING_FEATURE_FLAGS: &[&str] =
 const DESKTOP_REASONING_EFFORTS_KEY: &str = "enabled-reasoning-efforts";
 const DESKTOP_CONVERSATION_MODE_KEY: &str = "conversationDetailMode";
 const DESKTOP_COMMANDS_MODE: &str = "STEPS_COMMANDS";
-const LEGACY_DESKTOP_REASONING_EFFORTS: &[&str] =
+pub(crate) const MODEL_REASONING_EFFORTS: &[&str] =
     &["low", "medium", "high", "xhigh", "max", "ultra"];
+const LEGACY_DESKTOP_REASONING_EFFORTS: &[&str] = MODEL_REASONING_EFFORTS;
 pub(crate) const DEFAULT_DESKTOP_REASONING_EFFORTS: &[&str] = &[
     "low",
     "medium",
@@ -97,7 +98,6 @@ pub(crate) const DEFAULT_DESKTOP_REASONING_EFFORTS: &[&str] = &[
     "ultra",
     "persistent",
 ];
-pub(crate) const REQUIRED_DESKTOP_REASONING_EFFORTS: &[&str] = &["max", "ultra"];
 const REQUIRED_OPENAI_BUNDLED_PLUGIN_IDS: &[&str] = &[
     "browser@openai-bundled",
     "chrome@openai-bundled",
@@ -1790,14 +1790,7 @@ fn managed_gateway_config_is_current(
         .and_then(|features| features.get("fast_mode"))
         .and_then(toml_edit::Item::as_bool)
         != Some(true)
-        || !desktop_reasoning_efforts(&doc)
-            .ok()
-            .flatten()
-            .is_some_and(|efforts| {
-                REQUIRED_DESKTOP_REASONING_EFFORTS
-                    .iter()
-                    .all(|required| efforts.iter().any(|effort| effort == required))
-            })
+        || !matches!(desktop_reasoning_efforts(&doc), Ok(Some(_)))
         || config_path
             .parent()
             .is_some_and(|home| !matches!(legacy_reasoning_defaults(home, &doc), Ok(None)))
@@ -2093,6 +2086,10 @@ fn restore_conversation_mode(doc: &mut toml_edit::DocumentMut, backup: &Conversa
 }
 
 fn desktop_reasoning_efforts(doc: &toml_edit::DocumentMut) -> Result<Option<Vec<String>>> {
+    desktop_reasoning_efforts_in(doc.as_table())
+}
+
+fn desktop_reasoning_efforts_in(doc: &toml_edit::Table) -> Result<Option<Vec<String>>> {
     let Some(desktop) = doc.get("desktop") else {
         return Ok(None);
     };
@@ -2179,14 +2176,7 @@ fn enable_model_controls(codex_home: &Path, doc: &mut toml_edit::DocumentMut) ->
     if upgrade.is_some() {
         efforts.push("persistent");
     }
-    for required in REQUIRED_DESKTOP_REASONING_EFFORTS {
-        if !efforts
-            .iter()
-            .any(|effort| effort.as_str() == Some(required))
-        {
-            efforts.push(*required);
-        }
-    }
+    // An existing list is a user preference, including omitted max/ultra.
     let managed_reasoning_efforts: Vec<String> = efforts
         .iter()
         .map(|effort| {
@@ -3927,9 +3917,11 @@ pub(crate) fn default_codex_home() -> PathBuf {
 
 pub(crate) fn clear_codex_models_cache(codex_home: Option<PathBuf>) -> Result<bool> {
     let _access = crate::codex_access::operation()?;
-    let cache_path = codex_home
-        .unwrap_or_else(default_codex_home)
-        .join(CODEX_MODELS_CACHE_FILE);
+    remove_models_cache(&codex_home.unwrap_or_else(default_codex_home))
+}
+
+fn remove_models_cache(home: &Path) -> Result<bool> {
+    let cache_path = home.join(CODEX_MODELS_CACHE_FILE);
     match std::fs::remove_file(&cache_path) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),

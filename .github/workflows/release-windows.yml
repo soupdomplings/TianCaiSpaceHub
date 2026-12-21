@@ -123,7 +123,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          cargo build --locked --release --features gui --bin TianCaiSpaceHub
+          cargo build --locked --release --features desktop-runtime-only --bin TianCaiSpaceHub
 
       - name: Sign Binaries
         if: env.HAS_WINDOWS_CODESIGN == 'true'

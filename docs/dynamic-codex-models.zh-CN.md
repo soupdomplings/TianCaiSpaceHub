@@ -72,9 +72,23 @@ Hub 在每次[构建 HTTP 请求](../src/ai_gateway/providers/openai_responses.r
 
 ## Codex 上下文设置（V1.0.70）
 
-「ChatGPT / Codex → 接入设置」显示当前接入目录 `config.toml` 的「上下文大小（Token）」和「自动压缩阈值（Token）」。前者对应 `model_context_window`，后者对应 `model_auto_compact_token_limit`。两项都接受十进制正整数，各项留空并保存可删除对应的顶层键，沿用模型默认值。保存后完全退出并重新打开 ChatGPT / Codex，使客户端重新读取配置。字段含义见 [Codex 官方配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)。
+V1.1.1 在「ChatGPT / Codex → 接入设置」增加「思考强度」多选。首次没有偏好时六档全选，已有列表按原值回填。日常在 ChatGPT 内随时切换已勾选的可用档位，无需重新保存 Hub 设置。三项共用「保存设置」，成功后在原位置提示。保存后完全退出并重新打开 ChatGPT / Codex；建议先开新会话验证，再切回旧会话。客户端可能保留会话自己的选择，Hub 不改写历史消息或线程快照。
 
-Hub 读取实际文件预填。常规刷新保留草稿；如果磁盘上的这两项有变化，「载入磁盘值」可以用最新的值替换草稿。保存时再次核对磁盘值，文件有冲突时可重新读取后再修改。保存保留其他设置和分组，成功提示以前会回读这两项。可用界面逐项清空或填回原值，也可在核对后参考同目录 `config.toml.bak` 手动恢复原设置。
+| 设置 | 当前接入目录 `config.toml` 键 | 用法 |
+| --- | --- | --- |
+| 上下文大小（Token） | `model_context_window` | 按渠道支持的容量填十进制正整数，例如 `128000`。留空恢复默认。 |
+| 自动压缩阈值（Token） | `model_auto_compact_token_limit` | 正整数或留空。由客户端执行，与 Hub 的 80 MB 开关独立。 |
+| 思考强度 | `desktop.enabled-reasoning-efforts` | 勾选 `low`、`medium`、`high`、`xhigh`、`max`、`ultra`，至少保留一档。原有 `persistent` 和自定义项单独保留；不改当前的 `model_reasoning_effort`。 |
+
+窗口和阈值是 [Codex 全局配置](https://learn.chatgpt.com/docs/config-file/config-reference)，可用档位来自桌面偏好。Hub 先按渠道解析别名，再对非 GPT 模型生成目录：
+
+- 有上下文设置时，将其用作窗口和上限，可用比例为 100%。旧版未识别型号的窗口和上限都为 32768，[客户端取较小值](https://github.com/openai/codex/blob/main/codex-rs/models-manager/src/model_info.rs#L17)后再按 95% 计算，约为 31K。现在未填写时，已知模型保留模板值；通用第三方模板沿用 Responses 的 272000，不再声明 32768 上限。此默认值不是上游容量保证，实际限制以渠道为准。
+- 通用第三方模型使用勾选的普通档位，专用模板只保留勾选且支持的档位。例如默认全选时，DeepSeek V4 可在客户端切换 `low/high/max`；只勾选 `medium/xhigh` 时该模板没有交集，需勾选它支持的档位。模板默认档被移除时改用剩余首档。支持的会话选择直接透传，DeepSeek/Kimi 原生 Responses 将旧请求的 `medium` 映射为 `high`，`xhigh`、`ultra` 映射为 `max`，DeepSeek 兼容 Chat 使用 `high/max`。
+- 专门配置的模型窗口和上限、禁用推理的模型或 Chat 渠道、天工分享的原生参数优先。GPT 目录沿用自己的能力参数。天才搭档与本机协助的独立目录不读取这组桌面默认值。
+
+Hub 从磁盘预填，刷新保留草稿。任一项外部变化时可用「载入磁盘值」替换草稿。保存前核对路径、三项原值和文件后改，备份并原子写入后回读，保留其他分组和注释。数字可清空，普通档位可全部勾回或恢复原组合，也可核对同目录 `config.toml.bak`。回退旧版时客户端配置仍在，旧网关可能重新限制未知型号。
+
+模型列表和会话返回相同来源的 ETag；读取列表时重读设置，普通请求复用快照。修改窗口或强度后使快照失效，仅清理当前 Hub 受管动态目录的 `models_cache.json`，不接管第三方静态目录。入口：[目录构建](../src/ai_gateway/catalog.rs)、[能力与档位](../src/ai_gateway/catalog/capabilities.rs)、[网关](../src/ai_gateway/handler.rs)、[本批验证](releases/v1.1.1.md)。
 
 上下文设置与客户端初始化独立。Hub 启动时根据接入状态同步地址。 [Hub 启动时同步 ChatGPT 地址](customizations/codex-startup-repair.md#hub-启动时同步-chatgpt-地址)
 
@@ -132,9 +146,22 @@ ChatGPT / Codex 的「模型」页已移除批量勾选渠道模型的「同步�
 
 旧版沿用 6.0 / 6.1 模板并单独设置上限。V1.0.73 起只为选中的模型生成[协议字段](../src/ai_gateway/catalog/capabilities.rs)，具体差异见上方官方核对表。
 
-2026-11-11 当前 V1.0.17 开发增补：针对 Windows Codex `26.1103.7773.0` 的数字异步资源结构修复增强启动中的 Ultra / Fast 缺项；现已纳入 [V1.0.18 本地测试包](releases/v1.0.18.md)，真实增强启动待用户安装验收，未正式发布。只读安装资源副本验证与使用边界如下，历史版本的包和验收结果保留原归属。
+## Fast 与 Ultra 的独立界面资源适配（V1.1.1）
+
+Windows 本机样本 `OpenAI.Codex 26.1215.5372.0` 将界面放在单独的 `webview.asar`。原来的数字脚本路径仍能拦截，但 Fast 界面把认证判断移进缓存函数、请求改为直接调用模块成员，Ultra 从查询前的变量移到模型列表筛选中。旧适配器在这批脚本上四类匹配均为零。即使配置里已有 Fast 和 Ultra，菜单也可能缺项。另有一条独立路径负责按模型恢复已选速度。
+
+完全退出客户端，再从 Hub **增强启动**。本次只适配加载进内存的脚本。使用 Hub 受管的本机 `ai-gateway`、`features.fast_mode=true`，并在「接入设置」的多选中保留需要的思考档位。Fast 是速度，Ultra 是思考强度；两者均取决于模型与渠道，不能用某个模型未提供 Fast 证明适配失败。
+
+- Fast 在认证缓存读取之后按本地主机判断，避免同一认证切换主机时沿用错误状态。界面、请求和已保存速度的恢复仍执行原有模型筛选、加载、重试、缓存及 requirements 计算，不代选 Fast，也不向请求补写速度。
+- Ultra 同时核对模型列表和主机初始化。新列表按会话指定的 Provider 优先，其次使用默认配置；Hub 分支只对本机自定义 `ai-gateway` 且非团队目录生效。显式关闭查询、用户取消勾选或模型不支持时不补回 Ultra。保留客户端自身的可用性判断，不改账号偏好。
+
+[增强脚本 v27](../src/codex_app_enhanced.rs) 复用[响应拦截](../src/codex_app_enhanced/model_controls.rs)和[适配器](../assets/codex-repair/renderer-adapter.js)，不按版本号白名单选择。新旧布局混合或重复匹配时跳过该项；`fastRestore` 与 `ultraHost` 单独记录，源码标记仍为 v2。退出客户端即可结束本次内存适配，无新增持久配置。独立资源不走[深度修复](customizations/codex-repair-center.md)的安装文件替换。
+
+从 9,594 份数字异步脚本筛出 173 份候选，实际匹配 Fast 界面 6 处、请求 7 处、速度恢复 5 处，Ultra 查询及主机各 1 处。共 14 个不同模块通过内存语法和幂等检查。[本批验证](releases/v1.1.1.md#验证范围)仅覆盖离线行为及构建；是否显示、能否跨会话保留以及[实际请求档位](#fast-实际请求核对)由用户验收。
 
 ## 新版原生模型控制适配（2026-11-11）
+
+历史记录：Windows Codex `26.1103.7773.0` 的数字异步资源适配由 V1.0.17 开发，纳入 [V1.0.18 本地测试包](releases/v1.0.18.md)。以下验证归属该版本。
 
 该版前端改为 `webview/assets/async/<数字>.<hash>.js`，同一功能存在多份按需加载副本。原来仅拦截 `app-initial-*`、`use-service-tier-settings-*` 等命名文件，无法覆盖这些资源。现有 CDP 拦截器新增数字异步路径及 `initialize-app-host-services-*`，按实际函数结构适配每份已加载脚本；不依赖资源哈希或版本白名单。取消原先按 16 个同时暂停请求直接放行的限制，避免新版并行加载时漏掉模型控制；单资源大小和 10 秒放行截止点保持。
 
@@ -204,13 +231,13 @@ enabled-reasoning-efforts = ["low", "medium", "high", "xhigh", "max", "ultra", "
 fast_mode = true
 ```
 
-已有 `enabled-reasoning-efforts` 数组时，保留原条目、顺序和数组注释，只补缺少的 `max`、`ultra`，不重复追加；原键不存在或确认是旧 Hub 写入的未改动默认值时使用示例列表，原空数组只补两档。除上节受管对话模式外，其他 desktop/features 设置、当前 `model`、`model_reasoning_effort`、`service_tier` 及 `desktop.default-service-tier` 均保留，不自动切换当前使用的强度或速度。内联表按原有 helper 合并；desktop/features 类型错误、推理列表不是纯文字数组或 Fast 开关不是布尔值时，在写入 config.toml 前提示修正，不清空这些配置来强行初始化。模型控制选项沿用既有字段。
+V1.1.1 起，初始化、更新与普通修复在缺少 `enabled-reasoning-efforts` 时填入示例列表，已有数组尊重用户选择，不强行补回取消的 `max` 或 `ultra`，不因此反复提示更新。旧 Hub 的默认六档仅在原有严格条件下迁移。除上节受管对话模式外，其他 desktop/features 设置、当前 `model`、`model_reasoning_effort`、`service_tier` 及 `desktop.default-service-tier` 均保留，不自动切换当前使用的强度或速度。内联表按原有 helper 合并；desktop/features 类型错误、推理列表不是纯文字数组或 Fast 开关不是布尔值时，在写入 config.toml 前提示修正，不清空这些配置来强行初始化。模型控制选项沿用既有字段。
 
 Fast 开关依据 [OpenAI 官方速度配置说明](https://learn.chatgpt.com/docs/agent-configuration/speed)。它不足以独立保证自定义 Provider 的桌面入口显示。只读核对 Codex `26.1013.4894.0` 确认：默认 `requires_openai_auth=false + Actor Authorization` 时，界面没有 ChatGPT 登录态；Fast 的界面和请求辅助函数分别据此返回不可用，ULTRA 的模型列表还受 `1186680773` 控制。前轮 `a68b5a6` 只写配置，用户在同版本、增强启动、多个模型下反馈仅 MAX 显示。
 
 增强启动通过原有本机 CDP 会话，定向适配内存中加载的模型控制脚本：只在当前 Provider 确认为本 Hub 受管 `ai-gateway`、且 `features.fast_mode=true` 时启用，具体例外限定 `hostId=local`。Fast 支持已核对的 `isServiceTierAllowed` 布尔结构和 `serviceTierAccess` 访问状态结构：旧版仅判断 ChatGPT 认证、请求返回 false/布尔 requirements；较新版另支持 PAT、返回 null/访问状态对象。只向各自原认证条件增加受管本机分支，保留原返回类型、认证读取、待加载/空数据保护、真实 requirements、缓存、显式禁止项及失败处理，不强制返回可用，也不改全局账号或 Provider 身份。ULTRA 仅放行本地模型查询的显示过滤，仍须推理列表勾选和模型真实能力，不全局覆盖 Statsig gate。前两份资源的模型配置查询默认 `includeUltraReasoningEffort=true`，Hub 不为此改 ChatGPT 账号设置或额外写入 slider 配置。
 
-适配不按 Codex 版本号、版本白名单或 ASAR 哈希选择分支，而是识别加载模块的关键字段、调用结构并核对局部变量；例如 `teamCatalog` 有无均按实际结构处理。source marker v2 / 增强脚本 v24 是 Hub 自身脚本标记，不是 Codex 版本限制。无法唯一识别的可选结构保持原脚本，不将缺少 Fast 或 Ultra 作为启动错误，也不阻止另一项成功适配。两项都未适配时仍按客户端原有行为启动；已安装的拦截器继续处理后续按需加载的模块。当前不能保证所有历史和未来版本均出现这些选项，成功启动也不代表所有增强选项可用。修复中心内的原生二进制或旧 service 专项另要求完整文件哈希，不套用本段页面匹配规则。
+适配不按 Codex 版本号、版本白名单或 ASAR 哈希选择分支，而是识别加载模块的关键字段、调用结构并核对局部变量；例如 `teamCatalog` 有无均按实际结构处理。source marker v2 / 增强脚本 v27 是 Hub 自身脚本标记，不是 Codex 版本限制。无法唯一识别的可选结构保持原脚本，不将缺少 Fast 或 Ultra 作为启动错误，也不阻止另一项成功适配。两项都未适配时仍按客户端原有行为启动；已安装的拦截器继续处理后续按需加载的模块。当前不能保证所有历史和未来版本均出现这些选项，成功启动也不代表所有增强选项可用。修复中心内的原生二进制或旧 service 专项另要求完整文件哈希，不套用本段页面匹配规则。
 
 新提供的实际旧机 ASAR 资源元数据为 `26.917.51856`，与此前 `26.1007.71326` 不同；这些值仅表示资源样本，不是适配白名单或桌面显示版本。旧机使用 `isServiceTierAllowed` 布尔 UI 及返回 false 的请求 helper，旧规则只识别较新访问状态结构，故原日志 Fast 两项未加载，而 Ultra 已加载。本轮补齐这两种 Fast 结构的共同认证/host 前缀和已核对结果形态，增加逗号边界，校验所有复用变量和结果，再在整个模块唯一匹配时修改。三份实际资源中 Fast UI/请求与 Ultra 均各唯一匹配，静态等效改写后完整模块语法通过；旧机本轮实机仍待用户验收。[前轮诊断](releases/v0.4.30-5.md#2026-10-19-较旧客户端-fast-适配缺项诊断) 中“尚缺该机资源”属于当时状态，现已补齐。
 
@@ -283,7 +310,7 @@ Fast 在 OpenAI Responses 请求正文中对应 `service_tier: "priority"`；思
 
 - 先看渠道别名的上游目标。按完整 ID 识别，允许厂商命名空间和大小写差异；例如 `vendor/gpt-6.3-astra` 可识别，`gpt-6.3-astra-preview` 不按相近名称猜测。没有匹配的渠道时仍显示用户保存的 ID，发送需启用对应渠道。
 - 同一个 ID 对应多个启用渠道时，只有全都指向 6.3 Astra 且采用原生 OpenAI Responses 或 ChatGPT Responses 才暴露持续模式。旧版 Chat Completions 转换或其他同名路由不宣称支持。
-- 保留手动配置的 `capabilityProfile` 和上下文、图片、推理覆盖；指定配置不能给其他模型强行增加持续模式。未知型号默认 32768、文本、普通 Responses。
+- 保留手动配置的 `capabilityProfile` 和上下文、图片、推理覆盖；指定配置不能给其他模型强行增加持续模式。未知第三方型号以文本、普通 Responses 接入，V1.1.1 起按[接入设置](#codex-上下文设置v1070)提供窗口和思考档位。
 
 高级能力目前通过 Hub 的 `config.toml` 配置。按上游实际支持情况添加条目后重启 Hub；能力配置变化也会改变模型目录 ETag。不要把示例数值当作某个新模型的官方规格。
 

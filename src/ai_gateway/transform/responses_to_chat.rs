@@ -816,11 +816,11 @@ fn apply_reasoning(body: &mut Value, reasoning: &Reasoning, deepseek_mode: bool)
     }
 }
 
-/// DeepSeek reasoning effort 映射：low/medium/minimal → high, xhigh → max, 其余保留。
+/// DeepSeek reasoning effort 映射：low/medium/minimal → high, xhigh/ultra → max, 其余保留。
 fn normalize_deepseek_effort(effort: &str) -> &str {
     match effort {
         "low" | "medium" | "minimal" => "high",
-        "xhigh" => "max",
+        "xhigh" | "ultra" => "max",
         other => other, // "high", "max" 等直接透传
     }
 }
@@ -2618,15 +2618,18 @@ mod tests {
     }
 
     #[test]
-    fn test_deepseek_effort_xhigh_maps_to_max() {
-        let mut req = make_request(vec![]);
-        req.reasoning = Some(Reasoning {
-            effort: Some("xhigh".into()),
-            budget_tokens: None,
-            generate_summary: None,
-        });
-        let body = build_chat_request(&req, true).unwrap();
-        assert_eq!(body["reasoning_effort"], "max");
+    fn test_deepseek_effort_xhigh_and_ultra_map_to_max() {
+        for effort in ["xhigh", "ultra"] {
+            let mut req = make_request(vec![]);
+            req.reasoning = Some(Reasoning {
+                effort: Some(effort.into()),
+                budget_tokens: None,
+                generate_summary: None,
+            });
+            let body = build_chat_request(&req, true).unwrap();
+            assert_eq!(body["reasoning_effort"], "max");
+            assert_eq!(build_chat_request(&req, false).unwrap()["reasoning_effort"], effort);
+        }
     }
 
     #[test]

@@ -1,22 +1,20 @@
-# TianCaiSpaceHub v1.1.0
+# TianCaiSpaceHub v1.1.1
 
 ## 本次更新
 
-- **ChatGPT / Codex 模型接入**：保存远端模型时同步补齐来源渠道，修复已选模型仍报 422 的问题。之前遇到这个问题的用户可从目标渠道重新获取并保存模型列表。
-- **长对话**：适用的 Responses 请求达到 80 MB 时，Hub 会在转发前尝试压缩较早的历史，保留最新输入。可在「ChatGPT / Codex → 接入设置」关闭。
-- **请求日志**：修复双击无法打开详情的问题。默认超过 1 GB 时自动清理较早的已结束请求，可调整上限或关闭清理。
-- **后台更新**：Windows 和 macOS 可在主窗口查看下载进度、取消下载。校验通过后再由你选择安装或打开 DMG。
-- **界面精简**：移除内部测试版的 AI 协作工作台。原客户端会话、已有项目数据和成果文件保留。
+- **Fast 和 Ultra**：修复部分新版 Windows 客户端中 Fast 选项消失、切回模型后没有沿用已选速度，以及 Ultra 思考档位缺失的问题。请完全退出 ChatGPT / Codex，再从 Hub「增强启动」。显示范围取决于接入设置、模型和渠道支持。
+- **上下文与思考强度**：「ChatGPT / Codex → 接入设置」可多选思考强度，默认全选，在 ChatGPT 里即可切换模型支持的档位。DeepSeek 等第三方模型使用设置中的上下文大小，修复未识别型号被限制在约 31K 且无法选档的问题。保存后请完全退出并重新打开客户端。可用档位和实际容量以模型及渠道为准。
+- **客户端管理**：在「ChatGPT / Codex → 客户端管理」点一次「安装」或「更新」即可开始，也可导入官方本地包。Windows 直接打开 Microsoft Store 并尝试发起更新，macOS 验签后优先直接安装，麒麟/UOS 通过 APT 预检后请求系统授权；独立 Codex CLI 按原渠道更新。
+- **进度与结果**：下载进度显示在对应行。商店没有返回进度时仍显示可更新的版本和「更新」按钮，返回后自动复查本机版本，确认成功才显示「已更新」。
+- **桌面版依赖**：银河麒麟 V10、统信 UOS V20 用户可以核对 ChatGPT 官方 DEB 的依赖，并在列出确切软件包后通过系统授权修复。不会移除软件、降级或隐式升级核心库。
+- **Hub 版本检查**：国产桌面用户可从「帮助 → 版本与维护」检查 Hub 更新。匹配到新版 DEB 后可以查看包名并前往发布页。
+
+**升级前请注意**：「检查与修复」保留启动、项目归类、模型设置、插件缓存、浏览器连接、辅助功能资源和 MCP 路径七项。本版不提供客户端安装文件的深度修复和还原。已有安装文件备份会保留，普通配置仍可恢复。
 
 ## 下载安装
 
-| 系统 | 下载 |
-| --- | --- |
-| Windows x64 | [MSI 安装版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-v1.1.0-windows-x64.msi) · [ZIP 便携版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-v1.1.0-windows-x64.zip) |
-| macOS（Apple 芯片和 Intel） | [DMG 通用版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-v1.1.0-macos-universal.dmg) |
-| 银河麒麟桌面 V10（试用） | [amd64 DEB](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-Kylin-V10-amd64.deb) · [arm64 DEB](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-Kylin-V10-arm64.deb) |
-| 统信桌面 UOS V20（试用） | [amd64 DEB](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-UOS-V20-amd64.deb) · [arm64 DEB](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-UOS-V20-arm64.deb) |
+Windows 和 macOS 用户可通过「帮助 → 版本与维护 → 检查更新」获取已发布的新版 Hub。Windows x64 选择 MSI 或便携 ZIP，Mac 选择通用 DMG。
 
-Windows 和 macOS 旧版用户可在「帮助 → 版本与维护 → 检查更新」获取新版。
+银河麒麟桌面 V10 和统信桌面 UOS V20 首次从 1.1.0 升级需在发布页手动选择匹配系统和架构的试用 DEB。请用 `dpkg --print-architecture` 核对 amd64 或 arm64。[选包及使用说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/main/docs/customizations/kylin-uos.md)
 
-国产桌面试用版首批提供 AI Gateway、天才小分队、请求日志、基础设置及 Codex 和 WorkBuddy 的模型配置。Codex 面向共用本地配置的 CLI 和编辑器，不含 ChatGPT 桌面客户端或增强启动。请用 `dpkg --print-architecture` 核对架构，选择对应系统的 DEB 手动安装。下方 Assets 提供同名 `.sha256` 校验文件。不提供龙芯和服务器版，实机兼容性待验证。[选包及使用说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/main/docs/customizations/kylin-uos.md)
+Hub 下载和预检时可以取消。若商店需要登录或接受协议，请在商店完成；macOS 无法直接替换时会在 Finder 选中应用。麒麟和 UOS 即使通过依赖检查，仍需验证运行兼容性。[检查范围与结果说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/main/docs/customizations/client-management.md)

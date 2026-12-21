@@ -72,6 +72,183 @@ test('native model adapters reject ambiguity and altered variable bindings witho
   assert.equal(adapter(nativeHost.replace('(config),workspace','(config,extra),workspace')).ultraHost,false);
   const source=nativeRequest+'function untouched(){return "neighbor"}';assert.ok(adapter(source).source.includes('function untouched(){return "neighbor"}'));
 });
+// Synthetic split-webview modules; use different identifiers from the desktop.
+const splitUi=[
+  'function accepts(a){return"chatgpt"===a||"personalAccessToken"===a||"amazonBedrock"===a}',
+  'loader.d(out,{},{hook:function(input){let cached,args,access,retry,result,m=(0,react.c)(19),host=input?.hostId??"local",auth=session.read(host),method=auth?.authMethod;',
+  'm[0]!==method?(cached=accepts(method),m[0]=method,m[1]=cached):cached=m[1];let allowed=cached,key=auth?.authMethod??null;',
+  'm[2]!==host||m[3]!==key?(args={authMethod:key,hostId:host},m[2]=host,m[3]=key,m[4]=args):args=m[4];',
+  'let{data:info,isPending:pending,isLoadingError:failed,error:err,refetch:reload}=query.read(query.key,args),busy=!!auth?.isLoading||allowed&&pending;',
+  'm[5]!==info||m[6]!==busy||m[7]!==allowed?(access=allowed&&!busy&&null!=info?tiers.convert(info):null,m[5]=info,m[6]=busy,m[7]=allowed,m[8]=access):access=m[8];',
+  'let value=access;return m[9]!==err||m[10]!==busy||m[11]!==failed||m[12]!==allowed||m[13]!==reload?(retry=allowed&&!busy&&failed&&query.canRetry(0,err)?reload:void 0,m[9]=err,m[10]=busy,m[11]=failed,m[12]=allowed,m[13]=reload,m[14]=retry):retry=m[14],',
+  'm[15]!==busy||m[16]!==value||m[17]!==retry?(result={serviceTierAccess:value,isLoading:busy,retry:retry},m[15]=busy,m[16]=value,m[17]=retry,m[18]=result):result=m[18],result},accepts:accepts});'
+].join('');
+const splitRequest=nativeRequest.replace(/\(0,([\w.]+)\)/g,'$1');
+const splitRestore=[
+  'const pref="composer-speed-by-model-v1",restore=function(scope,auth,host,profile,model,changes){',
+  'let entry=owner(scope,auth,host,profile,model.model);if(null==entry||null==auth)return;',
+  'let saved=changes?.get(entry.history)??read(entry);if(null==saved)return;',
+  'let tier=tiers.forModel(model,saved);if(null==tier||!session.accepts(auth.authMethod))return{tier:null,owner:entry};',
+  'let args={hostId:host,authMethod:auth.authMethod},state=scope.get(query.key,args),check=data=>tiers.allows(tier,null==data?null:tiers.convert(data))?tier:null;',
+  'return state.isLoading?{tier:null,owner:entry,pending:scope.query.getOrFetch(query.key,args).then(check,()=>null)}:{tier:check(state.data),owner:entry}};'
+].join('');
+test('split Fast picker keeps pending, retries, requirement denials and host changes with a shared memo',()=>{
+  const edited=adapter(splitUi),out={},memo=Array(19).fill(Symbol()),auth={authMethod:'apikey'},mode={modelControlsEnabled:true};
+  const reload=()=>{},data={fast:false,ultrafast:true},state={data,refetch:reload};
+  assert.equal(edited.fastUi,true);
+  vm.runInNewContext(edited.source,{globalThis:{__CODEXHUB_ENHANCED_MODE__:mode},out,loader:{d:(target,_,hooks)=>Object.assign(target,hooks)},
+    react:{c:()=>memo},session:{read:()=>auth},query:{read:()=>state,canRetry:(_,err)=>err==='temporary'},tiers:{convert:v=>v}});
+  assert.equal(out.accepts('apikey'),false);
+  assert.equal(out.hook().serviceTierAccess,data);
+  assert.equal(out.hook({hostId:'remote'}).serviceTierAccess,null);
+  assert.equal(out.hook().serviceTierAccess,data);
+  state.isPending=true;
+  assert.equal(out.hook().isLoading,true);
+  assert.equal(out.hook().serviceTierAccess,null);
+  Object.assign(state,{data:null,isPending:false,isLoadingError:true,error:'temporary'});
+  assert.equal(out.hook().retry,reload);
+  assert.equal(out.hook({hostId:'remote'}).retry,undefined);
+  state.error='permanent';
+  assert.equal(out.hook().retry,undefined);
+  state.data=data;mode.modelControlsEnabled=false;
+  assert.equal(out.hook().serviceTierAccess,null);
+  auth.authMethod='chatgpt';
+  assert.equal(out.hook({hostId:'remote'}).serviceTierAccess,data);
+});
+test('split Fast direct calls preserve critical cache reads, disabled response and failure',async()=>{
+  const edited=adapter(splitRequest),requirements={fast:false},events=[];
+  assert.equal(edited.fastRequest,true);
+  const request=vm.runInNewContext(edited.source+';request',{globalThis:{__CODEXHUB_ENHANCED_MODE__:{modelControlsEnabled:true}},
+    authNs:{read:async()=>'apikey'},queryNs:{key:2,read:async(s,h,options)=>{events.push(options.priority);if(s.fail)throw Error('offline');return requirements;}},
+    converter:{convert:r=>r}});
+  const scope={query:{setData(key,args,r){events.push([key,args.hostId,args.authMethod,r]);}}};
+  assert.equal(await request(scope,'remote'),null);
+  assert.equal(await request(scope,'local'),requirements);
+  assert.deepEqual(events,['critical',[2,'local','apikey',requirements]]);
+  await assert.rejects(request({fail:true},'local'),/offline/);
+});
+test('split speed restore keeps the owner, model support, pending lookup and server denial',async()=>{
+  const edited=adapter(splitRestore),mode={modelControlsEnabled:true},entry={history:{}},state={data:{fast:true}};
+  assert.equal(edited.fastRestore,true);
+  const restore=vm.runInNewContext(edited.source+';restore',{globalThis:{__CODEXHUB_ENHANCED_MODE__:mode},session:{accepts:method=>method==='chatgpt'},
+    owner:()=>entry,read:e=>e.history.saved,query:{key:2},tiers:{forModel:(m,v)=>m.supported?v:null,allows:(_,d)=>d?.fast,convert:v=>v}});
+  const scope={get:()=>state,query:{getOrFetch:async(key,args)=>{assert.equal(key,2);assert.equal(args.hostId,'local');if(state.error)throw Error('offline');return state.data;}}};
+  const pick=(host='local',supported=true)=>restore(scope,{authMethod:'apikey'},host,null,{model:'fixture',supported});
+  assert.equal(pick(),undefined);
+  entry.history.saved='priority';
+  assert.equal(pick().tier,'priority');
+  assert.equal(pick().owner,entry);
+  assert.equal(pick('remote').tier,null);
+  assert.equal(pick('local',false).tier,null);
+  state.isLoading=true;
+  assert.equal(await pick().pending,'priority');
+  state.data.fast=false;
+  assert.equal(await pick().pending,null);
+  state.error=true;
+  assert.equal(await pick().pending,null);
+  state.data.fast=true;state.isLoading=false;mode.modelControlsEnabled=false;
+  assert.equal(pick().tier,null);
+});
+const splitUltra=[
+  'const modelQuery=({additionalAvailableModels:extra,authMethod:method,enabledReasoningEfforts:efforts,hostId:host,includeUltraReasoningEffort:include=!0,limit:limit,teamCatalog:team,conversationId:conversation},{get:get,queryClient:cache,scope:scope})=>{',
+  'let{data:data}=get(cfg.key,host,{enabled:!1}),config=null==data?null:providers.read(data.config),override=null==conversation||null!=team||false?void 0:conversation.provider,',
+  'custom=providers.custom(config,override),useConfig=custom&&null==override,daybreak=false;return{queryKey:[host],',
+  'queryFn:()=>cache.sendRequest("model/list",{modelProvider:override,includeHidden:!0,limit:limit}),',
+  'select:get(select,{additionalAvailableModels:extra,apiKeyDaybreakSupported:daybreak,authMethod:method,autoModesEnabled:!flags.disabled(config)&&!custom,',
+  'enabledReasoningEfforts:efforts??Array.from(get(pref.efforts)),includeUltraReasoningEffort:include&&get(gates.key,"1186680773")})}};'
+].join('');
+const splitHost=[
+  'function options(host,scope,client,auth){let raw=client.getQueryData([...cfg.prefix,host.hostId])?.response.config,extras=null,',
+  'config=null==raw?raw:providers.read(raw),key=models.key(host.hostId,auth.authMethod);',
+  'providers.custom(config)&&key.push(config?.model_provider??""),"string"==typeof config?.model_catalog_json&&key.push(config.model_catalog_json);',
+  'let page="local"!==host.hostId||auth.isLoading?void 0:client.getQueryData(key);return{authMethod:"local"===host.hostId?auth.authMethod:null,ready:true,',
+  'enabledReasoningEfforts:scope.get(pref.efforts),extra:extras,hostId:host.hostId,hasCloudEnvironment:host.hasCloudEnvironment,requestedHistoryMode:host.requestedHistoryMode,',
+  'includeUltraReasoningEffort:gates.read(scope,"1186680773"),isAuthLoading:"local"!==host.hostId||auth.isLoading,isTabAvailable:()=>true,',
+  'workspaceDependenciesEnabled:false,models:page?.nextCursor==null?page?.data:void 0,other:null}}'
+].join('');
+test('split Ultra uses the effective Hub provider, original enabled set and model support',()=>{
+  const changed=adapter(splitUltra+splitHost),mode={modelControlsEnabled:true},config={model_provider:'ai-gateway'};
+  assert.equal(changed.ultraModels,true);assert.equal(changed.ultraHost,true);
+  let gate=false;
+  const efforts=['high','ultra'],get=(key,options)=>{
+    if(key==='config')return{data:{config}};
+    if(key==='gate')return gate;
+    if(key==='efforts')return efforts;
+    assert.equal(key,'select');
+    return available=>available.filter(e=>options.enabledReasoningEfforts.includes(e)&&(e!=='ultra'||options.includeUltraReasoningEffort));
+  };
+  const {modelQuery,options}=vm.runInNewContext(changed.source+';({modelQuery,options})',{
+    globalThis:{__CODEXHUB_ENHANCED_MODE__:mode},cfg:{key:'config',prefix:['config']},pref:{efforts:'efforts'},select:'select',
+    providers:{read:v=>v,custom:(c,o)=>(o??c?.model_provider)!=='openai'},flags:{disabled:()=>false},models:{key:()=>['models']},
+    gates:{key:'gate',read:()=>gate}
+  });
+  const list=(args={},available=efforts)=>modelQuery({hostId:'local',...args},{get}).select(available);
+  const host=hostId=>options({hostId},{get},{getQueryData:([key])=>key==='config'?{response:{config}}:{data:[]}},{}).includeUltraReasoningEffort;
+  const high=['high'];
+  assert.deepEqual(list(),efforts);assert.equal(host('local'),true);
+  assert.deepEqual(list({hostId:'remote'}),high);assert.equal(host('remote'),false);
+  assert.deepEqual(list({enabledReasoningEfforts:high}),high);
+  assert.deepEqual(list({},high),high);
+  assert.deepEqual(list({teamCatalog:{}}),high);
+  assert.deepEqual(list({conversationId:{provider:'other'}}),high);
+  for(const provider of ['openai','other',undefined]){
+    config.model_provider=provider;
+    assert.deepEqual(list(),high);assert.equal(host('local'),false);
+    assert.deepEqual(list({conversationId:{provider:'ai-gateway'}}),efforts);
+  }
+  config.model_provider='ai-gateway';mode.modelControlsEnabled=false;
+  assert.deepEqual(list(),high);assert.equal(host('local'),false);
+  gate=true;
+  assert.deepEqual(list({hostId:'remote'}),efforts);assert.equal(host('remote'),true);
+  assert.deepEqual(list({includeUltraReasoningEffort:false}),high);
+});
+test('split webview skips duplicate, mixed and incorrectly bound components independently',()=>{
+  for(const [source,older,key]of [[splitUi,nativeUi,'fastUi'],[splitRequest,nativeRequest,'fastRequest'],[splitRestore,splitRestore,'fastRestore'],[splitUltra,nativeUltra,'ultraModels'],[splitHost,nativeHost,'ultraHost']]){
+    assert.equal(adapter(source+source)[key],false);
+    assert.equal(adapter(source+older)[key],false);
+    const changed=adapter(source);assert.equal(adapter(changed.source).source,changed.source);
+    assert.equal(adapter(source,{persistentModelExperience:true,modelExperienceOnly:true}).source,source);
+  }
+  assert.equal(adapter(splitUi.replace('cached=accepts(method)','cached=other(method)')).fastUi,false);
+  assert.equal(adapter(splitRestore.replace('hostId:host','hostId:other')).fastRestore,false);
+  assert.equal(adapter(splitRequest.replace('convert(requirements)','convert(other)')).fastRequest,false);
+  assert.equal(adapter(splitUltra.replace('modelProvider:override','modelProvider:other')).ultraModels,false);
+  const partial=adapter(splitUltra+splitHost.replace('models:page','models:other'));
+  assert.equal(partial.ultraHost,false);assert.equal(partial.ultraModels,true);
+});
+test('split renderer stays separate from a stale app archive and creates no repair package',()=>fixture(o=>{
+  const resources=path.join(o.dir,'resources');fs.mkdirSync(resources);
+  const file=path.join(resources,'app.asar'),view=path.join(resources,'webview.asar');
+  const fallback=makeArchive({'webview/assets/async/101.abc.js':nativeUi});
+  const independent=makeArchive({'webview/assets/async/102.abc.js':splitUi});
+  fs.writeFileSync(file,fallback);fs.writeFileSync(view,independent);
+  const result=run({...o,resources,kind:'desktop',action:'repair'});
+  assert.equal(result.needsRepair,false);assert.equal(result.packagePlan,null);
+  assert.match(result.message,/独立界面资源.*增强启动/);
+  assert.deepEqual(fs.readFileSync(file),fallback);assert.deepEqual(fs.readFileSync(view),independent);
+}));
+test('standalone settings repair runs with only the runtime toolkit and restores the original config',()=>fixture(o=>{
+  const toolkit=path.join(o.dir,'settings'),resources=path.join(o.dir,'resources');
+  fs.mkdirSync(toolkit);fs.mkdirSync(resources);
+  fs.writeFileSync(path.join(resources,'webview.asar'),'independent');
+  fs.copyFileSync(path.join(__dirname,'../assets/codex-repair/hub-settings.cjs'),path.join(toolkit,'hub-repair.cjs'));
+  const standalone=require(path.join(toolkit,'hub-repair.cjs'));
+  const file=path.join(o.home,'config.toml'),previous='[desktop]\nenabled-reasoning-efforts=["high"]\n';
+  fs.writeFileSync(file,previous);
+  const opts={...o,resources,configCandidate:previous+'[features]\nfast_mode=true\n'};
+  const check=standalone.run({...opts,action:'check'});
+  assert.match(check.message,/独立界面资源.*增强启动/);
+  assert.equal(fs.readFileSync(file,'utf8'),previous);
+  for(const kind of ['desktop','discovery','proxy','surface','headers','screenshot','context']){
+    assert.throws(()=>standalone.run({...opts,kind,action:'repair'}),/只提供配置和用户目录修复/);
+  }
+  assert.equal(fs.existsSync(o.backupRoot),false);
+  const {backup,packagePlan}=standalone.run({...opts,action:'repair'});
+  assert.equal(packagePlan,null);assert.equal(fs.readFileSync(file,'utf8'),opts.configCandidate);
+  standalone.run({...o,backup,action:'restore'});
+  assert.equal(fs.readFileSync(file,'utf8'),previous);
+  assert.equal(fs.readFileSync(path.join(resources,'webview.asar'),'utf8'),'independent');
+}));
 test('persistent model adapter is local-host scoped and keeps optional UI adapters out of the package plan',async()=>{
   const power='function choose({harborEnabled:h,isElectron:e,isEverydayWorkMode:w}){return w||e&&h}',changed=adapter(nativeRequest+power,{persistentModelExperience:true,modelExperienceOnly:true});assert.equal(changed.fastRequest,true);assert.equal(changed.power,false);assert.ok(changed.source.includes(power));
   let calls=0;const context={authNs:{read:async()=>'apikey'},queryNs:{key:0,read:async()=>{calls++;return{};}},converter:{convert:()=>({fast:false})}},fn=vm.runInNewContext(changed.source+';request',context),scope={query:{setData(){}}};assert.deepEqual(await fn(scope,'local'),{fast:false});assert.equal(await fn(scope,'remote'),null);assert.equal(calls,1);

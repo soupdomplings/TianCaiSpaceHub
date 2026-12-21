@@ -63,7 +63,7 @@ fn normalized_effort(effort: Option<&str>) -> Option<&str> {
         Some("medium") | None => Some("medium"),
         Some("high") => Some("high"),
         Some("xhigh") => Some("xhigh"),
-        Some("max") => Some("max"),
+        Some("max" | "ultra") => Some("max"),
         Some(other) => Some(other),
     }
 }

@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use crate::codex_app_config::{ContextSettings, ContextSettingsRequest, ContextSettingsStatus};
+use crate::codex_app_config::{
+    ContextSettings, ContextSettingsRequest, ContextSettingsStatus, MODEL_REASONING_EFFORTS,
+};
 
 use super::*;
 use crate::gui::{
@@ -22,6 +24,7 @@ struct State {
     latest: Option<ContextSettingsStatus>,
     enabled: bool,
     busy: bool,
+    saved: bool,
     large_requests: Option<bool>,
     saving_large_requests: bool,
 }
@@ -31,6 +34,7 @@ pub(super) struct Editor {
     text: GuiText,
     window: TextCtrl,
     compact: TextCtrl,
+    efforts: [CheckBox; 6],
     hint: StaticText,
     save: Button,
     reload: Button,
@@ -64,6 +68,30 @@ impl Editor {
         window.set_tooltip("model_context_window");
         compact.set_tooltip("model_auto_compact_token_limit");
         let default = tr(text, "沿用模型默认值", "Use model default");
+        let label = StaticText::builder(parent)
+            .with_label(tr(text, "思考强度", "Reasoning levels"))
+            .build();
+        label.set_foreground_color(theme::theme().ink_secondary);
+        grid.add(&label, 0, SizerFlag::AlignCenterVertical, 0);
+        let row = BoxSizer::builder(Orientation::Horizontal).build();
+        let labels = match text.locale {
+            GuiLocale::ZhCn => ["低", "中", "高", "特高", "Max", "Ultra"],
+            GuiLocale::EnUs => ["Low", "Medium", "High", "XHigh", "Max", "Ultra"],
+        };
+        let efforts = std::array::from_fn(|i| {
+            let item = CheckBox::builder(parent)
+                .with_label(labels[i])
+                .with_value(true)
+                .build();
+            item.set_foreground_color(theme::theme().ink_primary);
+            item.set_tooltip(MODEL_REASONING_EFFORTS[i]);
+            if i > 0 {
+                row.add_stretch_spacer(1);
+            }
+            row.add(&item, 0, SizerFlag::AlignCenterVertical, 0);
+            item
+        });
+        grid.add_sizer(&row, 1, SizerFlag::Expand, 0);
         window.set_hint(default);
         compact.set_hint(default);
         let margin = SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top;
@@ -73,7 +101,7 @@ impl Editor {
             .with_style(StaticTextStyle::EllipsizeEnd)
             .build();
         let save = Button::builder(parent)
-            .with_label(tr(text, "保存上下文设置", "Save context settings"))
+            .with_label(tr(text, "保存设置", "Save settings"))
             .build();
         let reload = Button::builder(parent)
             .with_label(tr(text, "载入磁盘值", "Load from disk"))
@@ -119,12 +147,17 @@ impl Editor {
             text,
             window,
             compact,
+            efforts,
             hint,
             save,
             reload,
             large_requests,
             state: Default::default(),
         };
+        for item in efforts {
+            let editor = editor.clone();
+            item.on_toggled(move |_| editor.refresh_controls());
+        }
         for input in [window, compact] {
             let editor = editor.clone();
             input.on_text_changed(move |_| editor.refresh_controls());
@@ -160,7 +193,8 @@ impl Editor {
         if let Ok(enabled) = &result {
             state.large_requests = Some(*enabled);
         }
-        self.large_requests.set_value(state.large_requests.unwrap_or(true));
+        self.large_requests
+            .set_value(state.large_requests.unwrap_or(true));
         drop(state);
         self.refresh_controls();
         if let Err(error) = result {
@@ -185,12 +219,12 @@ impl Editor {
         let Some((latest, settings)) = state
             .latest
             .as_ref()
-            .and_then(|s| s.settings.map(|v| (s, v)))
+            .and_then(|s| s.settings.as_ref().map(|v| (s, v)))
         else {
             return;
         };
         if state.base.as_ref().is_some_and(|(path, current)| {
-            path == &latest.config_path && *current == settings && !self.has_draft(state)
+            path == &latest.config_path && current == settings && !self.has_draft(state)
         }) {
             return;
         }
@@ -198,13 +232,32 @@ impl Editor {
             .change_value(&token_text(settings.model_context_window));
         self.compact
             .change_value(&token_text(settings.model_auto_compact_token_limit));
-        state.base = Some((latest.config_path.clone(), settings));
+        for (item, key) in self.efforts.iter().zip(MODEL_REASONING_EFFORTS) {
+            item.set_value(
+                settings
+                    .enabled_reasoning_efforts
+                    .iter()
+                    .any(|level| level == *key),
+            );
+        }
+        state.base = Some((latest.config_path.clone(), settings.clone()));
+        state.saved = false;
+    }
+
+    fn selected_efforts(&self) -> Vec<String> {
+        self.efforts
+            .iter()
+            .zip(MODEL_REASONING_EFFORTS)
+            .filter(|(item, _)| item.get_value())
+            .map(|(_, key)| key.to_string())
+            .collect()
     }
 
     fn has_draft(&self, state: &State) -> bool {
         state.base.as_ref().is_some_and(|(_, settings)| {
             self.window.get_value() != token_text(settings.model_context_window)
                 || self.compact.get_value() != token_text(settings.model_auto_compact_token_limit)
+                || self.selected_efforts() != settings.enabled_reasoning_efforts
         })
     }
 
@@ -214,7 +267,7 @@ impl Editor {
             .as_ref()
             .zip(state.latest.as_ref())
             .is_some_and(|((path, settings), latest)| {
-                path == &latest.config_path && Some(*settings) == latest.settings
+                path == &latest.config_path && Some(settings) == latest.settings.as_ref()
             })
     }
 
@@ -227,8 +280,12 @@ impl Editor {
         let fresh = Self::fresh(&state);
         self.window.enable(available);
         self.compact.enable(available);
+        for item in self.efforts {
+            item.enable(available);
+        }
+        let empty = !self.efforts.iter().any(|item| item.get_value());
         self.save
-            .enable(available && fresh && self.has_draft(&state));
+            .enable(available && fresh && !empty && self.has_draft(&state));
         self.reload.enable(available && !fresh);
         self.large_requests.enable(
             state.enabled && state.large_requests.is_some() && !state.saving_large_requests,
@@ -244,17 +301,29 @@ impl Editor {
                 "磁盘配置已更新，草稿已保留。",
                 "Settings changed on disk. Your draft is kept.",
             )
+        } else if available && empty {
+            tr(
+                self.text,
+                "请至少选择一种思考强度。",
+                "Choose at least one reasoning level.",
+            )
+        } else if state.saved && !self.has_draft(&state) {
+            tr(
+                self.text,
+                "已保存，重启客户端后生效。",
+                "Saved. Restart the client to apply.",
+            )
         } else {
             tr(
                 self.text,
-                "留空使用默认值。保存后重启客户端。",
-                "Leave blank for defaults. Restart after saving.",
+                "在 ChatGPT 中切换已选档位。保存后重启客户端。",
+                "Switch levels in ChatGPT. Restart after saving.",
             )
         };
         self.hint.set_label(message);
         self.hint.set_tooltip(message);
         self.hint
-            .set_foreground_color(if error.is_some() || available && !fresh {
+            .set_foreground_color(if error.is_some() || available && (!fresh || empty) {
                 theme::theme().warn
             } else {
                 theme::theme().ink_muted
@@ -269,29 +338,100 @@ impl Editor {
         {
             state.latest = Some(ContextSettingsStatus {
                 config_path: path.clone(),
-                settings: Some(*settings),
+                settings: Some(settings.clone()),
                 error: None,
             });
             self.load_latest(&mut state);
+            state.saved = true;
         }
         drop(state);
         self.refresh_controls();
-        match result {
-            Ok(_) => show_info(
-                frame,
-                tr(
-                    self.text,
-                    "已保存上下文设置。重启 ChatGPT / Codex 后生效。",
-                    "Context settings saved. Restart ChatGPT / Codex to apply them.",
-                ),
-            ),
-            Err(error) => show_error(frame, &error),
+        if let Err(error) = result {
+            show_error(frame, &error);
         }
     }
 }
 
 fn token_text(tokens: Option<i64>) -> String {
     tokens.map_or_else(String::new, |value| value.to_string())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn native_effort_editor_preserves_drafts_and_handles_external_edits() {
+    use crate::gui::{native_model_review::capture, visual};
+    wxdragon::app::render_offscreen(|| {
+        theme::init(theme::ThemeMode::Light);
+        let frame = Frame::builder().build();
+        frame.set_font(&theme::font(theme::TextRole::Body));
+        frame.set_size(visual::dip_size(&frame, 650, 352));
+        let panel = Panel::builder(&frame).build();
+        panel.set_background_color(theme::theme().bg_card);
+        let section = BoxSizer::builder(Orientation::Vertical).build();
+        let editor = Editor::new(&panel, &section, GuiText::new(GuiLocale::ZhCn));
+        panel.set_sizer(section, false);
+        let root = BoxSizer::builder(Orientation::Vertical).build();
+        root.add(&panel, 1, SizerFlag::Expand, 0);
+        frame.set_sizer(root, false);
+        let status = |levels: &[&str]| ContextSettingsStatus {
+            config_path: "synthetic/config.toml".into(),
+            settings: Some(
+                ContextSettings::from_inputs(
+                    "256000",
+                    "200000",
+                    levels.iter().map(|s| s.to_string()).collect(),
+                )
+                .unwrap(),
+            ),
+            error: None,
+        };
+        editor.enable(true);
+        editor.sync_large_requests(true);
+        let current = status(MODEL_REASONING_EFFORTS);
+        editor.sync(Some(&current));
+        frame.layout();
+        panel.layout();
+        assert!(!frame.is_shown());
+        assert_eq!(editor.selected_efforts(), MODEL_REASONING_EFFORTS);
+        assert!(!editor.save.is_enabled());
+        assert_eq!(editor.window.get_value(), "256000");
+        let first = editor.efforts.first().unwrap();
+        let last = editor.efforts.last().unwrap();
+        assert!(
+            first.get_position().y
+                >= editor.compact.get_position().y + editor.compact.get_size().height
+        );
+        assert!(last.get_position().x + last.get_size().width <= panel.get_size().width);
+        for pair in editor.efforts.windows(2) {
+            assert!(
+                pair[0].get_position().x + pair[0].get_size().width <= pair[1].get_position().x
+            );
+        }
+        capture(&panel, "codex-efforts");
+        for (i, item) in editor.efforts.iter().enumerate() {
+            item.set_value(matches!(i, 0 | 2 | 4));
+        }
+        editor.sync(Some(&current));
+        assert!(editor.save.is_enabled());
+        assert_eq!(editor.selected_efforts(), ["low", "high", "max"]);
+        capture(&panel, "codex-efforts-subset");
+        editor.sync(Some(&status(&["medium", "high"])));
+        assert_eq!(editor.selected_efforts(), ["low", "high", "max"]);
+        assert!(!editor.save.is_enabled() && editor.reload.is_enabled());
+        editor.load_latest(&mut editor.state.borrow_mut());
+        assert_eq!(editor.selected_efforts(), ["medium", "high"]);
+        for item in editor.efforts {
+            item.set_value(false);
+        }
+        editor.refresh_controls();
+        assert!(!editor.save.is_enabled());
+        assert!(editor.hint.get_label().contains("至少"));
+        editor.finish(Ok(current.settings.unwrap()), &frame);
+        assert!(editor.hint.get_label().starts_with("已保存"));
+        assert_eq!(editor.selected_efforts(), MODEL_REASONING_EFFORTS);
+        frame.destroy();
+    })
+    .unwrap();
 }
 
 pub(super) fn bind(
@@ -324,6 +464,7 @@ pub(super) fn bind(
         let settings = match ContextSettings::from_inputs(
             &editor.window.get_value(),
             &editor.compact.get_value(),
+            editor.selected_efforts(),
         ) {
             Ok(settings) if settings != expected => settings,
             Ok(_) => return,

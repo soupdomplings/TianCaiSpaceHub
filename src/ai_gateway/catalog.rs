@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::config::{AiGatewayConfig, ProviderType};
+use crate::codex_app_config::{ContextSettings, catalog_settings};
 
 mod capabilities;
 
@@ -27,20 +28,42 @@ pub(crate) fn selected_codex_model_ids(config: &AiGatewayConfig) -> Vec<String> 
 }
 
 pub fn configured_models_response(config: &AiGatewayConfig) -> Value {
+    models_response(config, None)
+}
+
+fn models_response(config: &AiGatewayConfig, access: Option<&ContextSettings>) -> Value {
     let models = selected_codex_model_ids(config)
         .into_iter()
         .enumerate()
-        .map(|(priority, id)| model_for_id(config, &id, priority))
+        .map(|(priority, id)| model_for_id(config, &id, priority, access))
         .collect::<Vec<_>>();
     json!({ "models": models })
 }
 
-pub fn configured_models_etag(config: &AiGatewayConfig) -> String {
+#[cfg(test)]
+fn configured_models_etag(config: &AiGatewayConfig) -> String {
     configured_models_etag_from_response(&configured_models_response(config))
 }
 
 pub fn configured_models_response_with_etag(config: &AiGatewayConfig) -> (Value, String) {
-    let response = configured_models_response(config);
+    response_with_etag(config, None)
+}
+
+// Only the desktop gateway uses the local Codex defaults. Assistant and
+// isolated assistance catalogs keep their own configuration.
+pub(super) fn desktop_models_with_etag(config: &AiGatewayConfig) -> (Value, String) {
+    response_with_etag(config, Some(&catalog_settings(true)))
+}
+
+pub(super) fn desktop_models_etag(config: &AiGatewayConfig) -> String {
+    response_with_etag(config, Some(&catalog_settings(false))).1
+}
+
+fn response_with_etag(
+    config: &AiGatewayConfig,
+    access: Option<&ContextSettings>,
+) -> (Value, String) {
+    let response = models_response(config, access);
     let etag = configured_models_etag_from_response(&response);
     (response, etag)
 }
@@ -52,7 +75,12 @@ fn configured_models_etag_from_response(response: &Value) -> String {
     format!("\"sha256:{}\"", hex::encode(digest))
 }
 
-fn model_for_id(config: &AiGatewayConfig, id: &str, priority: usize) -> Value {
+fn model_for_id(
+    config: &AiGatewayConfig,
+    id: &str,
+    priority: usize,
+    access: Option<&ContextSettings>,
+) -> Value {
     let profile = config
         .codex_model_profiles
         .iter()
@@ -79,7 +107,11 @@ fn model_for_id(config: &AiGatewayConfig, id: &str, priority: usize) -> Value {
         .and_then(|p| p.capability_profile.as_deref())
         .map(str::trim)
         .filter(|name| !name.is_empty());
-    let mut model = capabilities::descriptor(upstream, preset, persistent);
+    let defaults = access.filter(|_| !capabilities::is_gpt(upstream, preset));
+    let mut model = capabilities::descriptor(upstream, preset, persistent, defaults.is_some());
+    if let Some(settings) = defaults {
+        capabilities::apply_access_settings(&mut model, profile, settings);
+    }
     let object = model.as_object_mut().expect("protocol descriptor");
     object.insert("slug".into(), json!(id));
     object.insert("priority".into(), json!(priority));
@@ -154,6 +186,16 @@ fn model_for_id(config: &AiGatewayConfig, id: &str, priority: usize) -> Value {
             }
         }
     }
+    if access.is_some()
+        && provider.is_some_and(|p| {
+            p.provider_type == ProviderType::ChatCompletions && p.chat_disable_reasoning
+        })
+    {
+        object.insert("supported_reasoning_levels".into(), json!([]));
+        object.insert("default_reasoning_level".into(), Value::Null);
+        object.insert("supports_reasoning_summaries".into(), json!(false));
+        object.insert("supports_reasoning_summary_parameter".into(), json!(false));
+    }
     if let Some(parameters) =
         provider.and_then(crate::desktop::tiangong_models::parameters_for_provider)
     {
@@ -180,6 +222,9 @@ fn model_for_id(config: &AiGatewayConfig, id: &str, priority: usize) -> Value {
                 json!(["text"])
             },
         );
+    }
+    if let Some(settings) = defaults {
+        capabilities::filter_efforts(&mut model, settings);
     }
     model
 }
@@ -306,6 +351,122 @@ mod tests {
         let response = configured_models_response(&config);
         assert_eq!(response["models"][0]["slug"], "custom-model");
         assert_eq!(response["models"][0]["comp_hash"], "codexhub-dynamic-v1");
+    }
+
+    #[test]
+    fn desktop_defaults_reach_aliases_unknown_models_and_presets_with_matching_etags() {
+        let mut cfg = config(&[
+            "team",
+            "deepseek-chat",
+            "deepseek-reasoner",
+            "DeepSeek-V3.2",
+            "deepseek-v4-pro",
+            "kimi-k3",
+            "GLM-5.3",
+            "native",
+        ]);
+        cfg.providers.push(ProviderConfig {
+            model_aliases: [
+                ("team".into(), "vendor/deepseek-v4-pro:custom".into()),
+                ("native".into(), "openai/GPT-6.3-astra".into()),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        let isolated = configured_models_response(&cfg);
+        let mut defaults = ContextSettings::default();
+        let (auto, etag) = response_with_etag(&cfg, Some(&defaults));
+        assert_ne!(auto["models"][0]["context_window"], 32768);
+        assert!(auto["models"][0]["default_reasoning_level"].is_null());
+        assert_eq!(auto["models"][4]["context_window"], 372000);
+        defaults.model_context_window = Some(512000);
+        let (_, window_etag) = response_with_etag(&cfg, Some(&defaults));
+        assert_ne!(window_etag, etag);
+        let efforts = |model: &Value| {
+            model["supported_reasoning_levels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["effort"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            efforts(&auto["models"][0]),
+            crate::codex_app_config::MODEL_REASONING_EFFORTS
+        );
+        assert_eq!(efforts(&auto["models"][4]), ["low", "high", "max"]);
+        defaults.enabled_reasoning_efforts = vec!["high".into(), "xhigh".into(), "max".into()];
+        let (body, current) = response_with_etag(&cfg, Some(&defaults));
+        assert_ne!(window_etag, current);
+        assert_eq!(current, configured_models_etag_from_response(&body));
+        for (i, m) in body["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .take(7)
+            .enumerate()
+        {
+            assert_eq!(m["context_window"], 512000);
+            assert_eq!(m["max_context_window"], 512000);
+            assert_eq!(m["effective_context_window_percent"], 100);
+            assert_eq!(m["default_reasoning_level"], "high");
+            if i < 4 {
+                assert_eq!(efforts(m), ["high", "xhigh", "max"]);
+            } else {
+                assert_eq!(efforts(m), ["high", "max"]);
+            }
+            assert!(!has_persistent(m));
+            assert!(
+                m["supported_reasoning_levels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["effort"] == m["default_reasoning_level"])
+            );
+        }
+        assert_eq!(body["models"][7], isolated["models"][7]);
+        assert_eq!(isolated, configured_models_response(&cfg));
+        assert_eq!(
+            response_with_etag(&cfg, Some(&ContextSettings::default())).1,
+            etag
+        );
+    }
+
+    #[test]
+    fn desktop_defaults_respect_profile_caps_and_disabled_reasoning() {
+        let mut cfg = config(&["limited", "disabled", "chat"]);
+        cfg.codex_model_profiles = vec![
+            CodexModelProfile {
+                id: "limited".into(),
+                max_context_window: Some(64000),
+                ..Default::default()
+            },
+            CodexModelProfile {
+                id: "disabled".into(),
+                context_window: Some(128000),
+                max_context_window: Some(160000),
+                supports_reasoning: Some(false),
+                ..Default::default()
+            },
+        ];
+        cfg.providers.push(ProviderConfig {
+            models: vec!["chat".into()],
+            provider_type: ProviderType::ChatCompletions,
+            chat_disable_reasoning: true,
+            ..Default::default()
+        });
+        let settings = ContextSettings::from_inputs("256000", "", vec!["high".into()]).unwrap();
+        let body = models_response(&cfg, Some(&settings));
+        let rows = body["models"].as_array().unwrap();
+        assert_eq!(rows[0]["context_window"], 64000);
+        assert_eq!(rows[0]["max_context_window"], 64000);
+        assert_eq!(rows[0]["default_reasoning_level"], "high");
+        assert_eq!(rows[1]["context_window"], 128000);
+        assert_eq!(rows[1]["max_context_window"], 160000);
+        for m in &rows[1..] {
+            assert!(m["default_reasoning_level"].is_null());
+            assert_eq!(m["supported_reasoning_levels"], json!([]));
+        }
     }
 
     #[test]

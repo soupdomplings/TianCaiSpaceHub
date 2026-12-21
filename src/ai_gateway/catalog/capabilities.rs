@@ -2,6 +2,8 @@
 //! contain no selectable IDs, priorities, upgrades or product recommendations.
 use std::sync::LazyLock;
 
+use crate::ai_gateway::config::CodexModelProfile;
+use crate::codex_app_config::{ContextSettings, MODEL_REASONING_EFFORTS};
 use serde_json::{Value, json};
 
 fn parse(data: &str) -> Value {
@@ -83,7 +85,20 @@ fn remove_effort(model: &mut Value, effort: &str) {
         .retain(|v| v["effort"] != effort);
 }
 
-pub(super) fn descriptor(upstream: &str, preset: Option<&str>, persistent: bool) -> Value {
+pub(super) fn is_gpt(upstream: &str, preset: Option<&str>) -> bool {
+    [Some(upstream), preset].into_iter().flatten().any(|id| {
+        leaf(id)
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case("gpt-"))
+    })
+}
+
+pub(super) fn descriptor(
+    upstream: &str,
+    preset: Option<&str>,
+    persistent: bool,
+    desktop_defaults: bool,
+) -> Value {
     let key = leaf(preset.unwrap_or(upstream)).to_ascii_lowercase();
     let id = key.as_str();
     match id {
@@ -134,11 +149,11 @@ pub(super) fn descriptor(upstream: &str, preset: Option<&str>, persistent: bool)
         "grok" | "grok_responses" if preset.is_some() => GROK.clone(),
         "deepseek" | "deepseek_responses" if preset.is_some() => DEEPSEEK.clone(),
         "claude" | "anthropic" | "anthropic_messages" if preset.is_some() => MESSAGES.clone(),
-        _ => generic(),
+        _ => generic(desktop_defaults),
     }
 }
 
-fn generic() -> Value {
+fn generic(desktop_defaults: bool) -> Value {
     let mut model = RESPONSES.clone();
     let object = model.as_object_mut().unwrap();
     object.insert("comp_hash".to_string(), json!("codexhub-dynamic-v1"));
@@ -151,13 +166,28 @@ fn generic() -> Value {
     object.insert("service_tiers".to_string(), json!([]));
     object.insert("additional_speed_tiers".to_string(), json!([]));
     object.insert("default_service_tier".to_string(), Value::Null);
-    object.insert("context_window".to_string(), json!(32768));
-    object.insert("max_context_window".to_string(), json!(32768));
+    if desktop_defaults {
+        // No verified provider maximum. Keep the Responses default until the
+        // user supplies a window; never clamp a local override to the old 32K.
+        object.insert("max_context_window".into(), Value::Null);
+        object.insert(
+            "supported_reasoning_levels".into(),
+            Value::Array(
+                MODEL_REASONING_EFFORTS
+                    .iter()
+                    .map(|level| json!({"effort":level, "description":level}))
+                    .collect(),
+            ),
+        );
+    } else {
+        object.insert("context_window".to_string(), json!(32768));
+        object.insert("max_context_window".to_string(), json!(32768));
+        object.insert("supported_reasoning_levels".to_string(), json!([]));
+    }
     object.insert("input_modalities".to_string(), json!(["text"]));
     object.insert("supports_image_detail_original".to_string(), json!(false));
     object.insert("supports_search_tool".to_string(), json!(false));
     object.insert("support_verbosity".to_string(), json!(false));
-    object.insert("supported_reasoning_levels".to_string(), json!([]));
     object.insert("default_reasoning_level".to_string(), Value::Null);
     object.insert("supports_reasoning_summaries".to_string(), json!(false));
     object.insert(
@@ -165,4 +195,54 @@ fn generic() -> Value {
         json!(false),
     );
     model
+}
+
+pub(super) fn apply_access_settings(
+    model: &mut Value,
+    profile: Option<&CodexModelProfile>,
+    settings: &ContextSettings,
+) {
+    let maximum = profile
+        .and_then(|p| p.max_context_window)
+        .filter(|&v| v > 0);
+    if let Some(window) = settings.model_context_window.filter(|&v| v > 0)
+        && !profile.is_some_and(|p| p.context_window.is_some_and(|v| v > 0))
+    {
+        // Codex uses min(config, max_context_window), then applies the usable
+        // percentage. The access field already denotes the desired usable size.
+        let window = window as u64;
+        model["context_window"] = json!(maximum.map_or(window, |m| m.min(window)));
+        model["max_context_window"] = json!(maximum.unwrap_or(window));
+        model["effective_context_window_percent"] = json!(100);
+    } else if let Some(maximum) = maximum {
+        model["context_window"] = json!(
+            model["context_window"]
+                .as_u64()
+                .unwrap_or(maximum)
+                .min(maximum)
+        );
+    }
+}
+
+// A preference controls which entries the client offers, never the effort
+// of an individual request. A model-specific opt-out still wins.
+pub(super) fn filter_efforts(model: &mut Value, settings: &ContextSettings) {
+    let default = model["default_reasoning_level"]
+        .as_str()
+        .unwrap_or("medium")
+        .to_owned();
+    if let Some(levels) = model["supported_reasoning_levels"].as_array_mut() {
+        levels.retain(|entry| {
+            settings
+                .enabled_reasoning_efforts
+                .iter()
+                .any(|s| entry["effort"] == *s)
+        });
+        if !levels.iter().any(|entry| entry["effort"] == default) {
+            model["default_reasoning_level"] = levels
+                .first()
+                .map(|entry| entry["effort"].clone())
+                .unwrap_or(Value::Null);
+        }
+    }
 }

@@ -146,6 +146,7 @@ mod assistant_questions;
 mod browser;
 mod chatgpt;
 mod client_header;
+mod client_management;
 mod client_overview;
 mod clients;
 mod codex_model_catalog;

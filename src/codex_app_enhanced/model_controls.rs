@@ -416,6 +416,7 @@ impl Interceptor {
                 adapted.fast_request |= value["fastRequest"].as_bool() == Some(true);
                 adapted.ultra_models |= value["ultraModels"].as_bool() == Some(true);
                 adapted.extra_controls = [
+                    "fastRestore",
                     "ultraHost",
                     "power",
                     "ultraPreference",

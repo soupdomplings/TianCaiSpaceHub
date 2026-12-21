@@ -21,7 +21,7 @@ test -s "$work/lib/libjpeg.a"
 # Static wxGTK archives do not propagate their private libraries to rustc.
 export RUSTFLAGS="-L native=$work/lib -C link-arg=-lpcre2-32 -C link-arg=-lz -C link-arg=-lGL"
 
-args=(--offline --locked --release --features gui --bin "$app")
+args=(--offline --locked --release --features desktop-runtime-only --bin "$app")
 tests=(
     linux_desktop::tests::
     nvwa::secrets::linux::tests::

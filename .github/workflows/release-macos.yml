@@ -150,10 +150,10 @@ jobs:
 
           # Build wxWidgets as universal (arm64 + x86_64) and compile for native arch
           export WX_OSX_ARCHITECTURES="arm64;x86_64"
-          PATH="$(brew --prefix)/bin:$PATH" cargo build --locked --release --features gui --bin TianCaiSpaceHub --target aarch64-apple-darwin
+          PATH="$(brew --prefix)/bin:$PATH" cargo build --locked --release --features desktop-runtime-only --bin TianCaiSpaceHub --target aarch64-apple-darwin
 
           # Compile for Intel (wxWidgets libs are already fat, no rebuild needed)
-          PATH="$(brew --prefix)/bin:$PATH" cargo build --locked --release --features gui --bin TianCaiSpaceHub --target x86_64-apple-darwin
+          PATH="$(brew --prefix)/bin:$PATH" cargo build --locked --release --features desktop-runtime-only --bin TianCaiSpaceHub --target x86_64-apple-darwin
 
           # Create universal binary
           mkdir -p target/release

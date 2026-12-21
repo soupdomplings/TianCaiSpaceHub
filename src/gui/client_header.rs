@@ -13,6 +13,7 @@ pub(super) struct ClientHeader {
     pub tabs: Vec<Button>,
     pub launch: Button,
     pub reload: Button,
+    pub check_clients: Option<Button>,
 }
 
 /// Shared settings structure; client controllers bind their supported actions.
@@ -232,6 +233,10 @@ impl ClientSettings {
 }
 impl ClientHeader {
     pub fn new(parent: &dyn WxWidget, client: ClientId) -> Self {
+        Self::with_management(parent, client, false)
+    }
+
+    pub fn with_management(parent: &dyn WxWidget, client: ClientId, manage: bool) -> Self {
         let panel = Panel::builder(parent).build();
         panel.set_background_color(theme::theme().bg_app);
         let row = BoxSizer::builder(Orientation::Horizontal).build();
@@ -242,15 +247,18 @@ impl ClientHeader {
             .build();
         let tabs = ["状态概览", "模型", "Skill", "MCP", "接入设置"]
             .into_iter()
+            .chain(manage.then_some("客户端管理"))
             .map(|label| {
                 let b = Button::builder(&left)
                     .with_label(label)
                     .with_kind(ButtonKind::Tab)
                     .with_size(Size::new(
-                        if matches!(label, "状态概览" | "接入设置") {
-                            88
-                        } else {
-                            64
+                        match label {
+                            "客户端管理" => 94,
+                            "状态概览" | "接入设置" if manage => 80,
+                            "模型" if manage => 52,
+                            "状态概览" | "接入设置" => 88,
+                            _ => 64,
                         },
                         38,
                     ))
@@ -261,7 +269,9 @@ impl ClientHeader {
                     SizerFlag::Right | SizerFlag::Bottom,
                     left.from_dip(4),
                 );
-                if matches!(label, "Skill" | "MCP") || (cfg!(target_os = "linux") && label == "状态概览") {
+                if matches!(label, "Skill" | "MCP")
+                    || (cfg!(target_os = "linux") && label == "状态概览")
+                {
                     b.hide();
                 }
                 b
@@ -282,7 +292,10 @@ impl ClientHeader {
                 "启动客户端"
             })
             .with_kind(ButtonKind::Primary)
-            .with_size(Size::new(120, theme::CONTROL_HEIGHT))
+            .with_size(Size::new(
+                if manage { 102 } else { 120 },
+                theme::CONTROL_HEIGHT,
+            ))
             .build();
         let reload = Button::builder(&panel).with_label("").build();
         // A hidden legacy command handle; all production refreshes are automatic.
@@ -292,12 +305,25 @@ impl ClientHeader {
         if cfg!(target_os = "linux") {
             launch.hide();
         }
+        let check_clients = manage.then(|| {
+            let check = Button::builder(&panel)
+                .with_label("检查更新")
+                .with_kind(ButtonKind::Primary)
+                .with_size(Size::new(102, theme::CONTROL_HEIGHT))
+                .build();
+            check.set_name("检查客户端更新");
+            check.set_tooltip("检查 ChatGPT 桌面版和 Codex CLI 的官方版本");
+            check.hide();
+            row.add(&check, 0, SizerFlag::AlignCenterVertical, 0);
+            check
+        });
         panel.set_sizer(row, true);
         Self {
             panel,
             tabs,
             launch,
             reload,
+            check_clients,
         }
     }
 }

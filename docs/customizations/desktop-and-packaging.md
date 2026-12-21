@@ -1,10 +1,14 @@
 # 天才空间品牌、桌面行为与交付
 
+[V1.1.1 发布构建](../releases/v1.1.1.md#正式发布)与 Windows 105047 测试包统一采用 `desktop-runtime-only`，包含桌面图形界面与[七项常规检查和修复](codex-repair-center.md#v111--独立界面资源与发布构建)。Windows 与 macOS 走版本标签，国产桌面试用 DEB 走同一提交的独立构建。
+
 [V1.1.0 正式发布](../releases/v1.1.0.md)沿用 Windows x64 与 macOS Universal 的标签构建和更新清单。麒麟 V10 与统信 UOS V20 使用同一版本的手动工作流，四种 DEB 在核验通过后按试用包附加，不进入 Windows 或 macOS 的自动更新清单。
 
 V1.0.89 增加[银河麒麟 V10、统信 UOS V20 桌面试用](kylin-uos.md)。[独立手动工作流](../../.github/workflows/test-linux-deb.yml)按架构构建、按系统分发。下载压缩包、DEB 和独立校验文件都带 `-Kylin-V10-amd64`、`-Kylin-V10-arm64`、`-UOS-V20-amd64` 或 `-UOS-V20-arm64`，不包含龙芯。构建和实机状态见[本批记录](../releases/v1.0.89.md)。
 
 ## Hub 正式版更新
+
+V1.1.1 起，银河麒麟桌面 V10、统信 UOS V20 可在「帮助 → 版本与维护」手动检查 Hub 更新。按发行版、系统主版本和架构匹配最新正式 Release 的实际 DEB 附件，只提供发布页入口。详见[国产桌面检查更新](kylin-uos.md#检查更新)。ChatGPT 和 Codex CLI 的检查、安装和升级见[客户端管理](client-management.md)。
 
 Windows x64 和 macOS 的 Hub 每次启动后在后台自动检查一次更新，也可在「帮助 → 版本与维护 → 检查更新」立即检查。V1.0.69 起取消运行期间每 6 小时的定时检查。只查询 [GitHub Latest Release](https://github.com/soupdomplings/TianCaiSpaceHub/releases/latest) 的平台清单。相同或更旧的版本不提示安装，后台无更新或查询失败保持安静。手动操作显示版本或失败原因。窗口隐藏、最小化或不在前台时，新版提示等回到 Hub 再显示，一次运行内同版本自动提示一次。
 

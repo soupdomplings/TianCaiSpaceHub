@@ -1,6 +1,6 @@
 # 银河麒麟与统信 UOS 桌面版
 
-TC-029 · V1.1.0 · 2026-12-19。首批针对银河麒麟桌面 V10、统信桌面 UOS V20 的 amd64 与 arm64。只面向桌面，不为服务器版、龙芯 LoongArch 或其他发行版制包。进度和验证见[本批交付记录](../releases/v1.1.0.md)。
+TC-029 · V1.1.1 · 2026-12-20。针对银河麒麟桌面 V10、统信桌面 UOS V20 的 amd64 与 arm64。只面向桌面，不为服务器版、龙芯 LoongArch 或其他发行版制包。[首批发布](../releases/v1.1.0.md) · [本批验证与交付](../releases/v1.1.1.md)
 
 ## 选择安装包
 
@@ -18,9 +18,18 @@ TC-029 · V1.1.0 · 2026-12-19。首批针对银河麒麟桌面 V10、统信桌�
 ## 首次使用
 
 1. 在「模型与渠道」添加上游并保存模型，或从「天才小分队」登录自己的账户、选择分组导入。账户会话由桌面 Secret Service 钥匙环保存。若无法使用钥匙环，先检查当前图形会话和 `libsecret-tools`，再重新登录。
-2. 在「ChatGPT / Codex → 模型」选择并保存需要的模型，在「接入设置」初始化本机网关。重开使用同一配置的 Codex CLI 或编辑器。可在这里恢复受管配置。默认处理 `~/.codex` 下的用户配置。参见 [Codex 配置说明](https://developers.openai.com/zh-Hans/docs/config-file/config-basic)。[ChatGPT Linux 桌面预览](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)未列出这两个发行版；Hub 不提供 ChatGPT 安装包、增强启动、远控和历史修复。
+2. 从「ChatGPT / Codex → 客户端管理」安装或更新独立 CLI，也可下载或导入官方 ChatGPT DEB。Hub 不内置或重新分发 ChatGPT。[ChatGPT Linux 桌面预览](https://learn.chatgpt.com/docs/linux/linux-app)未列出麒麟、统信，架构匹配和依赖满足后仍需实机验证。国产桌面不提供增强启动、远控和历史修复。在「模型」选择并保存需要的模型，在「接入设置」初始化本机网关或恢复受管配置。重开使用同一配置的 Codex CLI 或编辑器。默认处理 `~/.codex` 下的用户配置。参见 [Codex 配置说明](https://developers.openai.com/zh-Hans/docs/config-file/config-basic)。
 3. 使用 WorkBuddy 时，先从系统应用商店安装可用版本。在「WorkBuddy → 模型」添加渠道和模型并保存，重开客户端选择该自定义模型。沿用 [Hub 文件与备份规则](../workbuddy.md#配置文件)，默认 `~/.workbuddy/models.json`。商店版如另设目录，启动 Hub 前可通过 `WORKBUDDY_CONFIG_PATH` 指定实际模型文件。参见[官方模型设置](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model)。
-4. 在「请求日志」查看请求记录、详情和自动清理设置。基础设置提供外观、语言、动效、网络和本地配置目录。更新时选取匹配系统的新 DEB，不走 MSI 或 DMG 的更新通道。
+4. 在「请求日志」查看请求记录、详情和自动清理设置。基础设置提供外观、语言、动效、网络和本地配置目录。
+
+## 检查更新
+
+V1.1.1 起有两个入口：
+
+- **检查、安装和更新客户端**：打开「ChatGPT / Codex → [客户端管理](client-management.md)」。点击「检查更新」查看 ChatGPT 桌面版和独立 Codex CLI，再按行选择「安装」或「更新」。DEB 依赖缺失时可点击「检查并修复」，确认列出的软件包后由系统授权补装。检查和预检不写入软件源，实际安装 ChatGPT 官方 DEB 时会配置 OpenAI 签名更新源。
+- **检查 Hub 本身**：打开「帮助 → 版本与维护 → 检查更新」。读取本机发行版，核对系统和软件包架构，然后在 GitHub Latest 中查找同系统、主版本和架构的 DEB。找到新版后显示匹配文件名，点击「查看发布页」可自行下载和安装。若对应附件尚未上传，稍后再查。
+
+V1.1.0 的国产桌面版没有上述入口，首次升级仍需手动选包。Hub 自身不自动检查、不后台下载或启动安装器。ChatGPT 在线安装或更新只点一次，下载、校验和 APT 预检后直接请求系统授权，完成后核对本机版本。单独修复依赖及导入本地包仍需确认。实现见 [Hub 更新](../../src/gui/update.rs)、[DEB 筛选](../../src/gui/update/deb.rs) 和[客户端管理](client-management.md)。
 
 ## 实现与兼容
 

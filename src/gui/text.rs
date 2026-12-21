@@ -2227,6 +2227,48 @@ impl GuiText {
         }
     }
 
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn new_deb_message(self, current: &str, latest: &str, package: &str) -> String {
+        match self.locale {
+            GuiLocale::ZhCn => format!(
+                "Hub 有新版本：{current} → {latest}。\n\n适合本机的试用包：\n{package}\n\n请在发布页下载，使用系统安装器升级。"
+            ),
+            GuiLocale::EnUs => format!(
+                "Hub update available: {current} → {latest}.\n\nPreview package for this desktop:\n{package}\n\nDownload it from the release page and use the system installer to upgrade."
+            ),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn open_release_page(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => "查看发布页",
+            GuiLocale::EnUs => "View Release",
+        }
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn missing_deb(self, version: &str, package: &str) -> String {
+        match self.locale {
+            GuiLocale::ZhCn => {
+                format!("发布页 {version} 暂无可核实的本机安装包，请稍后再试。\n{package}")
+            }
+            GuiLocale::EnUs => format!(
+                "No matching package could be verified for release {version}. Try again later.\n{package}"
+            ),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn deb_arch_mismatch(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => "无法确认系统、软件包与 Hub 的架构一致。",
+            GuiLocale::EnUs => {
+                "Could not confirm that the system, package and Hub architectures match."
+            }
+        }
+    }
+
     pub(super) fn new_version_message(
         self,
         current: &str,

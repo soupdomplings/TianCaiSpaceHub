@@ -1,7 +1,25 @@
 // Embedded repair toolkit; see assets/codex-repair/provenance.json.
 use anyhow::Result;
 use std::{fs, path::Path};
+// This build only repairs settings and user-owned files. Keep package
+// modification and signing tools out of its binary, not just out of the UI.
+#[cfg(feature = "desktop-runtime-only")]
 const FILES: &[(&str, &[u8])] = &[
+    (
+        "hub-repair.cjs",
+        include_bytes!("../../assets/codex-repair/hub-settings.cjs"),
+    ),
+    (
+        "plugin-install.cjs",
+        include_bytes!("../../assets/codex-repair/plugin-install.cjs"),
+    ),
+];
+#[cfg(not(feature = "desktop-runtime-only"))]
+const FILES: &[(&str, &[u8])] = &[
+    (
+        "hub-settings.cjs",
+        include_bytes!("../../assets/codex-repair/hub-settings.cjs"),
+    ),
     (
         "hub-package-macos.sh",
         include_bytes!("../../assets/codex-repair/hub-package-macos.sh"),

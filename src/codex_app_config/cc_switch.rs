@@ -123,6 +123,22 @@ fn active_gateway(doc: &DocumentMut) -> bool {
     doc.get("model_provider").and_then(toml_edit::Item::as_str) == Some(AI_GATEWAY_PROVIDER_NAME)
 }
 
+/// Saving access defaults must not repair discovery or evict another provider's cache.
+pub(super) fn uses_hub_catalog(doc: &DocumentMut, backend_url: &str) -> bool {
+    if !active_gateway(doc)
+        || doc.contains_key(KEY)
+        || !managed_provider_names_in_config(doc, backend_url, false).contains(AI_GATEWAY_PROVIDER_NAME)
+    {
+        return false;
+    }
+    let provider = &doc["model_providers"][AI_GATEWAY_PROVIDER_NAME];
+    let expected = format!("{}/models", ai_gateway_base_url_from_backend_url(backend_url));
+    provider.get("model_catalog_url").is_none_or(|item| {
+        item.as_str().is_some_and(|url| backend_urls_equivalent(url, &expected))
+    }) && doc.get("features").and_then(|features| features.get("api_key_model_discovery"))
+        .is_none_or(|item| item.as_bool() == Some(true))
+}
+
 /// Called only when explicitly activating the default Hub provider. Return
 /// whether the receipt changed, so repeated setup needn't rewrite it.
 pub(super) fn hand_off(
