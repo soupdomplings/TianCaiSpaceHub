@@ -13,8 +13,15 @@
 
 ## 下载安装
 
-Windows 和 macOS 用户可通过「帮助 → 版本与维护 → 检查更新」获取已发布的新版 Hub。Windows x64 选择 MSI 或便携 ZIP，Mac 选择通用 DMG。
+| 系统 | 下载 v1.1.1 |
+| --- | --- |
+| Windows x64 | [MSI 安装版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-v1.1.1-windows-x64.msi) · [ZIP 便携版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-v1.1.1-windows-x64.zip) |
+| macOS（Apple 芯片与 Intel） | [通用 DMG](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-v1.1.1-macos-universal.dmg) |
+| 银河麒麟桌面 V10（试用） | [amd64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-Kylin-V10-amd64.deb) · [arm64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-Kylin-V10-arm64.deb) |
+| 统信桌面 UOS V20（试用） | [amd64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-UOS-V20-amd64.deb) · [arm64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-UOS-V20-arm64.deb) |
 
-银河麒麟桌面 V10 和统信桌面 UOS V20 首次从 1.1.0 升级需在发布页手动选择匹配系统和架构的试用 DEB。请用 `dpkg --print-architecture` 核对 amd64 或 arm64。[选包及使用说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/main/docs/customizations/kylin-uos.md)
+Windows 和 macOS 用户也可在 Hub「帮助 → 版本与维护 → 检查更新」获取新版。升级后请完全退出 ChatGPT / Codex，再从 Hub「增强启动」。
 
-Hub 下载和预检时可以取消。若商店需要登录或接受协议，请在商店完成；macOS 无法直接替换时会在 Finder 选中应用。麒麟和 UOS 即使通过依赖检查，仍需验证运行兼容性。[检查范围与结果说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/main/docs/customizations/client-management.md)
+麒麟和统信从 1.1.0 升级需手动下载对应 DEB。请用 `dpkg --print-architecture` 核对架构；校验文件在下方 Assets 中。仅支持上述桌面系统和架构。DEB 通过构建与依赖检查，实际运行兼容性仍需在目标系统验证。[选包及使用说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/main/docs/customizations/kylin-uos.md)
+
+更新 ChatGPT 或 Codex CLI 时，下载和预检阶段可以取消。商店需要登录或接受协议时，请在商店完成；macOS 无法直接替换时，会在 Finder 中选中应用。[客户端管理说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/main/docs/customizations/client-management.md)

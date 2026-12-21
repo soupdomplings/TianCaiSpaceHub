@@ -1,5 +1,9 @@
 # 二开变更记录
 
+## V1.1.1 · 已正式发布
+
+[GitHub Release](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.1) 已设为 Latest。Windows x64、macOS 通用版、麒麟 V10 和统信 UOS V20 的 amd64 / arm64 试用包均已上传。[构建、下载与更新清单核验](../releases/v1.1.1.md#正式发布)记录在本版交付专题。实机安装与模型使用由用户验收。
+
 ## V1.1.1 · 新版桌面客户端 Fast / Ultra
 
 TC-006 / TC-007。适配 Windows `26.1215.5372.0` 的[独立界面资源](../dynamic-codex-models.zh-CN.md#fast-与-ultra-的独立界面资源适配v111)，修复增强启动时 Fast 菜单、请求和按模型恢复速度的条件，以及 Ultra 模型筛选与主机初始化。保留多选强度、模型能力及服务端限制。新版只在内存中生效。为隔离安装文件工具，测试和发布使用相同的[构建范围](codex-repair-center.md#v111--独立界面资源与发布构建)，保留用户目录配置、备份及恢复。[本批验证与交付](../releases/v1.1.1.md)。

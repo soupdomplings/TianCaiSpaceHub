@@ -6,12 +6,12 @@ TC-029 · V1.1.1 · 2026-12-20。针对银河麒麟桌面 V10、统信桌面 UOS
 
 从系统设置查看系统名称和主版本。终端执行 `dpkg --print-architecture` 可看到架构。文件名末尾的系统、主版本和架构都应相符。Actions 下载的 ZIP 与 DEB 同名，仅扩展名不同，每份包含一个 DEB 和对应的 `.deb.sha256` 校验文件。Release 附件可直接下载匹配的 DEB 及校验文件，实际交付状态见本批记录。
 
-| 系统 | 架构 | [V1.1.0 试用安装包](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.0) |
+| 系统 | 架构 | [V1.1.1 试用安装包](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.1) |
 | --- | --- | --- |
-| 银河麒麟桌面 V10 | amd64 | [TianCaiSpaceHub-1.1.0-Kylin-V10-amd64.deb](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-Kylin-V10-amd64.deb) · [校验文件](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-Kylin-V10-amd64.deb.sha256) |
-| 银河麒麟桌面 V10 | arm64 | [TianCaiSpaceHub-1.1.0-Kylin-V10-arm64.deb](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-Kylin-V10-arm64.deb) · [校验文件](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-Kylin-V10-arm64.deb.sha256) |
-| 统信桌面 UOS V20 | amd64 | [TianCaiSpaceHub-1.1.0-UOS-V20-amd64.deb](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-UOS-V20-amd64.deb) · [校验文件](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-UOS-V20-amd64.deb.sha256) |
-| 统信桌面 UOS V20 | arm64 | [TianCaiSpaceHub-1.1.0-UOS-V20-arm64.deb](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-UOS-V20-arm64.deb) · [校验文件](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.0/TianCaiSpaceHub-1.1.0-UOS-V20-arm64.deb.sha256) |
+| 银河麒麟桌面 V10 | amd64 | [TianCaiSpaceHub-1.1.1-Kylin-V10-amd64.deb](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-Kylin-V10-amd64.deb) · [校验文件](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-Kylin-V10-amd64.deb.sha256) |
+| 银河麒麟桌面 V10 | arm64 | [TianCaiSpaceHub-1.1.1-Kylin-V10-arm64.deb](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-Kylin-V10-arm64.deb) · [校验文件](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-Kylin-V10-arm64.deb.sha256) |
+| 统信桌面 UOS V20 | amd64 | [TianCaiSpaceHub-1.1.1-UOS-V20-amd64.deb](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-UOS-V20-amd64.deb) · [校验文件](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-UOS-V20-amd64.deb.sha256) |
+| 统信桌面 UOS V20 | arm64 | [TianCaiSpaceHub-1.1.1-UOS-V20-arm64.deb](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-UOS-V20-arm64.deb) · [校验文件](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-UOS-V20-arm64.deb.sha256) |
 
 安装时系统包管理器处理依赖。同一架构的两个 DEB 共用主程序，包内系统标识和安装前检查不同，包名统一为 `tiancaispacehub`。测试包不代表取得商店签名或适配认证。系统或单位可能要求使用正式签名的软件包，参见[统信的签名说明](https://faq.uniontech.com/desktop/app/133f)和[银河麒麟桌面 V10 常见问题](https://www.kylinos.cn/upload/1/kycms/20250617/1934877956515139584.pdf#page=19)。
 

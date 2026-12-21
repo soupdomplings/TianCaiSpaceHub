@@ -1,5 +1,7 @@
 # 二开功能总表
 
+[V1.1.1 正式发布](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.1) · [各平台安装文件与核验记录](../releases/v1.1.1.md#正式发布)
+
 V1.1.1 · TC-006 / TC-007 / TC-030 / TC-029。ChatGPT / Codex 的第三方模型使用[接入设置中的上下文和可用思考档位](../dynamic-codex-models.zh-CN.md#codex-上下文设置v1070)。增强启动适配[新版 Fast / Ultra](../dynamic-codex-models.zh-CN.md#fast-与-ultra-的独立界面资源适配v111)。[客户端管理](client-management.md)可检查、安装和更新 ChatGPT 桌面版与独立 Codex CLI，并核对或修复国产桌面依赖。Hub 自身从「帮助」[检查本机对应的 DEB](kylin-uos.md#检查更新)。[验证与交付](../releases/v1.1.1.md)。
 
 V1.1.0 · [发布记录](../releases/v1.1.0.md)。汇总 V1.0.73 后的远端模型接入、长对话压缩、日志自动清理、后台更新及工作台移除；[TC-029](kylin-uos.md) 采用按系统和架构命名的试用 DEB，实机验收单独记录。

@@ -1,5 +1,7 @@
 # TianCaiSpaceHub 文档总入口
 
+[V1.1.1 已正式发布](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.1) · [七个下载入口和校验值](releases/v1.1.1.md#正式发布) · [麒麟和统信选包](customizations/kylin-uos.md#选择安装包)
+
 [V1.1.1 上下文与思考强度多选](dynamic-codex-models.zh-CN.md#codex-上下文设置v1070) · [新版 Fast / Ultra](dynamic-codex-models.zh-CN.md#fast-与-ultra-的独立界面资源适配v111) · [客户端管理与安装升级](customizations/client-management.md) · [国产桌面检查 Hub 更新](customizations/kylin-uos.md#检查更新) · [验证和交付状态](releases/v1.1.1.md)
 
 [V1.1.0 已正式发布](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.0) · [构建与下载核验](releases/v1.1.0.md) · [银河麒麟 V10 / 统信 UOS V20 选包和使用](customizations/kylin-uos.md)
