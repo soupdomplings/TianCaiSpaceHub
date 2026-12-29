@@ -92,19 +92,35 @@ pub(super) enum AiGwActionResult {
     FilterImageGeneration(Result<bool, String>),
     RequestLogging(Result<bool, String>),
     RequestLogDetails(Result<bool, String>),
-    RequestLogLimit(Result<u32, String>),
+    RequestLogLimit(Result<crate::config::LogPolicies, String>),
 }
 
 pub(super) fn save_ai_gw_provider(
     api: &ApiClient,
     mut provider: ProviderConfig,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     provider.base_url = if provider.provider_type == ProviderType::ChatGptResponses {
         crate::ai_gateway::chatgpt_auth::BASE_URL.into()
     } else {
         provider_display_base_url(&provider.base_url)
     };
     let mut config = api.get_app_config()?;
+    let refresh = provider.has_model_input_switch()
+        && config
+            .ai_gateway
+            .codex_visible_models
+            .iter()
+            .any(|id| provider.matches_model(id))
+        && config
+            .ai_gateway
+            .providers
+            .iter()
+            .find(|p| p.name == provider.name)
+            .is_none_or(|p| {
+                p.text_only_models != provider.text_only_models
+                    || p.models != provider.models
+                    || p.model_aliases != provider.model_aliases
+            });
     if let Some(existing) = config
         .ai_gateway
         .providers
@@ -116,7 +132,7 @@ pub(super) fn save_ai_gw_provider(
         config.ai_gateway.providers.push(provider);
     }
     api.save_app_config(&config)?;
-    Ok(())
+    Ok(refresh)
 }
 
 pub(super) fn delete_ai_gw_provider(api: &ApiClient, name: &str) -> Result<(), String> {
@@ -520,7 +536,9 @@ pub(super) fn apply_pending_ai_gw_action(
             super::show_error(frame, &handles.text.ai_gw_save_failed(&err));
         }
         AiGwActionResult::RequestLogLimit(result) => {
-            handles.request_log_limit.finish(result.as_ref().ok().copied());
+            handles
+                .request_log_limit
+                .finish(result.as_ref().ok().copied());
             if let Err(err) = result {
                 super::show_error(frame, &handles.text.request_log_limit_failed(&err));
             }

@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -100,7 +100,7 @@ pub struct AiGatewayConfig {
     /// 是否记录请求/响应/SSE 详情。关闭时仍保留摘要指标。
     #[serde(default = "default_false")]
     pub request_log_details_enabled: bool,
-    /// 请求日志库自动清理阈值，单位 MiB。设为 0 关闭，旧配置默认 1 GiB。
+    /// 旧版请求库的独立容量上限（MiB）。新版优先读取 logging.requestCleanup。
     pub request_log_max_mb: u32,
 }
 
@@ -391,6 +391,9 @@ pub struct ProviderConfig {
     /// 例如 `glm-5.3 = "GLM-5.3"`。路由使用 key 匹配 Codex 请求，出站使用 value。
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub model_aliases: BTreeMap<String, String>,
+    /// Upstream IDs explicitly switched to text only in this provider's model list.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub text_only_models: BTreeSet<String>,
     /// 可选的 prompt_cache_retention 覆盖。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_retention: Option<String>,
@@ -421,6 +424,7 @@ impl Default for ProviderConfig {
             workbuddy_builtin: None,
             models: Vec::new(),
             model_aliases: BTreeMap::new(),
+            text_only_models: BTreeSet::new(),
             prompt_cache_retention: None,
             weight: DEFAULT_PROVIDER_WEIGHT,
             timeout_secs: DEFAULT_PROVIDER_TIMEOUT_SECS,
@@ -492,6 +496,15 @@ impl ProviderConfig {
 
     pub fn matches_model(&self, model: &str) -> bool {
         self.resolve_upstream_model(model).is_some()
+    }
+
+    /// Account and built-in catalogs own their input capabilities.
+    pub(crate) fn has_model_input_switch(&self) -> bool {
+        self.is_client_model_source() && self.provider_type != ProviderType::ChatGptResponses
+    }
+
+    pub(crate) fn allows_multimodal(&self, upstream: &str) -> bool {
+        !self.text_only_models.contains(upstream)
     }
 
     pub fn resolve_upstream_model<'a>(&'a self, model: &'a str) -> Option<&'a str> {

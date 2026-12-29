@@ -3,6 +3,8 @@
 #include "../include/wxdragon.h"
 #include "../src/wxd_utils.h"
 #include <wx/dataview.h>
+#include <wx/graphics.h>
+#include <memory>
 #include <wx/string.h>   // For wxString methods
 #include <wx/tokenzr.h>  // For wxStringTokenizer
 #include <wx/bitmap.h>   // For wxBitmap
@@ -150,6 +152,105 @@ wxd_DataViewCtrl_AppendColumn(wxd_Window_t* self, wxd_DataViewColumn_t* column)
     wxDataViewColumn* col = reinterpret_cast<wxDataViewColumn*>(column);
 
     return ctrl->AppendColumn(col);
+}
+
+class WxdSwitchRenderer final : public wxDataViewCustomRenderer {
+    wxColour on, off;
+    bool checked = false;
+public:
+    WxdSwitchRenderer(const wxColour& active, const wxColour& inactive)
+        : wxDataViewCustomRenderer("bool", wxDATAVIEW_CELL_ACTIVATABLE, wxALIGN_CENTER),
+          on(active), off(inactive) {}
+
+    bool SetValue(const wxVariant& value) override { checked = value.GetBool(); return true; }
+    bool GetValue(wxVariant& value) const override { value = checked; return true; }
+#if wxUSE_ACCESSIBILITY
+    wxString GetAccessibleDescription() const override { return checked ? wxGetTranslation("On") : wxGetTranslation("Off"); }
+#endif
+    wxSize GetSize() const override { return GetView()->FromDIP(wxSize(38, 22)); }
+    bool Render(wxRect cell, wxDC* dc, int) override
+    {
+        const auto size = GetSize();
+        const wxRect track = wxRect(size).CentreIn(cell);
+        const int pad = GetView()->FromDIP(3);
+        const int d = track.height - 2 * pad;
+        const int x = track.x + (checked ? track.width - d - pad : pad);
+        const wxBrush fill(checked ? on : off);
+#if wxUSE_GRAPHICS_CONTEXT
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(*dc));
+        if (gc) {
+            gc->SetPen(*wxTRANSPARENT_PEN);
+            gc->SetBrush(fill);
+            gc->DrawRoundedRectangle(track.x, track.y, track.width, track.height, track.height/2.0);
+            gc->SetBrush(*wxWHITE_BRUSH);
+            gc->DrawEllipse(x, track.y + pad, d, d);
+            return true;
+        }
+#endif
+        wxDCPenChanger pen(*dc, *wxTRANSPARENT_PEN);
+        wxDCBrushChanger brush(*dc, fill);
+        dc->DrawRoundedRectangle(track, track.height/2.0);
+        dc->SetBrush(*wxWHITE_BRUSH);
+        dc->DrawEllipse(x, track.y + pad, d, d);
+        return true;
+    }
+    bool ActivateCell(const wxRect&, wxDataViewModel* model, const wxDataViewItem& item,
+                      unsigned int col, const wxMouseEvent*) override
+    {
+        return model->ChangeValue(!checked, item, col);
+    }
+};
+
+WXD_EXPORTED bool
+wxd_DataViewCtrl_AppendSwitchColumn(wxd_Window_t* self, const char* title, uint32_t col,
+                                    int width, const wxd_Colour_t* on, const wxd_Colour_t* off)
+{
+    auto* ctrl = reinterpret_cast<wxDataViewCtrl*>(self);
+    if (!ctrl || !title || !on || !off)
+        return false;
+    auto* renderer = new WxdSwitchRenderer(wxColour(on->r, on->g, on->b),
+                                           wxColour(off->r, off->g, off->b));
+    auto* column = new wxDataViewColumn(wxString::FromUTF8(title), renderer, col, width,
+                                       wxALIGN_CENTER, 0);
+    if (!ctrl->AppendColumn(column)) {
+        delete column;
+        return false;
+    }
+#ifdef __WXMSW__
+    // The generic Windows view normally moves selection before activating a cell.
+    // Route switch clicks directly to the hit item, leaving the delete target alone.
+    auto* body = ctrl->GetMainWindow();
+    auto click = [ctrl, body](wxMouseEvent& e) {
+        wxDataViewItem item;
+        wxDataViewColumn* hit = nullptr;
+        ctrl->HitTest(ctrl->ScreenToClient(body->ClientToScreen(e.GetPosition())), item, hit);
+        auto* sw = hit ? dynamic_cast<WxdSwitchRenderer*>(hit->GetRenderer()) : nullptr;
+        if (!sw || !item.IsOk() || !ctrl->GetModel()) {
+            e.Skip();
+            return;
+        }
+        if (e.LeftDown()) {
+            auto* model = ctrl->GetModel();
+            const auto index = hit->GetModelColumn();
+            sw->PrepareForItem(model, item, index);
+            sw->ActivateCell(wxRect(), model, item, index, &e);
+        }
+    };
+    body->Bind(wxEVT_LEFT_DOWN, click);
+    body->Bind(wxEVT_LEFT_DCLICK, click);
+#endif
+    return true;
+}
+
+WXD_EXPORTED void
+wxd_DataViewCtrl_SetColumnWidth(wxd_Window_t* self, uint32_t col, int width)
+{
+    auto* ctrl = reinterpret_cast<wxDataViewCtrl*>(self);
+    if (ctrl && col < ctrl->GetColumnCount() && width > 0) {
+        auto* column = ctrl->GetColumn(col);
+        if (column->GetWidth() != width)
+            column->SetWidth(width);
+    }
 }
 
 WXD_EXPORTED bool

@@ -32,6 +32,7 @@ pub(in crate::gui::client_management) struct Installer {
     // Keep the temporary copy read-only until Windows finishes installing.
     _guard: std::fs::File,
     package: tempfile::TempPath,
+    rollback_from: Option<String>,
 }
 
 #[cfg(windows)]
@@ -47,25 +48,12 @@ pub(in crate::gui::client_management) fn prepare(
         _ => return Err("请选择 ChatGPT 的 MSIX 或 MSIXBUNDLE 安装包。".into()),
     };
     let (package, _) = progress.stage_local(source, suffix)?;
-    progress.stage("正在核验 Windows 安装包…");
-    let guard = std::fs::File::options()
-        .read(true)
-        .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
-        .open(&package)
-        .map_err(|_| "无法锁定暂存包，请重新选择文件。")?;
-    let out = powershell(&script(&package, VERIFY)?, 90)?;
-    if progress.cancelled() {
-        return Err("已取消".into());
-    }
-    if !out.status.success() {
-        return Err("Windows 无法验证此包的签名或安装清单。".into());
-    }
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x64",
         "aarch64" => "arm64",
         _ => return Err("此处理器没有适用的桌面安装包。".into()),
     };
-    let version = verified_version(&out.stdout, arch)?;
+    let (installer, version) = verify(package, arch, progress)?;
     let installed = local().map_err(|_| "未能核实当前桌面版本，请重新检查。")?;
     check_version(&installed, &version)?;
     let action = if matches!(installed, Installed::Desktop(_)) {
@@ -81,10 +69,77 @@ pub(in crate::gui::client_management) fn prepare(
             "已验证安装包签名与 OpenAI 发布者 · {arch}。关闭 ChatGPT 后，由 Windows 为当前用户{}。",
             action.label()
         ),
-        PlanKind::Desktop(Installer {
+        PlanKind::Desktop(installer),
+    ))
+}
+
+#[cfg(windows)]
+fn verify(
+    package: tempfile::TempPath,
+    arch: &str,
+    progress: &Progress,
+) -> Result<(Installer, String), String> {
+    progress.stage("正在核验 Windows 安装包…");
+    let guard = std::fs::File::options()
+        .read(true)
+        .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
+        .open(&package)
+        .map_err(|_| "无法锁定暂存包，请重新选择文件。")?;
+    let out = powershell(&script(&package, VERIFY)?, 90)?;
+    if progress.cancelled() {
+        return Err("已取消".into());
+    }
+    if !out.status.success() {
+        return Err("Windows 无法验证此包的签名或安装清单。".into());
+    }
+    let version = verified_version(&out.stdout, arch)?;
+    Ok((
+        Installer {
             _guard: guard,
             package,
-        }),
+            rollback_from: None,
+        },
+        version,
+    ))
+}
+
+#[cfg(windows)]
+const REGISTERED: &str = r#"$apps = @(Get-AppxPackage -Name 'OpenAI.Codex' -PackageTypeFilter Main | Where-Object {
+    $_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0'
+})
+if ($apps.Count -ne 1) { exit 3 }
+$registered = $apps[0].Version.ToString() + ' ' + $apps[0].Architecture.ToString().ToLowerInvariant()"#;
+
+#[cfg(windows)]
+pub(in crate::gui::client_management) fn prepare_rollback(
+    current: &str,
+    target: &str,
+    progress: &Progress,
+) -> Result<Plan, String> {
+    // Follow the registered package even if the Hub process itself is emulated.
+    let out = powershell(
+        &format!("$ErrorActionPreference='Stop'\n{REGISTERED}\n$registered"),
+        6,
+    )?;
+    let registered = String::from_utf8_lossy(&out.stdout);
+    let Some((from, arch @ ("x64" | "arm64"))) = registered.trim().split_once(' ') else {
+        return Err("无法确认当前桌面版和架构，请重新检查。".into());
+    };
+    if !out.status.success() || from != current {
+        return Err("本机版本已变化，请重新检查后再回退。".into());
+    }
+    let package = super::history::download(current, target, arch, progress)?;
+    let (mut installer, version) = verify(package, arch, progress)?;
+    if version != target {
+        return Err("下载包与所选的回退版本不一致。".into());
+    }
+    installer.rollback_from = Some(format!("{from} {arch}"));
+    Ok(Plan::new(
+        Action::Rollback,
+        target,
+        format!("回退至 {target}"),
+        format!("ChatGPT {current} → {target}"),
+        PlanKind::Desktop(installer),
     ))
 }
 
@@ -171,13 +226,18 @@ fn verified_version(report: &[u8], arch: &str) -> Result<String, String> {
 #[cfg(windows)]
 impl Installer {
     pub(in crate::gui::client_management) fn apply(self) -> Result<String, String> {
-        let out = powershell(
-            &script(
-                &self.package,
-                "Add-AppxPackage -Path $file -ErrorAction Stop",
-            )?,
-            240,
-        )?;
+        let operation = if let Some(from) = self.rollback_from {
+            // The original numeric build and architecture were checked before downloading.
+            format!(
+                "{REGISTERED}\nif ($registered -ne '{from}') {{ exit 3 }}\nAdd-AppxPackage -Path $file -ForceUpdateFromAnyVersion -ErrorAction Stop"
+            )
+        } else {
+            "Add-AppxPackage -Path $file -ErrorAction Stop".into()
+        };
+        let out = powershell(&script(&self.package, &operation)?, 240)?;
+        if out.status.code() == Some(3) {
+            return Err("本机版本已变化，请重新检查后再回退。".into());
+        }
         if !out.status.success() {
             return Err("Windows 未能安装。请关闭 ChatGPT，检查系统安装策略后重试。".into());
         }

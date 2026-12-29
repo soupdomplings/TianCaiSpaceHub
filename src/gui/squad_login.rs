@@ -6,6 +6,7 @@ use super::{
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
+    net::Ipv4Addr,
     rc::Rc,
 };
 use wxdragon::{
@@ -14,14 +15,84 @@ use wxdragon::{
     widgets::{WebView, WebViewBackend, WebViewUserScriptInjectionTime},
 };
 
+pub(super) fn take_frontend(data: &mut Value) -> Option<Ipv4Addr> {
+    let ip = data.as_object_mut()?.remove("hubSiteFrontend")?;
+    #[cfg(windows)]
+    if let Some(ip) = ip.as_str().and_then(|s| s.parse().ok())
+        && crate::outbound_http::site_dns::FRONTENDS.contains(&ip)
+    {
+        return Some(ip);
+    }
+    #[cfg(not(windows))]
+    let _ = ip;
+    None
+}
+
+pub(super) fn private_view(parent: &dyn WxWidget, frontend: Option<Ipv4Addr>) -> Option<WebView> {
+    #[cfg(windows)]
+    if let Some(ip) = frontend {
+        return WebView::try_private_edge_with_host(
+            parent,
+            crate::outbound_http::site_dns::HOST,
+            ip,
+        )
+        .or_else(|| WebView::try_private(parent, WebViewBackend::Edge));
+    }
+    #[cfg(not(windows))]
+    let _ = frontend;
+    WebView::try_private(
+        parent,
+        if cfg!(windows) {
+            WebViewBackend::Edge
+        } else {
+            WebViewBackend::WebKit
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+struct LoginRoute {
+    ip: Option<Ipv4Addr>,
+    last: bool,
+}
+
+impl LoginRoute {
+    fn next(self, error: &str) -> Option<Self> {
+        if self.last
+            || !matches!(
+                error,
+                "COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED"
+                    | "COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT"
+                    | "COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE"
+                    | "COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT"
+            )
+        {
+            return None;
+        }
+        #[cfg(windows)]
+        for ip in crate::outbound_http::site_dns::FRONTENDS {
+            if self.ip != Some(ip) {
+                return Some(Self {
+                    ip: Some(ip),
+                    last: self.ip.is_some(),
+                });
+            }
+        }
+        None
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct InlineLogin {
     pub page: Panel,
+    pub network_dot: StaticText,
     pub retry: Button,
     pub status: StaticText,
     host: Panel,
     view: Rc<RefCell<Option<WebView>>>,
     session: Rc<RefCell<Option<Value>>>,
+    frontend: Rc<Cell<Option<(std::time::Instant, Ipv4Addr)>>>,
+    next_route: Rc<Cell<Option<LoginRoute>>>,
     origin: &'static str,
 }
 impl InlineLogin {
@@ -40,6 +111,13 @@ impl InlineLogin {
             .with_kind(ButtonKind::Ghost)
             .build();
         row.add(&title, 1, SizerFlag::AlignCenterVertical, 0);
+        let network_dot = super::squad_browser::network_dot(&page);
+        row.add(
+            &network_dot,
+            0,
+            SizerFlag::AlignCenterVertical | SizerFlag::Right,
+            page.from_dip(4),
+        );
         row.add(&retry, 0, SizerFlag::AlignCenterVertical, 0);
         col.add_sizer(
             &row,
@@ -65,24 +143,37 @@ impl InlineLogin {
         page.set_sizer(col, true);
         Self {
             page,
+            network_dot,
             retry,
             status,
             host,
             view: Default::default(),
             session: Default::default(),
+            frontend: Default::default(),
+            next_route: Default::default(),
             origin,
         }
+    }
+    pub fn set_frontend(&self, data: &mut Value) {
+        self.frontend
+            .set(take_frontend(data).map(|ip| (std::time::Instant::now(), ip)));
     }
     pub fn activate(&self) {
         if self.view.borrow().is_some() {
             return;
         }
-        let backend = if cfg!(windows) {
-            WebViewBackend::Edge
-        } else {
-            WebViewBackend::WebKit
-        };
-        let Some(view) = WebView::try_private(&self.host, backend) else {
+        let frontend = self
+            .frontend
+            .take()
+            .filter(|(at, _)| at.elapsed().as_secs() < 60)
+            .map(|(_, ip)| ip);
+        self.load_login(LoginRoute {
+            ip: frontend,
+            last: false,
+        });
+    }
+    fn load_login(&self, route: LoginRoute) {
+        let Some(view) = private_view(&self.host, route.ip) else {
             self.show_error(if cfg!(target_os = "linux") {
                 "内置登录组件不可用。请点击「返回」，选择「在浏览器中登录」。"
             } else {
@@ -133,9 +224,21 @@ impl InlineLogin {
             }
         });
         let origin = self.origin;
+        let initial = Rc::new(Cell::new(origin == crate::desktop::squad::ORIGIN));
+        let navigating = initial.clone();
+        let login_url = format!("{origin}/login");
         view.on_navigating(move |event| {
-            if !login_navigation(origin, &event.get_string().unwrap_or_default()) {
+            let url = event.get_string().unwrap_or_default();
+            if !login_navigation(origin, &url) {
                 event.event.event.veto();
+            } else if url != "about:blank" && url != login_url {
+                navigating.set(false);
+            }
+        });
+        let navigated = initial.clone();
+        view.on_navigated(move |event| {
+            if event.get_string().as_deref() != Some("about:blank") {
+                navigated.set(false);
             }
         });
         view.on_new_window(move |event| {
@@ -148,7 +251,14 @@ impl InlineLogin {
         let status = self.status;
         let page = self.page;
         let retry = self.retry;
-        view.on_error(move |_| {
+        let next = self.next_route.clone();
+        view.on_error(move |event| {
+            if initial.replace(false)
+                && let Some(route) = route.next(&event.get_string().unwrap_or_default())
+            {
+                next.set(Some(route));
+                return;
+            }
             status.set_label(if cfg!(target_os = "linux") {
                 "登录页未能加载，请检查网络或代理后重试，也可点击「返回」，选择「在浏览器中登录」。"
             } else {
@@ -171,7 +281,12 @@ impl InlineLogin {
         self.page.layout();
         view.load_url(&format!("{}/login", self.origin));
     }
-    pub fn take_session(&self) -> Option<Value> {
+    pub fn poll_login(&self) -> Option<Value> {
+        // Recreate the failed initial GET outside the WebView callback.
+        if let Some(route) = self.next_route.take() {
+            self.clear();
+            self.load_login(route);
+        }
         self.session.borrow_mut().take()
     }
     pub fn submitting(&self) {
@@ -189,6 +304,7 @@ impl InlineLogin {
         self.page.layout();
     }
     pub fn clear(&self) {
+        self.next_route.set(None);
         if let Some(view) = self.view.borrow_mut().take() {
             view.remove_script_message_handler("TianCaiLogin");
             view.stop();
@@ -253,6 +369,46 @@ fn validated_session(origin: &str, current: &str, nonce: &str, text: &str) -> Op
 mod tests {
     use super::*;
     const ORIGIN: &str = "https://login.example.invalid";
+    #[cfg(windows)]
+    #[test]
+    fn private_views_take_only_known_peers_and_omit_routing_from_website_data() {
+        for ip in crate::outbound_http::site_dns::FRONTENDS {
+            let mut data = serde_json::json!({"hubSiteFrontend":ip,"field":true});
+            assert_eq!(take_frontend(&mut data), Some(ip));
+            assert_eq!(data, serde_json::json!({"field":true}));
+        }
+        for other in ["127.0.0.1", "192.0.2.3", "example.org", "*", ""] {
+            let mut data = serde_json::json!({"hubSiteFrontend":other});
+            assert_eq!(take_frontend(&mut data), None);
+            assert_eq!(data, serde_json::json!({}));
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn initial_login_can_try_both_frontends_but_never_retries_tls_or_auth() {
+        let route = LoginRoute {
+            ip: None,
+            last: false,
+        };
+        let dns = "COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED";
+        let first = route.next(dns).unwrap();
+        let last = first
+            .next("COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT")
+            .unwrap();
+        assert_ne!(first.ip, last.ip);
+        assert!(last.next(dns).is_none());
+        assert!(
+            route
+                .next("COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID")
+                .is_none()
+        );
+        assert!(
+            first
+                .next("COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED")
+                .is_none()
+        );
+    }
+
     #[test]
     fn session_capture_requires_origin_nonce_and_nonempty_token() {
         let body =

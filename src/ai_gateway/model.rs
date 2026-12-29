@@ -66,7 +66,25 @@ where
             summary: None,
             encrypted_content: None,
         }]),
-        Value::Array(_) => serde_json::from_value(value).map_err(serde::de::Error::custom),
+        Value::Array(mut items) => {
+            for item in &mut items {
+                // Chat transports audio as a message part, including standalone input.
+                if item.get("type").and_then(Value::as_str) == Some("input_audio") {
+                    let role = item
+                        .get_mut("role")
+                        .map(Value::take)
+                        .unwrap_or_else(|| Value::from("user"));
+                    let part = item.take();
+                    *item = serde_json::json!({"type":"message","role":role,"content":[part]});
+                } else if item.get("type").is_none()
+                    && item.get("role").is_some()
+                    && item.get("content").is_some()
+                {
+                    item["type"] = Value::from("message");
+                }
+            }
+            serde_json::from_value(Value::Array(items)).map_err(serde::de::Error::custom)
+        }
         Value::Null => Ok(Vec::new()),
         _ => Err(serde::de::Error::custom("input must be string or array")),
     }
@@ -244,11 +262,19 @@ pub enum ItemContent {
 
 // ─── ContentPart ───────────────────────────────────────────────
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InputAudio {
+    pub data: String,
+    pub format: String,
+}
+
 /// content part（嵌在 message.content 内）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContentPart {
     #[serde(rename = "type")]
     pub part_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_audio: Option<InputAudio>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(
@@ -268,6 +294,7 @@ impl ContentPart {
     pub fn output_text(text: impl Into<String>) -> Self {
         Self {
             part_type: "output_text".into(),
+            input_audio: None,
             text: Some(text.into()),
             image_url: None,
             detail: None,
@@ -278,6 +305,7 @@ impl ContentPart {
     pub fn summary_text(text: impl Into<String>) -> Self {
         Self {
             part_type: "summary_text".into(),
+            input_audio: None,
             text: Some(text.into()),
             image_url: None,
             detail: None,

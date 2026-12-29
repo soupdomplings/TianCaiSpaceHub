@@ -134,6 +134,24 @@ pub struct LoggingConfig {
     pub diagnostic: bool,
     pub max_mb: u64,
     pub retention_days: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_cleanup: Option<LogPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_cleanup: Option<LogPolicy>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LogPolicies {
+    pub requests: LogPolicy,
+    pub runtime: LogPolicy,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", tag = "mode", content = "value")]
+pub enum LogPolicy {
+    Days(u32),
+    Size(u32),
+    Off,
 }
 
 impl Default for AppConfig {
@@ -236,12 +254,48 @@ impl Default for LoggingConfig {
         Self {
             diagnostic: cfg!(debug_assertions),
             max_mb: 20,
-            retention_days: 7,
+            retention_days: 3,
+            request_cleanup: None,
+            runtime_cleanup: None,
         }
     }
 }
 
 impl AppConfig {
+    pub fn log_policy(&self) -> LogPolicies {
+        // Older installations stored a 1 GiB request limit and seven days for
+        // text files even if neither preference had ever been edited.
+        let requests = self.logging.request_cleanup.unwrap_or_else(|| {
+            match self.ai_gateway.request_log_max_mb {
+                0 => LogPolicy::Off,
+                1024 => LogPolicy::Days(3),
+                mb => LogPolicy::Size(mb),
+            }
+        });
+        let runtime = self.logging.runtime_cleanup.unwrap_or_else(|| {
+            match self.logging.retention_days {
+                0 => LogPolicy::Off,
+                7 => LogPolicy::Days(3),
+                days => LogPolicy::Days(u32::try_from(days).unwrap_or(u32::MAX)),
+            }
+        });
+        LogPolicies { requests, runtime }
+    }
+
+    pub fn set_log_policy(&mut self, policy: LogPolicies) {
+        self.logging.request_cleanup = Some(policy.requests);
+        self.logging.runtime_cleanup = Some(policy.runtime);
+        // A rollback can enforce only the old, category-specific limits.
+        self.ai_gateway.request_log_max_mb = match policy.requests {
+            LogPolicy::Size(mb) => mb,
+            _ => 0,
+        };
+        self.logging.retention_days = match policy.runtime {
+            LogPolicy::Days(days) => u64::from(days),
+            _ => 0,
+        };
+    }
+
     pub fn apply_platform_defaults(&mut self) -> bool {
         let mut changed = false;
         if self.bind == LEGACY_DEFAULT_BIND {
@@ -814,7 +868,45 @@ fn non_empty(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppConfig, OutboundProxyMode, TelegramChatAllowResult, TelegramConfig};
+    use super::{
+        AppConfig, LogPolicies, LogPolicy, OutboundProxyMode, TelegramChatAllowResult, TelegramConfig,
+    };
+
+    #[test]
+    fn log_policy_migrates_defaults_and_preserves_independent_choices() {
+        use LogPolicy::{Days, Off, Size};
+        let both = |requests, runtime| LogPolicies { requests, runtime };
+        assert_eq!(AppConfig::default().log_policy(), both(Days(3), Days(3)));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (mb, days, expected) in [
+            (1024, 7, both(Days(3), Days(3))),
+            (0, 7, both(Off, Days(3))),
+            (256, 0, both(Size(256), Off)),
+            (1024, 14, both(Days(3), Days(14))),
+        ] {
+            let raw = format!(
+                "[logging]\nretentionDays = {days}\n[aiGateway]\nrequestLogMaxMb = {mb}\n"
+            );
+            std::fs::write(&path, raw).unwrap();
+            let mut config = AppConfig::load_or_default(&path).unwrap();
+            assert_eq!(config.log_policy(), expected);
+            for policy in [
+                both(Days(7), Size(512)),
+                both(Size(1024), Days(7)),
+                both(Off, Off),
+                both(Days(4), Days(14)),
+            ] {
+                config.set_log_policy(policy);
+                let wire = serde_json::to_value(&config).unwrap();
+                config = serde_json::from_value(wire).unwrap();
+                assert_eq!(config.log_policy(), policy);
+                config.save(&path).unwrap();
+                config = AppConfig::load_or_default(&path).unwrap();
+                assert_eq!(config.log_policy(), policy);
+            }
+        }
+    }
 
     #[test]
     fn unsupported_channels_survive_config_save_without_entering_runtime() {

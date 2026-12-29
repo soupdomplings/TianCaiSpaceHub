@@ -1404,6 +1404,9 @@ mod tests {
             ai_gateway_request_logs: crate::ai_gateway::request_log::RequestLogStore::new(
                 PathBuf::from(":memory:"),
             ),
+            log_retention: crate::ai_gateway::request_log::retention::Monitor::new(
+                PathBuf::from(":memory:"),
+            ),
             ai_gateway_routing: Mutex::new(Default::default()),
             ai_gateway_compaction: Default::default(),
             persisted: Mutex::new(Default::default()),

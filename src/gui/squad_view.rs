@@ -55,6 +55,7 @@ pub(super) struct Workspace {
     navigation: navigation::Navigation,
     pub table: ListCtrl,
     pub heading: StaticText,
+    pub network_dot: StaticText,
     pub status: StaticText,
     pub website: Button,
     pub refresh: Button,
@@ -104,6 +105,8 @@ impl Workspace {
         heading.set_font(&theme::font(theme::TextRole::Title));
         heading.set_foreground_color(t.ink_primary);
         header.add(&heading, 1, SizerFlag::AlignCenterVertical, 0);
+        let network_dot = super::squad_browser::network_dot(&page);
+        header.add(&network_dot, 0, SizerFlag::AlignCenterVertical, 0);
         let website = Button::builder(&page)
             .with_label("回到主站")
             .with_kind(ButtonKind::Ghost)
@@ -264,6 +267,7 @@ impl Workspace {
             navigation,
             table,
             heading,
+            network_dot,
             status,
             website,
             refresh,
@@ -750,7 +754,8 @@ mod tests {
                 {"id":"keys","label":"API 密钥"},
                 {"id":"usage","label":"使用记录"}
             ]});
-            let records = serde_json::json!({"items":[{"id":1,"name":"synthetic","model":"synthetic"}]});
+            let records =
+                serde_json::json!({"items":[{"id":1,"name":"synthetic","model":"synthetic"}]});
 
             view.loading("keys", &state);
             assert_eq!(view.table.get_column_count(), 0);

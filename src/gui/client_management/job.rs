@@ -75,6 +75,14 @@ impl Intent {
 }
 
 impl Job {
+    #[cfg(windows)]
+    pub(super) fn rollback(current: String, target: String, arch: &'static str) -> Self {
+        let intent = Intent::Direct(Action::Rollback, Some(target.clone()));
+        Self::start(0, arch, intent, move |progress| {
+            super::desktop::prepare_rollback(&current, &target, progress)
+        })
+    }
+
     pub(super) fn prepare(
         row: usize,
         action: Action,
@@ -153,6 +161,10 @@ fn apply(row: usize, _arch: &str, plan: Plan, progress: &Progress) -> Result<Com
         #[cfg(target_os = "macos")]
         super::PlanKind::Desktop(_) => "正在安装已验证的应用…".to_string(),
         #[cfg(windows)]
+        super::PlanKind::Desktop(_) if action == Action::Rollback => {
+            format!("正在回退到 {version}…")
+        }
+        #[cfg(windows)]
         super::PlanKind::Desktop(_) => "正在安装本地包…".to_string(),
     };
     progress.stage(&stage);
@@ -182,13 +194,11 @@ fn apply(row: usize, _arch: &str, plan: Plan, progress: &Progress) -> Result<Com
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         return Err("当前系统无法确认版本。".into());
     };
-    if !report.reached(&version) {
-        return Err(format!("尚未检测到目标版本 {version}，请稍后检查更新。"));
-    }
-    let (report, message) = if action == Action::Update {
-        (report.updated(), String::new())
+    let report = report.completed(action, &version)?;
+    let message = if action == Action::Update {
+        String::new()
     } else {
-        (report, message)
+        message
     };
     Ok(Completion::Applied {
         report,

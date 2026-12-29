@@ -48,6 +48,11 @@ wxd_DataViewColumn_Create(
 WXD_EXPORTED bool
 wxd_DataViewCtrl_AppendColumn(wxd_Window_t* self, wxd_DataViewColumn_t* column);
 WXD_EXPORTED bool
+wxd_DataViewCtrl_AppendSwitchColumn(wxd_Window_t* self, const char* title, uint32_t col,
+                                    int width, const wxd_Colour_t* on, const wxd_Colour_t* off);
+WXD_EXPORTED void
+wxd_DataViewCtrl_SetColumnWidth(wxd_Window_t* self, uint32_t col, int width);
+WXD_EXPORTED bool
 wxd_DataViewCtrl_PrependColumn(wxd_Window_t* self, wxd_DataViewColumn_t* column);
 WXD_EXPORTED bool
 wxd_DataViewCtrl_InsertColumn(wxd_Window_t* self, int64_t pos, wxd_DataViewColumn_t* column);

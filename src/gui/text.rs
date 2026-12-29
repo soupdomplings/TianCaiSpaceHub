@@ -1234,31 +1234,13 @@ impl GuiText {
         }
     }
 
-    pub(super) fn request_log_limit(self, limit_mb: Option<u32>) -> String {
-        let size = |mb: u32| {
-            if mb % 1024 == 0 {
-                format!("{} GB", mb / 1024)
-            } else {
-                format!("{mb} MB")
-            }
-        };
-        match (self.locale, limit_mb) {
-            (GuiLocale::ZhCn, None) => "自动清理：—".into(),
-            (GuiLocale::EnUs, None) => "Auto-clean: —".into(),
-            (GuiLocale::ZhCn, Some(0)) => "自动清理：关闭".into(),
-            (GuiLocale::EnUs, Some(0)) => "Auto-clean: Off".into(),
-            (GuiLocale::ZhCn, Some(mb)) => format!("自动清理：超过 {}", size(mb)),
-            (GuiLocale::EnUs, Some(mb)) => format!("Auto-clean: over {}", size(mb)),
-        }
-    }
-
     pub(super) fn request_log_limit_help(self) -> &'static str {
         match self.locale {
             GuiLocale::ZhCn => {
-                "启动时检查一次，持续运行每 24 小时检查一次。\n超过上限时，从最旧的已结束请求开始删除，清理到上限的约 80%。\n保留进行中的请求和最新一条记录。已删除日志对应的统计也会移除。"
+                "请求日志和运行日志各自按保留天数或大小清理。\n保存后立即检查。删除请求会减少本地用量统计。"
             }
             GuiLocale::EnUs => {
-                "Check at startup and every 24 hours while running.\nAbove the limit, remove the oldest finished requests until usage reaches about 80% of the limit.\nKeep ongoing requests and the newest entry. Deleted logs are also removed from statistics."
+                "Set separate age or size limits for requests and runtime logs.\nHub checks when you save. Removing requests reduces local usage statistics."
             }
         }
     }
@@ -1288,89 +1270,6 @@ impl GuiText {
         match self.locale {
             GuiLocale::ZhCn => "双击查看请求详情",
             GuiLocale::EnUs => "Double-click a request to view details",
-        }
-    }
-
-    pub(super) fn request_log_clear_old(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "清理3天之外",
-            GuiLocale::EnUs => "Clear Older Than 3 Days",
-        }
-    }
-
-    pub(super) fn request_log_clear_all(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "清理所有",
-            GuiLocale::EnUs => "Clear All",
-        }
-    }
-
-    pub(super) fn request_log_clearing(self, frame: usize) -> &'static str {
-        match (self.locale, frame % 3) {
-            (GuiLocale::ZhCn, 0) => "正在清理.",
-            (GuiLocale::ZhCn, 1) => "正在清理..",
-            (GuiLocale::ZhCn, _) => "正在清理...",
-            (GuiLocale::EnUs, 0) => "Cleaning.",
-            (GuiLocale::EnUs, 1) => "Cleaning..",
-            (GuiLocale::EnUs, _) => "Cleaning...",
-        }
-    }
-
-    pub(super) fn request_log_clear_old_confirm_title(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "清理请求日志",
-            GuiLocale::EnUs => "Clear Request Logs",
-        }
-    }
-
-    pub(super) fn request_log_clear_old_confirm_message(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "确定删除3天之前的请求日志吗？此操作不可撤销。",
-            GuiLocale::EnUs => {
-                "Delete request logs older than 3 days? This action cannot be undone."
-            }
-        }
-    }
-
-    pub(super) fn request_log_clear_all_confirm_title(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "清理请求日志",
-            GuiLocale::EnUs => "Clear Request Logs",
-        }
-    }
-
-    pub(super) fn request_log_clear_all_confirm_message(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "确定删除所有请求日志吗？此操作不可撤销。",
-            GuiLocale::EnUs => "Delete all request logs? This action cannot be undone.",
-        }
-    }
-
-    pub(super) fn request_log_clear_done(self, deleted: usize) -> String {
-        match self.locale {
-            GuiLocale::ZhCn => format!("清理完成，已删除 {deleted} 条请求日志。"),
-            GuiLocale::EnUs => format!("Cleanup complete. Deleted {deleted} request logs."),
-        }
-    }
-
-    pub(super) fn request_log_clear_done_status(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "清理完成",
-            GuiLocale::EnUs => "Cleanup complete",
-        }
-    }
-
-    pub(super) fn request_log_clear_failed_status(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "清理失败，请重试。",
-            GuiLocale::EnUs => "Cleanup failed. Please try again.",
-        }
-    }
-
-    pub(super) fn request_log_clear_failed(self, err: &str) -> String {
-        match self.locale {
-            GuiLocale::ZhCn => format!("清理请求日志失败：{err}"),
-            GuiLocale::EnUs => format!("Failed to clear request logs: {err}"),
         }
     }
 
@@ -3573,6 +3472,20 @@ impl GuiText {
         match self.locale {
             GuiLocale::ZhCn => "Codex 映射模型",
             GuiLocale::EnUs => "Codex Model Aliases",
+        }
+    }
+
+    pub(super) fn ai_gw_multimodal(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => "多模态",
+            GuiLocale::EnUs => "Multimodal",
+        }
+    }
+
+    pub(super) fn ai_gw_multimodal_help(self) -> &'static str {
+        match self.locale {
+            GuiLocale::ZhCn => "开启多模态，允许输入文字、图片和音频；关闭后仅允许输入文字。",
+            GuiLocale::EnUs => "Multimodal allows text, image and audio input. Turn it off for text only.",
         }
     }
 

@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>大模型厂商配置 · 多模态输入交互样稿</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page:#eff2f6; --card:#fff; --ink:#19212c; --sub:#536376; --divider:#e4e7ec;
+  --border:#d7dce3; --soft:#f6f8fa; --selected:#e6effb; --accent:#145fb4;
+  --on-accent:#fff; --switch:#146bce; --off:#818c9b; --danger:#b63131;
+  --shadow:0 10px 35px #19212c0a, 0 2px 6px #19212c06;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --page:#191b20; --card:#25282e; --ink:#e7edf3; --sub:#adbecf; --divider:#393f49;
+    --border:#494f5a; --soft:#2c3038; --selected:#28394f; --accent:#8bbcf4;
+    --on-accent:#10141c; --switch:#4294f2; --off:#8794a4; --danger:#ee9898;
+  }
+}
+* { box-sizing:border-box }
+body {
+  margin:0; min-height:100vh; display:grid; place-items:center; padding:24px;
+  font: 0.9375rem/1.5 "Segoe UI Variable","Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
+  color:var(--ink); background:var(--page);
+}
+main {
+  width:min(100%,880px); min-width:0; background:var(--card);
+  border:1px solid var(--divider); border-radius:16px; box-shadow:var(--shadow);
+}
+header, .toolbar, .actions, footer, .hint, .command, #entry { display:flex; align-items:center }
+header { padding:17px 28px; border-bottom:1px solid var(--divider); gap:10px; color:var(--sub); font-size:.875rem }
+header strong { color:var(--ink); font-weight:600 }
+svg { width:1.12em; height:1.12em; flex:none; fill:none; stroke:currentColor;
+      stroke-linecap:round; stroke-linejoin:round; stroke-width:1.8 }
+section { padding:21px 28px 22px }
+.toolbar { justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:14px }
+h1 { font-size:1.18rem; font-weight:600; margin:0 }
+#count { color:var(--sub); font-size:.86rem; margin-left:9px; font-weight:400 }
+.actions { gap:4px; flex-wrap:wrap; margin-right:-10px }
+button, input { font:inherit; color:inherit }
+button {
+  color:var(--ink); background:none; border:0; cursor:pointer;
+  padding:0; touch-action:manipulation; border-radius:8px; transition:background-color .12s;
+}
+.command { gap:6px; min-height:36px; padding:4px 10px; color:var(--accent); font-size:.875rem }
+.command:hover:enabled, .plain:hover { background:var(--soft) }
+.command:active:enabled, .plain:active { background:var(--selected) }
+#remove:enabled { color:var(--danger) }
+button:disabled { color:var(--sub); opacity:.53; cursor:default }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+[hidden] { display:none !important }
+.grid { border:1px solid var(--border); border-radius:11px; overflow:auto; max-height:min(56vh,430px); scroll-padding-top:50px }
+table { width:100%; border-spacing:0; table-layout:fixed }
+th, td { text-align:left; padding:0 18px; overflow-wrap:anywhere }
+thead th {
+  position:sticky; top:0; z-index:1; padding-block:10px; font-weight:500; font-size:.845rem;
+  color:var(--sub); background:var(--soft);
+}
+th:last-child, td:last-child { width:118px; text-align:center; padding-inline:0 }
+td { height:52px; border-top:1px solid var(--divider) }
+td:first-child { font-weight:500 }
+td:nth-child(2) { color:var(--sub) }
+td:not(:last-child) { cursor:pointer }
+tr:has(td:not(:last-child):hover) { background:var(--soft) }
+tr.selected td { background:var(--selected) }
+.name { min-height:44px; width:100%; text-align:left; overflow-wrap:anywhere }
+.toggle { display:grid; place-items:center; width:64px; min-height:44px; margin:auto }
+.track { width:38px; height:22px; padding:3px; border-radius:20px; background:var(--off); transition:background-color .15s }
+.track::before {
+  content:""; display:block; width:16px; height:16px;
+  background:white; border-radius:50%; box-shadow:0 1px 3px #10182833;
+  transition:transform .16s cubic-bezier(.2,.75,.25,1);
+}
+.toggle[aria-checked=true] .track { background:var(--switch) }
+.toggle[aria-checked=true] .track::before { transform:translateX(16px) }
+.toggle:hover .track { box-shadow:0 0 0 4px var(--selected) }
+.toggle:active .track { filter:brightness(.9) }
+.hint { margin:13px 0 0; font-size:.845rem; color:var(--sub); gap:8px; align-items:baseline }
+.hint svg { width:16px; height:16px; align-self:flex-start; margin-top:2px }
+footer { gap:10px; justify-content:flex-end; border-top:1px solid var(--divider); padding:16px 28px; flex-wrap:wrap }
+#status { margin-right:auto; font-size:.845rem; color:var(--sub) }
+.primary, .plain { min-height:38px; padding:6px 19px; font-weight:500; font-size:.9rem }
+.primary { color:var(--on-accent); background:var(--accent) }
+.primary:hover { filter:brightness(1.08) }
+.primary:active { filter:brightness(.95) }
+.plain { border:1px solid var(--border) }
+#entry { margin-bottom:12px; gap:8px; flex-wrap:wrap }
+input { min-width:120px; flex:1; border:1px solid var(--border); background:var(--card); padding:8px 12px; border-radius:8px }
+#empty { padding:22px 0; width:auto; color:var(--sub) }
+@media (max-width:700px) {
+  body { padding:12px }
+  section, header, footer { padding:16px }
+  .actions { gap:0; margin:0 -6px }
+  .command { padding-inline:6px; gap:4px; font-size:.825rem }
+  .toolbar { gap:3px; margin-bottom:8px }
+  th,td { padding-inline:9px }
+  th:last-child,td:last-child { width:84px }
+}
+@media (max-width:490px) {
+  body { padding:0; align-items:start; background:var(--card) }
+  main { border:0; border-radius:0; box-shadow:none }
+  header { gap:6px; font-size:.815rem; flex-wrap:wrap }
+  .command { min-height:44px }
+  .command svg { display:none }
+  tbody tr,thead tr { display:grid; grid-template-columns:minmax(0,1fr) 80px; align-items:stretch }
+  thead { position:sticky; top:0; z-index:1 }
+  thead th:nth-child(2) { display:none }
+  th:last-child,td:last-child { width:auto }
+  td { height:auto }
+  td:first-child { padding-top:7px }
+  td:nth-child(2) { font-size:.8rem; grid-column:1; padding-bottom:7px; border:0 }
+  td:last-child { grid-area:1 / 2 / 3 / 3; display:grid; align-items:center }
+  #empty { grid-column:1/-1 }
+  .name { min-height:26px }
+  #status:not(:empty) { width:100% }
+  #entry label { width:100% }
+  .primary,.plain { min-height:44px }
+}
+@media (prefers-reduced-motion:reduce) { *,*::before { transition:none !important } }
+@media (forced-colors:active) {
+  .track { forced-color-adjust:none; background:GrayText }
+  .track::before { background:Canvas }
+  .toggle[aria-checked=true] .track { background:Highlight }
+  .selected .name { text-decoration:underline }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    模型与渠道
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+    大模型厂商配置
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+    <strong>MiniMax</strong>
+  </header>
+  <section>
+    <div class="toolbar">
+      <h1 id="title">模型列表<span id="count"></span></h1>
+      <div class="actions">
+        <button id="fetch" class="command" title="用本地样例模拟获取，保留同名模型的开关">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6M20 10a8.2 8.2 0 0 0-15-3M4 14a8.2 8.2 0 0 0 15 3"/></svg>
+          获取远端模型列表
+        </button>
+        <button id="add" class="command" aria-controls="entry" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
+          手工添加
+        </button>
+        <button id="remove" class="command" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18m-12 0V3h6v3m-10 0 1 15h12l1-15m-9 4v7m4-7v7"/></svg>
+          删除选中
+        </button>
+      </div>
+    </div>
+    <form id="entry" hidden>
+      <label for="ids">模型 ID</label>
+      <input id="ids" autocomplete="off" placeholder="多个模型用逗号分隔">
+      <button class="command">添加</button>
+      <button type="button" id="dismiss" class="command">收起</button>
+    </form>
+    <div class="grid">
+      <table aria-labelledby="title">
+        <thead><tr>
+          <th scope="col">上游模型</th>
+          <th scope="col">Codex 映射模型</th>
+          <th scope="col">多模态</th>
+        </tr></thead>
+        <tbody id="models"></tbody>
+      </table>
+    </div>
+    <p class="hint" id="help">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v5m0-9v.4"/></svg>
+      开启多模态，允许输入文字、图片和音频；关闭后仅允许输入文字。
+    </p>
+  </section>
+  <footer>
+    <span id="status" role="status"></span>
+    <button class="plain" id="cancel">取消</button>
+    <button class="primary" id="save">保存大模型厂商</button>
+  </footer>
+</main>
+<script>
+// 离线交互样稿。仅使用本页示例，不读取或写入 Hub。
+const el = id => document.getElementById(id);
+const catalog = ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M2.7', 'MiniMax-M2.5'];
+const sample = id => ({ id, alias: id.toLowerCase(), on: true });
+let saved = catalog.slice(0,4).map(sample);
+let draft = structuredClone(saved);
+let selection;
+function select(row) {
+  const prev = el('models').querySelector('.selected');
+  prev?.classList.remove('selected');
+  prev?.querySelector('button').setAttribute('aria-pressed', 'false');
+  selection = prev === row ? null : row;
+  selection?.classList.add('selected');
+  selection?.querySelector('button').setAttribute('aria-pressed', 'true');
+  el('remove').disabled = !selection;
+}
+function draw(message = '') {
+  const body = el('models');
+  body.replaceChildren();
+  select(null);
+  el('count').textContent = draft.length;
+  el('status').textContent = message;
+  if (!draft.length) {
+    const empty = body.insertRow().insertCell();
+    empty.colSpan = 3;
+    empty.id = 'empty';
+    empty.textContent = '可获取远端模型列表或手工添加模型';
+  }
+  for (const model of draft) {
+    const row = body.insertRow();
+    const name = document.createElement('button');
+    name.className = 'name';
+    name.textContent = model.id;
+    name.setAttribute('aria-pressed','false');
+    row.insertCell().append(name);
+    const alias = row.insertCell();
+    alias.textContent = model.alias || '—';
+    alias.setAttribute('aria-label','Codex 映射模型：' + (model.alias || '无'));
+    const cell = row.insertCell();
+    row.onclick = event => {
+      if (!cell.contains(event.target)) select(row);
+    };
+    const toggle = document.createElement('button');
+    toggle.className = 'toggle';
+    toggle.setAttribute('role', 'switch');
+    toggle.setAttribute('aria-label', model.id + ' 多模态');
+    toggle.setAttribute('aria-describedby','help');
+    const track = document.createElement('span');
+    track.className = 'track';
+    toggle.append(track);
+    function showState() {
+      toggle.setAttribute('aria-checked', String(model.on));
+      toggle.title = model.on ? '允许文字、图片和音频' : '仅允许文字';
+    }
+    showState();
+    toggle.onclick = () => {
+      model.on = !model.on;
+      showState();
+      el('status').textContent = '';
+    };
+    cell.append(toggle);
+  }
+}
+function openEntry(open) {
+  el('entry').hidden = !open;
+  el('add').setAttribute('aria-expanded', String(open));
+  if (open) el('ids').focus();
+  else el('ids').value = '';
+}
+el('add').onclick = () => openEntry(el('entry').hidden);
+el('dismiss').onclick = () => { openEntry(false); el('add').focus(); };
+el('entry').onsubmit = event => {
+  event.preventDefault();
+  const ids = new Set(el('ids').value.split(/[,，\s]+/).filter(Boolean));
+  const newIds = [...ids].filter(id => !draft.some(m => m.id === id));
+  if (!newIds.length) {
+    el('status').textContent = '请输入尚未添加的模型 ID';
+    el('ids').focus();
+    return;
+  }
+  draft.push(...newIds.map(id => ({ id, alias:'', on:true })));
+  openEntry(false);
+  draw('已添加 ' + newIds.length + ' 个模型');
+  el('models').lastElementChild.querySelector('.toggle').focus();
+};
+el('remove').onclick = () => {
+  if (!selection) return;
+  draft.splice(selection.sectionRowIndex, 1);
+  draw('已移除选中的模型');
+};
+el('fetch').onclick = () => {
+  const current = new Map(draft.map(model => [model.id, model]));
+  draft = catalog.map(id => current.get(id) || sample(id));
+  draw('已刷新示例列表 · ' + draft.length + ' 个模型');
+};
+el('cancel').onclick = () => {
+  openEntry(false);
+  draft = structuredClone(saved);
+  draw('已取消本次修改');
+};
+el('save').onclick = () => {
+  if (!el('entry').hidden && el('ids').value.trim()) {
+    el('entry').requestSubmit();
+    if (!el('entry').hidden) return;
+  }
+  openEntry(false);
+  if (!draft.length) el('fetch').click();
+  saved = structuredClone(draft);
+  draw('已在本页保存，刷新后重置');
+};
+el('entry').onkeydown = event => {
+  if (event.key === 'Escape') el('dismiss').click();
+};
+draw();
+</script>
+</body>
+</html>

@@ -34,13 +34,12 @@ impl Squad {
     pub async fn browser_capability(&self) -> Result<Value> {
         // This endpoint is optional. A missing route (including an HTML 404 or
         // SPA fallback) is normal capability discovery, not a failed login.
-        let response = self
+        let request = self
             .http
             .get(format!("{}/api/v1/auth/hub/capabilities", self.origin))
             .header("accept", "application/json")
-            .timeout(std::time::Duration::from_secs(6))
-            .send()
-            .await;
+            .timeout(std::time::Duration::from_secs(6));
+        let response = self.send_site(request).await;
         let Ok(mut response) = response else {
             return Ok(
                 json!({"state":"unavailable","message":"暂时无法检查浏览器登录，请使用内置登录，或稍后重试"}),

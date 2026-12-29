@@ -3,6 +3,8 @@ use super::newer;
 #[cfg(any(windows, target_os = "macos"))]
 use super::{Action, Plan, PlanKind, Progress, Report, Tone, get, run};
 
+#[cfg(windows)]
+pub(super) mod history;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
 #[cfg(windows)]
@@ -13,7 +15,7 @@ mod windows;
 #[cfg(target_os = "macos")]
 pub(super) use macos::{Installer, prepare};
 #[cfg(windows)]
-pub(super) use windows::{Installer, prepare};
+pub(super) use windows::{Installer, prepare, prepare_rollback};
 
 fn check_version(installed: &Installed, candidate: &str) -> Result<(), String> {
     if !valid_version(candidate) {

@@ -14,6 +14,7 @@
 #include <wx/dcmemory.h>
 
 #ifdef __WXMSW__
+#include <wx/dataview.h>
 thread_local wxWindow* wxd_capture_window = nullptr;
 thread_local WXHDC wxd_capture_hdc = nullptr;
 static void wxd_capture_children(wxWindow* window, HDC hdc, int x, int y) {
@@ -30,7 +31,19 @@ static void wxd_capture_children(wxWindow* window, HDC hdc, int x, int y) {
     ::FillRect(hdc, &client, static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
     auto* control = wxDynamicCast(window, wxControl);
     const bool nativeControl = control && window->GetClassInfo() != wxCLASSINFO(wxControl);
-    if (window->GetBackgroundStyle() == wxBG_STYLE_PAINT && !nativeControl) {
+    auto* view = wxDynamicCast(window->GetParent(), wxDataViewCtrl);
+    if (view && view->GetMainWindow() == window) {
+        // Hidden data views have an empty Windows update region. Their virtual
+        // paint handler needs the actual capture rectangle to enumerate rows.
+        wxEvtHandler region;
+        region.Bind(wxEVT_PAINT, [window, size](wxPaintEvent& event) {
+            window->GetUpdateRegion() = wxRegion(0, 0, size.x, size.y);
+            event.Skip();
+        });
+        window->PushEventHandler(&region);
+        ::SendMessage(reinterpret_cast<HWND>(window->GetHandle()), WM_PAINT, reinterpret_cast<WPARAM>(hdc), 0);
+        window->PopEventHandler(false);
+    } else if (window->GetBackgroundStyle() == wxBG_STYLE_PAINT && !nativeControl) {
         wxd_capture_window = window; wxd_capture_hdc = hdc;
         ::SendMessage(reinterpret_cast<HWND>(window->GetHandle()), WM_PAINT, reinterpret_cast<WPARAM>(hdc), 0);
         wxd_capture_window = nullptr; wxd_capture_hdc = nullptr;

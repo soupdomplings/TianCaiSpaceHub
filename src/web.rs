@@ -377,6 +377,8 @@ async fn status_snapshot(state: &SharedState) -> StatusResponse {
 #[serde(rename_all = "camelCase")]
 struct GuiDashboardResponse {
     status: StatusResponse,
+    log_usage: Option<crate::ai_gateway::request_log::retention::Usage>,
+    log_policy: crate::config::LogPolicies,
     remote: remote_control_backend::RemoteControlStatusResponse,
     codex_app: codex_app_config::CodexAppConfigStatus,
     im_accounts: im_api::ImAccountsResponse,
@@ -386,6 +388,7 @@ struct GuiDashboardResponse {
 
 async fn gui_dashboard(State(state): State<SharedState>) -> Json<GuiDashboardResponse> {
     let overview_config = state.config.lock().await.clone();
+    let log_policy = overview_config.log_policy();
     let overview = crate::client_overview::snapshot(overview_config);
     let existing = async {
         let status = status_snapshot(&state).await;
@@ -399,6 +402,8 @@ async fn gui_dashboard(State(state): State<SharedState>) -> Json<GuiDashboardRes
         tokio::join!(overview, existing);
     Json(GuiDashboardResponse {
         status,
+        log_usage: state.log_retention.usage(),
+        log_policy,
         remote,
         codex_app,
         im_accounts,
@@ -469,8 +474,12 @@ async fn save_config(
             Json(json!({ "error": err.to_string() })),
         );
     }
+    let limit_changed = current.log_policy() != config.log_policy();
     *current = config;
     drop(current);
+    if limit_changed {
+        state.log_retention.changed.notify_one();
+    }
     state
         .push_event("info", "config_saved", "configuration saved")
         .await;

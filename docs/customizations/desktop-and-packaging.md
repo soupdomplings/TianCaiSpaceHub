@@ -1,5 +1,7 @@
 # 天才空间品牌、桌面行为与交付
 
+V1.1.4 的[主站双入口解析](tiancai-squad-account.md#主站双入口解析v114)覆盖 Windows 与 macOS 的公共 HTTP 客户端。Windows 的 WebView2 私密视图通过 [wxDragon Rust 接口](../../vendor/wxdragon/rust/wxdragon/src/widgets/webview.rs)传入单个域名和 IPv4 地址。[原生实现](../../vendor/wxdragon/rust/wxdragon-sys/cpp/src/webview.cpp)仅为 Edge 后端在创建环境前设置主站 443 映射，保留已有参数，按入口区分 WebView2 环境目录，继续启用 InPrivate。未指定地址时使用原环境，不更改进程级变量。构建沿用 wxWidgets 取得的 WebView2 SDK，[CMake](../../vendor/wxdragon/rust/wxdragon-sys/cpp/CMakeLists.txt)仅为该源文件添加头文件路径。运行时仍以实际 WebView2 支持为准，见 [Microsoft 的环境参数说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2environmentoptions#additionalbrowserarguments)和 [Chromium 的主机与端口匹配](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/net/base/host_mapping_rules.cc)。[本地测试与验收范围](../releases/v1.1.4.md)。
+
 [V1.1.1 发布构建](../releases/v1.1.1.md#正式发布)与 Windows 105047 测试包统一采用 `desktop-runtime-only`，包含桌面图形界面与[七项常规检查和修复](codex-repair-center.md#v111--独立界面资源与发布构建)。Windows 与 macOS 走版本标签，国产桌面试用 DEB 走同一提交的独立构建。
 
 [V1.1.0 正式发布](../releases/v1.1.0.md)沿用 Windows x64 与 macOS Universal 的标签构建和更新清单。麒麟 V10 与统信 UOS V20 使用同一版本的手动工作流，四种 DEB 在核验通过后按试用包附加，不进入 Windows 或 macOS 的自动更新清单。
@@ -161,6 +163,8 @@ THIRD_PARTY_NOTICES.md已纳入Windows ZIP/MSI与macOS bundle源码打包步骤�
 维护入口：[页签创建与事件](../../src/gui.rs)、[页签文字](../../src/gui/text.rs)、[SVG 图标缓存](../../src/gui/widgets.rs) 中的 `ClientTabIconKind` / `client_tab_icon_bitmap`、[概览客户端对应](../../src/gui/client_overview.rs)。前三端索引为 `0`、`1`、`2`，请求日志为 `5`；客户端概览与日志定时刷新同步新顺序，公共页继续保留最近接入端视角。既有配置无需迁移，不新增字段；回退还原 GUI 和对应资源后重新打包，无需修改用户配置。静态核对、Windows 编译、Actions 与 Windows/macOS 待用户验收项集中记录于 [本轮交付](../releases/v0.4.30-5.md#2026-10-11-客户端页签排序与应用线条图标)。
 
 ### 大模型接入编辑窗口
+
+V1.1.3 在普通厂商的[模型列表](../../src/gui/provider_form.rs)右侧增加[多模态开关](../dynamic-codex-models.zh-CN.md#厂商模型的多模态输入v113)。右列预留固定宽度，窗口缩放时调整上游名与映射名的列宽。使用原有的保存和取消操作，点击开关不打开映射对话框。Windows 的[表格控件](../../vendor/wxdragon/rust/wxdragon-sys/cpp/src/dataview.cpp)按命中的行切换，不改变选中行；键盘沿用原生表格的空格激活。原有保存流程见下。
 
 “大模型接入”普通渠道的新增、编辑窗口使用原生 `VScroll` 表单，底部“保存 / 取消”位于独立固定区域；字段较多或可见高度较小时，滚动表单即可访问全部设置和操作按钮。窗口可调整大小，初始尺寸按当前 Hub 可见 client size 限制，Windows 再受系统工作区限制；宽度不足时，表单与原侧栏改为上下排列。ChatGPT 账号类型原已有滚动表单，本轮复用同一尺寸计算，避免另设大于当前 Hub 的初始窗口。
 

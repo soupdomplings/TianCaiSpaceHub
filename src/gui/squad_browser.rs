@@ -48,10 +48,44 @@ pub(super) fn render_profile(button: Button, state: &Value) {
     }
 }
 
+pub(super) fn network_dot(parent: &Panel) -> StaticText {
+    let dot = StaticText::builder(parent).with_label("●").build();
+    dot.set_foreground_color(theme::theme().ink_muted);
+    dot.set_name("主站连接：尚未确认");
+    dot.set_tooltip("主站连接：尚未确认");
+    if !cfg!(any(windows, target_os = "macos")) {
+        dot.hide();
+    }
+    dot
+}
+
+fn login_title(page: &Panel, col: &BoxSizer, label: &str, gap: i32) -> StaticText {
+    let row = BoxSizer::builder(Orientation::Horizontal).build();
+    let title = StaticText::builder(page).with_label(label).build();
+    title.set_font(&theme::font(theme::TextRole::PageTitle));
+    title.set_foreground_color(theme::theme().ink_primary);
+    let dot = network_dot(page);
+    row.add(&title, 0, SizerFlag::AlignCenterVertical, 0);
+    row.add(
+        &dot,
+        0,
+        SizerFlag::AlignCenterVertical | SizerFlag::Left,
+        page.from_dip(8),
+    );
+    col.add_sizer(
+        &row,
+        0,
+        SizerFlag::AlignCenterHorizontal | SizerFlag::Bottom,
+        page.from_dip(gap),
+    );
+    dot
+}
+
 /// Shown before the saved session has been checked, including temporary failures.
 #[derive(Clone)]
 pub(super) struct SessionRestore {
     pub page: Panel,
+    pub network_dot: StaticText,
     pub retry: Button,
     status: StaticText,
 }
@@ -61,15 +95,7 @@ impl SessionRestore {
         page.set_background_color(theme::theme().bg_app);
         let col = BoxSizer::builder(Orientation::Vertical).build();
         col.add_stretch_spacer(1);
-        let title = StaticText::builder(&page).with_label("天才小分队").build();
-        title.set_font(&theme::font(theme::TextRole::PageTitle));
-        title.set_foreground_color(theme::theme().ink_primary);
-        col.add(
-            &title,
-            0,
-            SizerFlag::AlignCenterHorizontal | SizerFlag::Bottom,
-            page.from_dip(16),
-        );
+        let network_dot = login_title(&page, &col, "天才小分队", 16);
         let status = StaticText::builder(&page)
             .with_label("正在恢复已保存的登录状态…")
             .build();
@@ -89,6 +115,7 @@ impl SessionRestore {
         page.set_sizer(col, false);
         let ui = Self {
             page,
+            network_dot,
             retry,
             status,
         };
@@ -117,6 +144,7 @@ impl SessionRestore {
 #[derive(Clone)]
 pub(super) struct BrowserLogin {
     pub page: Panel,
+    pub network_dot: StaticText,
     pub start: Button,
     pub builtin: Button,
     pub cancel: Button,
@@ -131,17 +159,7 @@ impl BrowserLogin {
         page.set_background_color(t.bg_app);
         let col = BoxSizer::builder(Orientation::Vertical).build();
         col.add_stretch_spacer(1);
-        let title = StaticText::builder(&page)
-            .with_label("天才小分队账户")
-            .build();
-        title.set_font(&theme::font(theme::TextRole::PageTitle));
-        title.set_foreground_color(t.ink_primary);
-        col.add(
-            &title,
-            0,
-            SizerFlag::AlignCenterHorizontal | SizerFlag::Bottom,
-            page.from_dip(14),
-        );
+        let network_dot = login_title(&page, &col, "天才小分队账户", 14);
         let info = StaticText::builder(&page)
             .with_label("登录后查看余额、API 密钥与组织服务")
             .build();
@@ -207,6 +225,7 @@ impl BrowserLogin {
         page.set_sizer(col, true);
         Self {
             page,
+            network_dot,
             start,
             builtin,
             cancel,

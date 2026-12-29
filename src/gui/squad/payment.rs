@@ -5,10 +5,7 @@ use super::super::{
 };
 use super::*;
 use crate::gui::controls::{Choice, TextCtrl};
-use wxdragon::{
-    event::WebViewEvents,
-    widgets::{WebView, WebViewBackend, WebViewUserScriptInjectionTime},
-};
+use wxdragon::{event::WebViewEvents, widgets::WebViewUserScriptInjectionTime};
 
 pub(super) fn with_base(frame: &Frame, api: ApiClient, base: Value) {
     let parent = *frame;
@@ -474,7 +471,7 @@ fn show_official_window(
     raw: &str,
     url: url::Url,
     order: Option<&Value>,
-    seed: Value,
+    mut seed: Value,
 ) {
     let chrome = SquadDialog::new(
         frame,
@@ -484,14 +481,8 @@ fn show_official_window(
     );
     let dialog = chrome.dialog;
     chrome.body.set_scroll_rate(0, 0);
-    let Some(view) = WebView::try_private(
-        &chrome.body,
-        if cfg!(windows) {
-            WebViewBackend::Edge
-        } else {
-            WebViewBackend::WebKit
-        },
-    ) else {
+    let frontend = super::super::squad_login::take_frontend(&mut seed);
+    let Some(view) = super::super::squad_login::private_view(&chrome.body, frontend) else {
         dialog_job::finish_dialog(dialog);
         dialog.destroy();
         super::super::show_error(frame, "安全窗口不可用，请修复 WebView2 Runtime 后重试");

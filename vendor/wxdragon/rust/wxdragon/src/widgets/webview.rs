@@ -199,6 +199,22 @@ impl WebView {
             })
         }
     }
+
+    /// Private Edge view with one HTTPS host mapping. Never accept raw browser flags.
+    #[cfg(windows)]
+    pub fn try_private_edge_with_host(parent: &dyn WxWidget, host: &str, ipv4: std::net::Ipv4Addr) -> Option<Self> {
+        if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')) {
+            return None;
+        }
+        let backend = CString::new(WebViewBackend::Edge.as_str()).ok()?;
+        let host = CString::new(host).ok()?;
+        let ipv4 = CString::new(ipv4.to_string()).ok()?;
+        let ptr = unsafe {
+            ffi::wxd_WebView_CreatePrivateWithHost(parent.handle_ptr(), backend.as_ptr(), host.as_ptr(), ipv4.as_ptr())
+        };
+        (!ptr.is_null()).then(|| Self::from_ptr(ptr.cast()))
+    }
+
     /// Creates a new WebView builder.
     pub fn builder(parent: &dyn WxWidget) -> WebViewBuilder<'_> {
         WebViewBuilder::new(parent)

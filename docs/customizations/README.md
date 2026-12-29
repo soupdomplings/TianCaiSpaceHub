@@ -1,5 +1,13 @@
 # 二开功能总表
 
+V1.1.5 · TC-007 / TC-016 / TC-019。[设置 → 日志管理](../ai-gateway-request-log-detail-patch.zh-CN.md#分开管理两类日志v115)把请求和运行日志分为两行，默认各保留 3 天，可分别设置天数、MB 或关闭。合计仅展示，移除请求日志页的清理控件。[小分队网络圆点](tiancai-squad-account.md#主站网络状态圆点v115)显示实际主站连接状态，悬停显示脱敏地址和解析信息。[验证与交付](../releases/v1.1.5.md)。
+
+V1.1.4 · TC-006 / TC-009 / TC-019 · [小分队主站双入口解析](tiancai-squad-account.md#主站双入口解析v114)。Windows 和 macOS 的[公共 HTTP 客户端](../../src/outbound_http.rs)默认按主站 DNS 结果连接，解析异常时使用[两个备用地址](../../src/outbound_http/site_dns.rs)。Windows 内置登录和付款窗口可复用最近连通的主站入口。[本地测试批次](../releases/v1.1.4.md)。
+
+V1.1.3 · TC-006 / TC-007 · [厂商多模态输入](../dynamic-codex-models.zh-CN.md#厂商模型的多模态输入v113)。[模型表](../../src/gui/provider_form.rs)按上游 ID 管理，普通厂商默认开启；[`textOnlyModels`](../../src/ai_gateway/config.rs) 只记录关闭项。[目录](../../src/ai_gateway/catalog.rs)、[选路](../../src/ai_gateway/router.rs)及[音频转换](../../src/ai_gateway/transform/responses_to_chat.rs)随之调整。[本地测试批次](../releases/v1.1.3.md)。
+
+V1.1.2 · TC-030 · [本地测试批次](../releases/v1.1.2.md)。[Windows 桌面版回退](client-management.md#windows-桌面版回退)可从 GitHub 的 WinGet 历史清单选择旧版，校验并安装 OpenAI 原包；普通更新仍走 Microsoft Store。
+
 [V1.1.1 正式发布](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.1) · [各平台安装文件与核验记录](../releases/v1.1.1.md#正式发布)
 
 V1.1.1 · TC-006 / TC-007 / TC-030 / TC-029。ChatGPT / Codex 的第三方模型使用[接入设置中的上下文和可用思考档位](../dynamic-codex-models.zh-CN.md#codex-上下文设置v1070)。增强启动适配[新版 Fast / Ultra](../dynamic-codex-models.zh-CN.md#fast-与-ultra-的独立界面资源适配v111)。[客户端管理](client-management.md)可检查、安装和更新 ChatGPT 桌面版与独立 Codex CLI，并核对或修复国产桌面依赖。Hub 自身从「帮助」[检查本机对应的 DEB](kylin-uos.md#检查更新)。[验证与交付](../releases/v1.1.1.md)。
@@ -189,7 +197,7 @@ TC-016 视觉呈现共用基线：页面间距/表面/字体/控件见 [桌面�
 
 | 编号 | 功能 | 当前实现与边界 | 专题 |
 | --- | --- | --- | --- |
-| TC-030 | ChatGPT / Codex 客户端管理 | 显示平台、来源和版本；在线安装或更新点一次即开始，显示可用进度，按本机版本确认完成。支持导入官方包、核对和修复国产桌面 DEB 依赖。 | [操作与实现](client-management.md) · [交付记录](../releases/v1.1.1.md) |
+| TC-030 | ChatGPT / Codex 客户端管理 | 显示平台、来源和版本；单击安装或更新，按本机版本确认完成。支持导入官方包、核对和修复国产桌面 DEB 依赖。V1.1.2 新增 Windows 桌面版历史版本选择和原位回退。 | [操作与实现](client-management.md) · [V1.1.1 交付记录](../releases/v1.1.1.md) |
 | TC-029 | 银河麒麟与统信 UOS 桌面 | V1.1.0 已提供 V10 / V20 的 amd64、arm64 四个试用 DEB。V1.1.1 可手动检查 Hub 更新，安装或升级客户端，并通过 APT 预检和补装 ChatGPT 依赖，实机安装待验。 | [平台和配置](kylin-uos.md) · [首批发布](../releases/v1.1.0.md) |
 | TC-028 | AI 协作工作台（V1.0.88 已移除） | 旧项目不再加载或派发，保留数据库、工作目录、成果与原生会话。V1.0.74 至 V1.0.82 的操作说明仅适用于旧版。 | [移除与回退](ai-collaboration.md#移除后的数据与回退) · [旧版资料与成果](collaboration-library.md) · [现有远程会话](remote-sessions.md) |
 | TC-026 | XshellB-MCP | Windows 侧栏「聊天接入」上方；为 ChatGPT / Codex、WorkBuddy、ZCode 接入所选 Xshell 8 标签页，可用 Agent 列出标签页验证接入。支持逐条登记自定义巡检及客户端内确认，默认不写入客户端、不预先自动同意 | [XshellB-MCP](xshellb-mcp.md) |

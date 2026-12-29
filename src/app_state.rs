@@ -31,6 +31,7 @@ pub struct AppState {
     pub daemon_identity: DaemonIdentity,
     pub config: Mutex<AppConfig>,
     pub ai_gateway_request_logs: RequestLogStore,
+    pub log_retention: crate::ai_gateway::request_log::retention::Monitor,
     pub ai_gateway_routing: Mutex<GatewayRoutingState>,
     pub ai_gateway_compaction: crate::ai_gateway::large_request::Cache,
     pub desktop_activity: crate::desktop::activity::ActivityStore,
@@ -354,6 +355,9 @@ impl AppState {
         let persisted = PersistedState::load(&config.state_path);
         let runtime = RuntimeState::default();
         let request_log_db_path = crate::ai_gateway::request_log::database_path(&config);
+        let log_retention = crate::ai_gateway::request_log::retention::Monitor::new(
+            crate::log_dir_from_config(&config),
+        );
         crate::ai_gateway::request_log::migrate_legacy_database(&config, &request_log_db_path);
         let ai_gateway_request_logs = RequestLogStore::new(request_log_db_path);
         Arc::new(Self {
@@ -361,6 +365,7 @@ impl AppState {
             daemon_identity: daemon_identity.unwrap_or_else(DaemonIdentity::new),
             config: Mutex::new(config),
             ai_gateway_request_logs,
+            log_retention,
             ai_gateway_routing: Mutex::new(GatewayRoutingState::default()),
             ai_gateway_compaction: Default::default(),
             desktop_activity: crate::desktop::activity::ActivityStore::default(),

@@ -8,6 +8,15 @@ pub fn build_client(
     proxy: &crate::config::OutboundProxyConfig,
     local_port: Option<u16>,
 ) -> Result<Client, String> {
+    client_builder(proxy, local_port)
+        .and_then(|builder| builder.build().map_err(Into::into))
+        .map_err(|_| "无法初始化导入网络连接 / Cannot initialize import connection".into())
+}
+
+pub(crate) fn client_builder(
+    proxy: &crate::config::OutboundProxyConfig,
+    local_port: Option<u16>,
+) -> anyhow::Result<reqwest::ClientBuilder> {
     crate::outbound_http::apply_async_proxy(
         Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -16,8 +25,6 @@ pub fn build_client(
         proxy,
         local_port,
     )
-    .and_then(|builder| builder.build().map_err(Into::into))
-    .map_err(|_| "无法初始化导入网络连接 / Cannot initialize import connection".into())
 }
 
 async fn body(mut response: Response) -> Result<Vec<u8>, String> {

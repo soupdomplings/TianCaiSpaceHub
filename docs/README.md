@@ -1,5 +1,13 @@
 # TianCaiSpaceHub 文档总入口
 
+[V1.1.5 版本记录](releases/v1.1.5.md) · [请求日志与运行日志分别清理](ai-gateway-request-log-detail-patch.zh-CN.md#分开管理两类日志v115) · [小分队主站网络状态圆点](customizations/tiancai-squad-account.md#主站网络状态圆点v115)
+
+[V1.1.4 本地测试批次](releases/v1.1.4.md) · [小分队主站的双入口解析](customizations/tiancai-squad-account.md#主站双入口解析v114)
+
+[V1.1.3 本地测试批次](releases/v1.1.3.md) · [厂商模型列表的多模态开关](dynamic-codex-models.zh-CN.md#厂商模型的多模态输入v113)
+
+[V1.1.2 本地测试批次](releases/v1.1.2.md) · [Windows 选择 ChatGPT 旧版回退](customizations/client-management.md#windows-桌面版回退)
+
 [V1.1.1 已正式发布](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.1) · [七个下载入口和校验值](releases/v1.1.1.md#正式发布) · [麒麟和统信选包](customizations/kylin-uos.md#选择安装包)
 
 [V1.1.1 上下文与思考强度多选](dynamic-codex-models.zh-CN.md#codex-上下文设置v1070) · [新版 Fast / Ultra](dynamic-codex-models.zh-CN.md#fast-与-ultra-的独立界面资源适配v111) · [客户端管理与安装升级](customizations/client-management.md) · [国产桌面检查 Hub 更新](customizations/kylin-uos.md#检查更新) · [验证和交付状态](releases/v1.1.1.md)
@@ -337,7 +345,7 @@
 | [接入点用途与隔离](customizations/client-channel-scope.md) | 普通/专用渠道标识、各接入点及同模型条目的精确路由、模型未配置中文指引、保留名称与回滚注意项 |
 | [天工 Work 模型](customizations/gmclaw.md) | v8 移除默认控件，统一管理模型/渠道和按钮；新旧模型与独立路由保留，流式补全推理/工具状态；适配和本地包见 v8，实机待验收 |
 | [天工 Work 外部消息](customizations/gmclaw-im.md) | v8 主 run 收尾/审批、原生任务模型绑定、后台任务与重连/队列保护；旧授权、会话、目录、平台交互和持久关联保留；隔离验证通过，真实 IM/桌面链路待用户验收 |
-| [请求日志详情](ai-gateway-request-log-detail-patch.zh-CN.md) | V1.0.87 修复双击查看，新增容量上限、启动及每日清理。保留 `stream` 的客户端语义，`upstreamStream` 记录实际最终上游请求；旧日志上游模式未知 |
+| [请求日志详情与日志管理](ai-gateway-request-log-detail-patch.zh-CN.md) | V1.1.5 在「设置」分别管理请求与运行日志，均默认保留 3 天，可各自按容量清理或关闭。请求列表可双击查看；`stream` 表示客户端，`upstreamStream` 表示最终上游请求；旧日志上游模式未知 |
 | [OpenAI Chat Completions](openai-chat-completions.md) | 通用兼容渠道与按渠道关闭推理；已实现 |
 | [动态模型](dynamic-codex-models.zh-CN.md) | 手填、远端获取、路由补齐和能力继承；v5 普通/ChatGPT 厂商空列表保存先自动获取，成功继续保存、失败留窗，客户端未配置模型中文指引；本轮状态见 v5 交付，实机待用户验收 |
 | [Codex 启动修复](customizations/codex-startup-repair.md) | TC-007：v7 程序路径与状态库独立检查/修复；可重新绑定当前内置程序，原路径/已知冲突分别备份恢复，Hub 保持运行；实机待用户验收 |
@@ -388,6 +396,7 @@
 
 | 文档 | 阅读定位 |
 | --- | --- |
+| [厂商模型列表：多模态开关](design/hub-desktop-preview/README.md#厂商模型列表的多模态开关) | 离线交互设计稿，含默认开启、逐行切换及重新获取。原生版本见 [V1.1.3](releases/v1.1.3.md) |
 | [厂商图标来源](provider-logo-assets.zh-CN.md) | 资源来源与维护说明 |
 | [Agent Manager 计划](agent-manager-mvp-plan.md) | 未排期设计，TreeCtrl 尚无有效验收记录，不作为已交付功能清单 |
 | [Agent Manager 示意图](mockups/agent-manager-wx.svg) / [PNG](mockups/agent-manager-wx.png) | 设计资源 |

@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 mod cache;
 mod key_usage;
+#[cfg(any(windows, target_os = "macos"))]
+mod network;
 #[cfg(test)]
 mod performance_tests;
 #[cfg(test)]
@@ -218,8 +220,39 @@ pub struct Squad {
     pub(super) http: Client,
     pub(super) origin: String,
     cache: Mutex<cache::ReadCache>,
+    #[cfg(any(windows, target_os = "macos"))]
+    network: network::Monitor,
 }
 impl Squad {
+    pub(super) async fn send_site(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> reqwest::Result<reqwest::Response> {
+        #[cfg(any(windows, target_os = "macos"))]
+        let start = Instant::now();
+        let result = request.send().await;
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.origin == ORIGIN {
+            self.network.record(start, &result);
+        }
+        result
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn network_status(&self) -> Value {
+        self.network.snapshot()
+    }
+
+    pub(crate) fn webview_data(&self, data: Value) -> Value {
+        #[cfg(windows)]
+        if let Some(ip) = self.network.webview_ip() {
+            let mut data = data;
+            data["hubSiteFrontend"] = json!(ip);
+            return data;
+        }
+        data
+    }
+
     /// Public account identity without the login JWT or refresh credential.
     pub(crate) fn assistant_identity(&self) -> Result<Option<ExpectedAccount>> {
         Ok(self.session()?.map(|session| ExpectedAccount {
@@ -286,17 +319,26 @@ impl Squad {
     }
     pub fn new(path: &Path, config: &crate::config::AppConfig) -> Result<Self> {
         let root = super::state_root(path).join("squad");
-        let http = crate::external_import::client::build_client(
+        let builder = crate::external_import::client::client_builder(
             &config.outbound_proxy,
             config.local_listen_port(),
         )
-        .map_err(anyhow::Error::msg)?;
+        .map_err(|_| anyhow::anyhow!("无法初始化小分队网络连接"))?;
+        #[cfg(any(windows, target_os = "macos"))]
+        let network = network::Monitor::default();
+        #[cfg(any(windows, target_os = "macos"))]
+        let builder = builder.dns_resolver(Arc::new(network.resolver.clone()));
+        let http = builder
+            .build()
+            .map_err(|_| anyhow::anyhow!("无法初始化小分队网络连接"))?;
         Ok(Self {
             secrets: SecretStore::new(root.join("session"))?,
             root,
             http,
             origin: ORIGIN.into(),
             cache: Default::default(),
+            #[cfg(any(windows, target_os = "macos"))]
+            network,
         })
     }
     pub(super) fn session(&self) -> Result<Option<Session>> {
@@ -343,6 +385,8 @@ impl Squad {
             http,
             origin,
             cache: Default::default(),
+            #[cfg(any(windows, target_os = "macos"))]
+            network: Default::default(),
         })
     }
     pub(super) async fn send(
@@ -378,7 +422,7 @@ impl Squad {
         if import_ticket {
             request = request.header("origin", &self.origin);
         }
-        let mut response = request.send().await.map_err(|_| {
+        let mut response = self.send_site(request).await.map_err(|_| {
             anyhow::anyhow!("天才小分队响应未确认。请重新读取列表或订单，不要重复提交")
         })?;
         let status = response.status();
@@ -647,11 +691,12 @@ impl Squad {
         let mut response = None;
         for attempt in 0..2 {
             let session = self.session()?.context("请先登录")?;
-            let result = self
+            let request = self
                 .http
                 .get(format!("{}/api/v1{path}", self.origin))
-                .bearer_auth(&session.access_token)
-                .send()
+                .bearer_auth(&session.access_token);
+            let result = self
+                .send_site(request)
                 .await
                 .context("下载未完成，请重试")?;
             if result.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
@@ -1214,6 +1259,8 @@ mod tests {
                 .unwrap(),
             origin,
             cache: Default::default(),
+            #[cfg(any(windows, target_os = "macos"))]
+            network: Default::default(),
         };
         squad
             .save(&Session {

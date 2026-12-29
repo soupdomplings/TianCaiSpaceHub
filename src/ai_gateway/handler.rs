@@ -544,6 +544,7 @@ pub(crate) async fn handle_responses_pinned(
     }
 
     // 3. 路由到 provider（状态感知：熔断健康 + 会话粘性 + 权重优先级）
+    let media = super::router::MediaInput::from_request(&raw_body);
     let routing_now = Instant::now();
     let route_started = Instant::now();
     let (provider, route_id) = {
@@ -568,12 +569,13 @@ pub(crate) async fn handle_responses_pinned(
                     crate::local_assistance::settings::source_fingerprint(p).ok().as_ref()==Some(fingerprint),
             )
         } else {
-            resolve_provider_with_state(
+            super::router::resolve_input_provider(
                 &envelope.model,
                 ctx.session_id.as_deref(),
                 &gw_config,
                 &mut routing,
                 routing_now,
+                media,
             )
         };
         match resolved {

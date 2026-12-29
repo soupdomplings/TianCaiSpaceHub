@@ -1,10 +1,12 @@
 # ChatGPT / Codex 客户端管理
 
-TC-030 · V1.1.1 · 2026-12-20。[本批验证与交付](../releases/v1.1.1.md)
+TC-030 · [V1.1.1 正式版](../releases/v1.1.1.md) · [V1.1.2 本地测试批次](../releases/v1.1.2.md)新增 Windows 桌面版回退，整合至 [V1.1.5](../releases/v1.1.5.md)。
 
 ## 怎么检查
 
 打开「ChatGPT / Codex → 客户端管理」。首次进入在后台读取当前电脑的信息。右上角的「检查更新」会重新读取本机版本，分别与桌面版和独立 CLI 的官方版本比较。结果直接显示在对应行，可切换页面等待。上次检查时间表示本轮查询结束，不表示全部成功。重新打开 Hub 后从本机信息开始。
+
+启动 Hub、使用「增强启动」或反复切换页签不会自动查询客户端新版。Hub 自身检查、商店自动更新和第三方客户端自身更新彼此独立。
 
 - **ChatGPT 桌面版**包含原 Codex 桌面应用。只发现 ChatGPT Classic 时会提示旧版，不拿它与新版比较。
 - **Codex CLI**指独立安装的命令行工具。桌面应用内置的 Codex、只有配置目录或已配置模型，都不能证明独立 CLI 已安装。找到了命令但没有可靠版本时显示「版本未知」。
@@ -22,6 +24,14 @@ TC-030 · V1.1.1 · 2026-12-20。[本批验证与交付](../releases/v1.1.1.md)
 | 独立 Codex CLI | 新装选用 [OpenAI 完整发行包](https://github.com/openai/codex/releases/latest)；升级沿用独立包、全局 npm 或 Homebrew cask | `codex-package-<target>.tar.gz`。首次离线可识别 [0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0)，其他版本须匹配本次运行已检查的摘要或在线稳定版，不覆盖 npm 或 Homebrew |
 
 Hub 直接查询与下载使用出站网络设置，Store、npm、Homebrew 和 APT 使用各自的网络配置。下载显示字节进度，大小已知时显示百分比。DEB、CLI 包的 SHA-256 必须与可信清单一致，不接受随包提供的自制校验值。交给系统或包管理器执行后，Hub 不再提供取消安装的按钮。
+
+## Windows 桌面版回退
+
+从 V1.1.2 起，在「客户端管理」点 **ChatGPT 桌面版的蓝色版本号**（窄窗口为「回退」）。先退出 ChatGPT，选中一个旧版本，再点「下载并回退」。列表默认选中最接近当前版本的较低版本。下载进度在原行显示，交给系统前可以取消。未安装、只有 Classic 或本机版本无法确认时，不显示回退入口。正在执行的商店命令需先结束。
+
+- 历史版本按需读取微软 [WinGet 社区清单目录](https://github.com/microsoft/winget-pkgs/tree/master/manifests/o/OpenAI/ChatGPT)，按 Windows 四段式包版本号排序。目录是候选列表，不能保证每个旧包一直可下载。仅选中后读取该版 [安装清单示例](https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/o/OpenAI/ChatGPT/26.1215.2850.0/OpenAI.ChatGPT.installer.yaml)。GitHub 提供索引，完整 MSIX 来自 OpenAI；不从 Codex CLI 的 GitHub Release、第三方封装或 Hub 自身发行包获取桌面版。
+- 按已注册的 x64 或 ARM64 应用选择唯一的安装项。核对下载地址、SHA-256、有效签名、发布者、包家族 `OpenAI.Codex_2p2nqsd0c76g0`、架构和所选版本。当前用户的注册版本或架构在下载期间变动时停止。仅回退流程使用 Windows [MSIX 原位降级](https://learn.microsoft.com/en-us/windows/msix/desktop/managing-your-msix-deployment-enterprise#downgrades)，不先卸载、不强制关闭客户端。普通导入同版或旧版仍会拒绝。
+- 完成后只在实际注册版本与目标完全相同时显示「已回退」。回退不还原对话、配置或其他客户端数据，也不会关闭 Microsoft Store 自动更新。要恢复新版，重新「检查更新 → 更新」。独立 CLI、macOS 和国产桌面不走此流程。
 
 ## 更新时的状态
 
@@ -54,4 +64,4 @@ CLI 以首先找到的独立命令为准，检测时不执行 PATH 中的脚本�
 
 入口：[页签](../../src/gui/client_header.rs)、[客户端控制器](../../src/gui/clients.rs)、[页面](../../src/gui/client_management/view.rs)。检查：[公共逻辑](../../src/gui/client_management.rs)、[Windows / macOS](../../src/gui/client_management/desktop.rs)、[DEB](../../src/gui/client_management/linux.rs)、[CLI](../../src/gui/client_management/cli.rs)。
 
-[准备及确认](../../src/gui/client_management/job.rs) · [下载和清理](../../src/gui/client_management/transfer.rs) · [独立包校验](../../src/gui/client_management/cli/archive.rs) · [版本切换](../../src/gui/client_management/cli/activate.rs) · [npm / Homebrew](../../src/gui/client_management/cli/managers.rs)。无 Hub 配置字段和数据迁移。退回旧 Hub 不会卸载已安装的客户端、还原系统依赖或修改接入配置。客户端回退由原安装渠道处理。
+[准备及确认](../../src/gui/client_management/job.rs) · [下载和清理](../../src/gui/client_management/transfer.rs) · [历史版本选择](../../src/gui/client_management/view/history.rs) · [WinGet 清单筛选](../../src/gui/client_management/desktop/history.rs) · [Windows 安装](../../src/gui/client_management/desktop/windows.rs) · [独立包校验](../../src/gui/client_management/cli/archive.rs) · [版本切换](../../src/gui/client_management/cli/activate.rs) · [npm / Homebrew](../../src/gui/client_management/cli/managers.rs)。无 Hub 配置字段和数据迁移。退回旧 Hub 不会卸载已安装的客户端、还原系统依赖或修改接入配置。

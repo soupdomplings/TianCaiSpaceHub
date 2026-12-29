@@ -135,6 +135,7 @@ fn message(role: &str, text: &str) -> ResponseItem {
         id: None,
         role: Some(role.to_string()),
         content: Some(ItemContent::Parts(vec![ContentPart {
+            input_audio: None,
             part_type: if role == "assistant" {
                 "output_text".to_string()
             } else {
@@ -638,6 +639,7 @@ fn marks_last_text_block_of_tail_message() {
     multi.content = Some(crate::ai_gateway::model::ItemContent::Parts(vec![
         crate::ai_gateway::model::ContentPart {
             part_type: "input_text".to_string(),
+            input_audio: None,
             text: Some("look at this".to_string()),
             image_url: None,
             detail: None,
@@ -645,6 +647,7 @@ fn marks_last_text_block_of_tail_message() {
         },
         crate::ai_gateway::model::ContentPart {
             part_type: "input_image".to_string(),
+            input_audio: None,
             text: None,
             image_url: Some("data:image/png;base64,iVBORw0KGgo=".to_string()),
             detail: None,

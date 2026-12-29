@@ -710,7 +710,6 @@ fn init_logging(config: &AppConfig) -> anyhow::Result<PathBuf> {
         &path,
         effective_chain_log_diagnostic(config),
         config.logging.max_mb.saturating_mul(1024 * 1024),
-        config.logging.retention_days,
     )?;
 
     tracing_subscriber::fmt()

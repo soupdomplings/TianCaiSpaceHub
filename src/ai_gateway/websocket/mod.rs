@@ -16,8 +16,12 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 
 use super::{
-    config::ProviderConfig, context::GatewayContext, error::GatewayError, handler,
-    providers::openai_images, router::resolve_provider_with_state,
+    config::ProviderConfig,
+    context::GatewayContext,
+    error::GatewayError,
+    handler,
+    providers::openai_images,
+    router::{MediaInput, resolve_input_provider},
 };
 use crate::app_state::SharedState;
 
@@ -150,6 +154,7 @@ impl Session {
             if !config.enabled {
                 return Err(GatewayError::bad_request("AI Gateway is disabled"));
             }
+            let media = MediaInput::from_request(&request);
             let previous = request.get("previous_response_id").filter(|v| !v.is_null());
             let (provider, route_id) = if let Some(previous) = previous {
                 let expected = self.last_native_response.as_deref();
@@ -158,26 +163,30 @@ impl Session {
                 }
                 let (provider, route_id) =
                     self.selected.as_ref().ok_or_else(previous_response_error)?;
-                if !config.providers.iter().any(|p| {
-                    p.enabled
-                        && !p.is_client_reserved()
-                        && super::config::provider_route_id(p) == *route_id
-                        && same_credentials(p, provider)
-                        && p.matches_model(&model)
-                }) {
-                    return Err(previous_response_error());
-                }
-                (provider.clone(), route_id.clone())
+                let current = config
+                    .providers
+                    .iter()
+                    .find(|p| {
+                        p.enabled
+                            && !p.is_client_reserved()
+                            && super::config::provider_route_id(p) == *route_id
+                            && same_credentials(p, provider)
+                            && p.matches_model(&model)
+                    })
+                    .ok_or_else(previous_response_error)?;
+                media.check(current, &model)?;
+                (current.clone(), route_id.clone())
             } else {
                 let mut routing = state.ai_gateway_routing.lock().await;
                 let now = Instant::now();
                 routing.evict_stale(now);
-                let (provider, route_id) = resolve_provider_with_state(
+                let (provider, route_id) = resolve_input_provider(
                     &model,
                     context.session_id.as_deref(),
                     &config,
                     &mut routing,
                     now,
+                    media,
                 )?;
                 (provider.clone(), route_id)
             };

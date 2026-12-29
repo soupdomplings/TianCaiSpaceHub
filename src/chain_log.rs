@@ -1,9 +1,9 @@
-﻿use std::{
+use std::{
     fs::{File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::Context;
@@ -23,18 +23,12 @@ struct ChainLogInner {
     written_bytes: u64,
 }
 
-pub fn init(
-    path: &Path,
-    diagnostic: bool,
-    max_bytes: u64,
-    retention_days: u64,
-) -> anyhow::Result<()> {
+pub fn init(path: &Path, diagnostic: bool, max_bytes: u64) -> anyhow::Result<()> {
     let log_dir = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("invalid log path {}", path.display()))?;
     std::fs::create_dir_all(log_dir)
         .with_context(|| format!("failed to create log directory {}", log_dir.display()))?;
-    cleanup_old_logs(log_dir, path, retention_days)?;
     rotate_if_large(path, max_bytes)?;
     let mut file = OpenOptions::new()
         .create(true)
@@ -190,44 +184,23 @@ pub(crate) fn rotate_if_large(path: &Path, max_bytes: u64) -> anyhow::Result<()>
     Ok(())
 }
 
-fn cleanup_old_logs(log_dir: &Path, active_path: &Path, retention_days: u64) -> anyhow::Result<()> {
-    if retention_days == 0 {
-        return Ok(());
-    }
-    let Ok(entries) = std::fs::read_dir(log_dir) else {
-        return Ok(());
+/// Keep the chain writer and its byte counter in sync with in-place retention.
+pub(crate) fn maintain<T>(path: &Path, operation: impl FnOnce() -> T) -> T {
+    let Some(log) = CHAIN_LOG.get() else {
+        return operation();
     };
-    let cutoff = SystemTime::now()
-        .checked_sub(Duration::from_secs(
-            retention_days.saturating_mul(24 * 60 * 60),
-        ))
-        .unwrap_or(UNIX_EPOCH);
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path == active_path || !is_codexhub_log_path(&path) {
-            continue;
-        }
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        if !metadata.is_file() {
-            continue;
-        }
-        let modified = metadata
-            .modified()
-            .or_else(|_| metadata.created())
-            .unwrap_or(SystemTime::now());
-        if modified < cutoff {
-            let _ = std::fs::remove_file(path);
-        }
+    let mut inner = log.inner.lock().unwrap_or_else(|e| e.into_inner());
+    if inner.path != path && rotated_path(&inner.path) != path {
+        drop(inner);
+        return operation();
     }
-    Ok(())
-}
-
-fn is_codexhub_log_path(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|value| value.to_str())
-        .is_some_and(|name| name.starts_with("codexhub") && name.contains(".log"))
+    let result = operation();
+    if let Some(file) = &inner.file
+        && let Ok(meta) = file.metadata()
+    {
+        inner.written_bytes = meta.len();
+    }
+    result
 }
 
 fn rotated_path(path: &Path) -> PathBuf {

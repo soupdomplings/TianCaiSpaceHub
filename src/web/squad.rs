@@ -13,7 +13,10 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 pub(super) fn router() -> Router<SharedState> {
-    Router::new()
+    let router = Router::new();
+    #[cfg(any(windows, target_os = "macos"))]
+    let router = router.route("/api/desktop/squad/network", get(network));
+    router
         .route("/api/desktop/squad/status", get(status))
         .route("/api/desktop/squad/profile", get(profile))
         .route("/api/desktop/squad/refresh", post(refresh))
@@ -79,7 +82,8 @@ async fn browser_session(State(state): State<SharedState>, headers: HeaderMap) -
     response(
         async {
             trusted(&headers)?;
-            service(&state).await?.browser_session().await
+            let squad = service(&state).await?;
+            Ok(squad.webview_data(squad.browser_session().await?))
         }
         .await,
     )
@@ -105,6 +109,16 @@ async fn refresh(State(state): State<SharedState>, headers: HeaderMap) -> Respon
 async fn status(State(state): State<SharedState>) -> Response {
     response(async { service(&state).await?.status().await }.await)
 }
+#[cfg(any(windows, target_os = "macos"))]
+async fn network(State(state): State<SharedState>, headers: HeaderMap) -> Response {
+    response(
+        async {
+            trusted(&headers)?;
+            Ok(service(&state).await?.network_status())
+        }
+        .await,
+    )
+}
 async fn profile(State(state): State<SharedState>) -> Response {
     response(async { service(&state).await?.profile().await }.await)
 }
@@ -122,7 +136,16 @@ macro_rules! browser_action {
     };
 }
 browser_action!(browser_start);
-browser_action!(browser_capability);
+async fn browser_capability(State(state): State<SharedState>, headers: HeaderMap) -> Response {
+    response(
+        async {
+            trusted(&headers)?;
+            let squad = service(&state).await?;
+            Ok(squad.webview_data(squad.browser_capability().await?))
+        }
+        .await,
+    )
+}
 browser_action!(browser_poll);
 browser_action!(browser_cancel);
 browser_action!(website_link);

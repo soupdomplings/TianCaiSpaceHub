@@ -10,6 +10,9 @@ use reqwest::Client;
 
 use crate::config::{OutboundProxyConfig, OutboundProxyMode};
 
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod site_dns;
+
 static GLOBAL_CLIENT: OnceLock<RwLock<Client>> = OnceLock::new();
 
 pub fn init(config: &OutboundProxyConfig, local_port: Option<u16>) -> Result<()> {
@@ -36,7 +39,10 @@ pub fn get() -> Client {
         .get()
         .and_then(|lock| lock.read().ok())
         .map(|client| client.clone())
-        .unwrap_or_else(Client::new)
+        .unwrap_or_else(|| {
+            build_client(&OutboundProxyConfig::default(), None)
+                .expect("failed to create default outbound HTTP client")
+        })
 }
 
 #[cfg(test)]
@@ -69,6 +75,8 @@ pub fn apply_async_proxy(
     config: &OutboundProxyConfig,
     local_port: Option<u16>,
 ) -> Result<reqwest::ClientBuilder> {
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = builder.dns_resolver(std::sync::Arc::new(site_dns::SiteResolver));
     match config.mode {
         OutboundProxyMode::System => {
             if local_port.is_some_and(system_proxy_points_to_local_server) {
@@ -96,6 +104,8 @@ pub fn apply_blocking_proxy(
     config: &OutboundProxyConfig,
     local_port: Option<u16>,
 ) -> Result<reqwest::blocking::ClientBuilder> {
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = builder.dns_resolver(std::sync::Arc::new(site_dns::SiteResolver));
     match config.mode {
         OutboundProxyMode::System => {
             if local_port.is_some_and(system_proxy_points_to_local_server) {

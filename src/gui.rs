@@ -2,7 +2,7 @@ use crate::gui::controls::Button;
 use crate::gui::controls::{Choice, TextCtrl};
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::Child,
     rc::Rc,
@@ -105,7 +105,6 @@ type FrameTimerStore = Rc<RefCell<Option<Timer<Frame>>>>;
 type RequestLogResultStore = Arc<Mutex<Option<Result<Vec<RequestLogItem>, String>>>>;
 type RequestLogDetailResultStore =
     Arc<Mutex<Option<(i64, Result<self::api::RequestLogDetail, String>)>>>;
-type RequestLogClearResultStore = Arc<Mutex<Option<Result<usize, String>>>>;
 type FetchModelsResultStore = Arc<Mutex<Option<Result<(Vec<String>, String), String>>>>;
 type DiagnosticsExportResultStore = Arc<Mutex<Option<Result<PathBuf, String>>>>;
 
@@ -127,6 +126,7 @@ enum GuiMessage {
 struct ModelMappingRow {
     upstream_model: String,
     codex_models: Vec<String>,
+    multimodal: bool,
 }
 
 #[derive(Clone)]
@@ -1094,21 +1094,6 @@ fn build_ui(
     ai_gw_enable_log_details.set_foreground_color(theme::theme().ink_primary);
     ai_gw_enable_log_details.set_tooltip(text.enable_request_log_details_help());
     ai_gw_enable_log_details.enable(false);
-    let request_log_limit =
-        request_log_limit::Picker::new(&request_logs_page, text, api.clone(), gui_tx.clone());
-
-    let request_log_clear_old_button = Button::builder(&request_logs_page)
-        .with_label(text.request_log_clear_old())
-        .build();
-    let request_log_clear_all_button = Button::builder(&request_logs_page)
-        .with_label(text.request_log_clear_all())
-        .build();
-    let request_log_cleanup_status = StaticText::builder(&request_logs_page)
-        .with_label("")
-        .build();
-    request_log_cleanup_status.show(false);
-    request_log_cleanup_status.set_min_size(Size::new(220, 24));
-    request_log_cleanup_status.set_foreground_color(theme::theme().error);
     let request_log_toolbar = WrapSizer::builder(Orientation::Horizontal)
         .with_flags(WrapSizerFlag::RemoveLeadingSpaces)
         .build();
@@ -1118,12 +1103,6 @@ fn build_ui(
         0,
         SizerFlag::AlignCenterVertical,
         0,
-    );
-    request_log_toolbar.add(
-        &request_log_cleanup_status,
-        0,
-        SizerFlag::Right | SizerFlag::AlignCenterVertical,
-        18,
     );
     request_log_toolbar.add(
         &ai_gw_enable_logging,
@@ -1137,14 +1116,6 @@ fn build_ui(
         SizerFlag::Right | SizerFlag::AlignCenterVertical,
         10,
     );
-    request_log_toolbar.add(
-        &request_log_limit.choice,
-        0,
-        SizerFlag::Right | SizerFlag::AlignCenterVertical,
-        10,
-    );
-    request_log_toolbar.add(&request_log_clear_old_button, 0, SizerFlag::Right, 8);
-    request_log_toolbar.add(&request_log_clear_all_button, 0, SizerFlag::Right, 0);
     request_logs_sizer.add_sizer(
         &request_log_toolbar,
         0,
@@ -1327,7 +1298,7 @@ fn build_ui(
             }
         })
     };
-    let dumpling_checkbox = preferences::create(
+    let (dumpling_checkbox, request_log_limit) = preferences::create(
         &shell,
         frame,
         api.clone(),
@@ -1335,6 +1306,7 @@ fn build_ui(
         &resource_ui,
         diagnostics,
         updater.manual_action(),
+        gui_tx.clone(),
     );
     let dumpling_page = DumplingMcpPage {
         shell: shell.clone(),
@@ -1860,32 +1832,12 @@ fn build_ui(
     let request_log_in_flight = Arc::new(AtomicBool::new(false));
     let request_log_detail_result: RequestLogDetailResultStore = Arc::new(Mutex::new(None));
     let request_log_detail_in_flight = Arc::new(AtomicBool::new(false));
-    let request_log_clear_result: RequestLogClearResultStore = Arc::new(Mutex::new(None));
-    let request_log_clear_in_flight = Arc::new(AtomicBool::new(false));
     let request_logs_active = Rc::new(Cell::new(shell.current() == PageId::Logs));
     let request_log_timer_store: FrameTimerStore = Rc::new(RefCell::new(None));
-    let request_log_cleanup_animation_frame = Rc::new(Cell::new(0_usize));
-    let request_log_cleanup_timer_store: FrameTimerStore = Rc::new(RefCell::new(None));
-    let request_log_cleanup_timer = Timer::new(&frame);
-    {
-        let animation_frame = request_log_cleanup_animation_frame.clone();
-        request_log_cleanup_timer.on_tick(move |_| {
-            let frame = (animation_frame.get() + 1) % 3;
-            animation_frame.set(frame);
-            request_log_cleanup_status.set_label(text.request_log_clearing(frame));
-        });
-    }
-    // A new wxTimer is already stopped; starting it during setup can queue a
-    // tick that incorrectly shows "Cleaning" when the page first opens.
-    request_log_cleanup_timer_store
-        .borrow_mut()
-        .replace(request_log_cleanup_timer);
-    gui_timers.track_while_visible(&request_log_cleanup_timer_store);
     {
         let api = api.clone();
         let request_log_result = request_log_result.clone();
         let request_log_in_flight = request_log_in_flight.clone();
-        let request_log_clear_in_flight = request_log_clear_in_flight.clone();
         let request_logs_active = request_logs_active.clone();
         let request_log_timer_store = request_log_timer_store.clone();
         let handles = handles.clone();
@@ -1950,9 +1902,7 @@ fn build_ui(
             let active = false;
             request_logs_active.set(active);
             if active {
-                if !request_log_clear_in_flight.load(Ordering::SeqCst) {
-                    force_request_log_refresh(&api, &request_log_result, &request_log_in_flight);
-                }
+                force_request_log_refresh(&api, &request_log_result, &request_log_in_flight);
                 start_request_log_timer(&request_log_timer_store);
             } else {
                 stop_request_log_timer(&request_log_timer_store);
@@ -1978,82 +1928,6 @@ fn build_ui(
             );
         });
     }
-    {
-        let api = api.clone();
-        let frame = frame;
-        let text = handles.text;
-        let request_log_clear_result = request_log_clear_result.clone();
-        let request_log_clear_in_flight = request_log_clear_in_flight.clone();
-        let request_log_cleanup_animation_frame = request_log_cleanup_animation_frame.clone();
-        let request_log_cleanup_timer_store = request_log_cleanup_timer_store.clone();
-        request_log_clear_old_button.on_click(move |_| {
-            if request_log_clear_in_flight.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            if !confirm_clear_old_request_logs(&frame, text) {
-                request_log_clear_in_flight.store(false, Ordering::SeqCst);
-                return;
-            }
-            request_log_clear_old_button.enable(false);
-            request_log_clear_all_button.enable(false);
-            request_log_cleanup_animation_frame.set(0);
-            request_log_cleanup_status.set_label(text.request_log_clearing(0));
-            request_log_cleanup_status.show(true);
-            request_log_cleanup_status.set_foreground_color(theme::theme().error);
-            start_request_log_cleanup_animation(&request_log_cleanup_timer_store);
-            let thread_api = api.clone();
-            let request_log_clear_result = request_log_clear_result.clone();
-            let request_log_clear_in_flight = request_log_clear_in_flight.clone();
-            thread::spawn(move || {
-                let outcome = thread_api
-                    .ai_gateway_clear_old_request_logs()
-                    .map(|response| response.deleted);
-                if let Ok(mut slot) = request_log_clear_result.lock() {
-                    slot.replace(outcome);
-                }
-                request_log_clear_in_flight.store(false, Ordering::SeqCst);
-                wxdragon::wake_up_idle();
-            });
-        });
-    }
-    {
-        let api = api.clone();
-        let frame = frame;
-        let text = handles.text;
-        let request_log_clear_result = request_log_clear_result.clone();
-        let request_log_clear_in_flight = request_log_clear_in_flight.clone();
-        let request_log_cleanup_animation_frame = request_log_cleanup_animation_frame.clone();
-        let request_log_cleanup_timer_store = request_log_cleanup_timer_store.clone();
-        request_log_clear_all_button.on_click(move |_| {
-            if request_log_clear_in_flight.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            if !confirm_clear_all_request_logs(&frame, text) {
-                request_log_clear_in_flight.store(false, Ordering::SeqCst);
-                return;
-            }
-            request_log_clear_old_button.enable(false);
-            request_log_clear_all_button.enable(false);
-            request_log_cleanup_animation_frame.set(0);
-            request_log_cleanup_status.set_label(text.request_log_clearing(0));
-            request_log_cleanup_status.show(true);
-            request_log_cleanup_status.set_foreground_color(theme::theme().error);
-            start_request_log_cleanup_animation(&request_log_cleanup_timer_store);
-            let thread_api = api.clone();
-            let request_log_clear_result = request_log_clear_result.clone();
-            let request_log_clear_in_flight = request_log_clear_in_flight.clone();
-            thread::spawn(move || {
-                let outcome = thread_api
-                    .ai_gateway_clear_all_request_logs()
-                    .map(|response| response.deleted);
-                if let Ok(mut slot) = request_log_clear_result.lock() {
-                    slot.replace(outcome);
-                }
-                request_log_clear_in_flight.store(false, Ordering::SeqCst);
-                wxdragon::wake_up_idle();
-            });
-        });
-    }
     if request_logs_active.get() {
         force_request_log_refresh(&api, &request_log_result, &request_log_in_flight);
     }
@@ -2065,29 +1939,11 @@ fn build_ui(
         let request_log_result = request_log_result.clone();
         let request_log_in_flight = request_log_in_flight.clone();
         let request_log_detail_result = request_log_detail_result.clone();
-        let request_log_clear_result = request_log_clear_result.clone();
-        let request_log_clear_in_flight = request_log_clear_in_flight.clone();
-        let request_log_cleanup_timer_store = request_log_cleanup_timer_store.clone();
         let request_logs_active = request_logs_active.clone();
-        let request_browser = request_browser.clone();
         request_log_timer.on_tick(move |_| {
             apply_pending_request_logs(&handles, &request_log_result);
             apply_pending_request_log_detail(&frame, &handles, &request_log_detail_result);
-            if apply_pending_request_log_clear(
-                &frame,
-                handles.text,
-                &request_log_clear_old_button,
-                &request_log_clear_all_button,
-                &request_log_cleanup_status,
-                &request_log_cleanup_timer_store,
-                &request_log_clear_result,
-            ) {
-                request_browser.refresh();
-                if request_logs_active.get() {
-                    force_request_log_refresh(&api, &request_log_result, &request_log_in_flight);
-                }
-            }
-            if request_logs_active.get() && !request_log_clear_in_flight.load(Ordering::SeqCst) {
+            if request_logs_active.get() {
                 schedule_request_log_refresh(&api, &request_log_result, &request_log_in_flight);
             }
         });
@@ -2132,13 +1988,8 @@ fn build_ui(
         let mut gui_rx = gui_rx;
         let request_log_result = request_log_result.clone();
         let request_log_detail_result = request_log_detail_result.clone();
-        let request_log_in_flight = request_log_in_flight.clone();
-        let request_log_clear_result = request_log_clear_result.clone();
-        let request_log_cleanup_timer_store = request_log_cleanup_timer_store.clone();
         let diagnostics_export_result = diagnostics_export_result.clone();
         let request_logs_active = request_logs_active.clone();
-        let request_log_clear_old_button = request_log_clear_old_button;
-        let request_log_clear_all_button = request_log_clear_all_button;
         let workbuddy_tab = workbuddy_tab.clone();
         let gmclaw_tab = gmclaw_tab.clone();
         let nvwa_tab = nvwa_tab.clone();
@@ -2172,20 +2023,6 @@ fn build_ui(
             // timer. Both applies cheaply no-op when their slot is empty.
             apply_pending_request_logs(&handles, &request_log_result);
             apply_pending_request_log_detail(&frame, &handles, &request_log_detail_result);
-            if apply_pending_request_log_clear(
-                &frame,
-                handles.text,
-                &request_log_clear_old_button,
-                &request_log_clear_all_button,
-                &request_log_cleanup_status,
-                &request_log_cleanup_timer_store,
-                &request_log_clear_result,
-            ) {
-                request_browser.refresh();
-                if request_logs_active.get() {
-                    force_request_log_refresh(&api, &request_log_result, &request_log_in_flight);
-                }
-            }
             apply_pending_diagnostics_export(&frame, handles.text, &diagnostics_export_result);
 
             // Drain a bounded batch of background results to keep the GUI snappy.
@@ -2938,9 +2775,15 @@ fn start_ai_gw_provider_save(
     let in_flight = in_flight.clone();
     thread::spawn(move || {
         let outcome = save_ai_gw_provider(&worker_api, provider);
+        let refresh = matches!(outcome, Ok(true));
         in_flight.store(false, Ordering::SeqCst);
-        let _ = gui_tx.send(GuiMessage::AiGwAction(AiGwActionResult::Save(outcome)));
+        let _ = gui_tx.send(GuiMessage::AiGwAction(AiGwActionResult::Save(
+            outcome.map(|_| ()),
+        )));
         wxdragon::wake_up_idle();
+        if refresh {
+            let _ = worker_api.refresh_codex_app_models();
+        }
     });
     schedule_dashboard_refresh(api, dashboard_refresh);
 }
@@ -3289,15 +3132,19 @@ fn show_ai_gw_channel_dialog(
     let model_title = StaticText::builder(&form_panel)
         .with_label(text.ai_gw_models())
         .build();
-    model_title.set_foreground_color(theme::theme().ink_secondary);
+    model_title.set_foreground_color(theme::theme().ink_primary);
+    model_title.set_font(&theme::font(theme::TextRole::Title));
     let fetch_models_button = Button::builder(&form_panel)
+        .with_kind(controls::ButtonKind::Ghost)
         .with_label(text.ai_gw_fetch_models())
         .build();
     let fetch_models_loading = loading::LoadingIndicator::for_button(&dialog, fetch_models_button);
     let add_model_button = Button::builder(&form_panel)
+        .with_kind(controls::ButtonKind::Ghost)
         .with_label(text.ai_gw_add_model())
         .build();
     let delete_model_button = Button::builder(&form_panel)
+        .with_kind(controls::ButtonKind::Ghost)
         .with_label(text.ai_gw_delete_model())
         .build();
     model_header.add(&model_title, 1, SizerFlag::AlignCenterVertical, 0);
@@ -3321,42 +3168,11 @@ fn show_ai_gw_channel_dialog(
         18,
     );
 
-    let model_mapping_rows: ModelMappingRows = Rc::new(RefCell::new(Vec::new()));
-    let model_mapping_model: ModelMappingModel =
-        Rc::new(RefCell::new(CustomDataViewVirtualListModel::new(
-            0,
-            model_mapping_rows.clone(),
-            model_mapping_cell,
-            None::<fn(&ModelMappingRows, usize, usize, &Variant) -> bool>,
-            Some(|_: &ModelMappingRows, row, _| table_cell_attr(row)),
-            None::<fn(&ModelMappingRows, usize, usize) -> bool>,
-        )));
-    let models_list = DataViewCtrl::builder(&form_panel)
-        .with_style(dataview_table_style(false))
-        .with_size(Size::new(-1, 180))
-        .build();
-    apply_dataview_theme(&models_list);
-    models_list.append_text_column(
-        text.ai_gw_upstream_model(),
-        0,
-        310,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    models_list.append_text_column(
-        text.ai_gw_codex_model_aliases(),
-        1,
-        360,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    models_list.associate_model(&*model_mapping_model.borrow());
-    models_list.set_min_size(Size::new(420, 150));
-    form_sizer.add(
-        &models_list,
-        1,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top,
-        18,
+    let (models_list, model_mapping_rows, model_mapping_model) = provider_form::model_table(
+        &form_panel,
+        &form_sizer,
+        text,
+        initial.is_none_or(ProviderConfig::has_model_input_switch),
     );
     form_panel.set_sizer(form_sizer, true);
     workspace.add(&form_panel, 1, SizerFlag::Expand, 0);
@@ -3860,6 +3676,9 @@ fn show_ai_gw_channel_dialog(
         let model_mapping_rows = model_mapping_rows.clone();
         let model_mapping_model = model_mapping_model.clone();
         models_list.on_item_activated(move |event| {
+            if event.get_column() == Some(2) {
+                return;
+            }
             let row = event
                 .get_row()
                 .and_then(|row| usize::try_from(row).ok())
@@ -4085,12 +3904,14 @@ fn show_ai_gw_channel_dialog(
                         base_url_input.change_value(&normalized_base_url);
                         let existing_aliases =
                             model_mapping_aliases_by_upstream(&model_mapping_rows);
+                        let text_only = text_only_models(&model_mapping_rows);
                         replace_model_mapping_rows(
                             &models_list,
                             &model_mapping_rows,
                             &model_mapping_model,
                             &models,
                             &existing_aliases,
+                            &text_only,
                         );
                         let count = model_mapping_rows.borrow().len();
                         if auto_save {
@@ -4230,6 +4051,7 @@ fn show_ai_gw_channel_dialog(
                 tiangong_builtin: initial.and_then(|p| p.tiangong_builtin.clone()),
                 workbuddy_builtin: initial.and_then(|p| p.workbuddy_builtin.clone()),
                 model_aliases,
+                text_only_models: text_only_models(&model_mapping_rows),
                 models,
                 prompt_cache_retention: initial
                     .and_then(|provider| provider.prompt_cache_retention.clone()),
@@ -4317,6 +4139,7 @@ fn apply_ai_gw_dialog_template(
         model_mapping_model,
         &provider.models,
         &provider.model_aliases,
+        &provider.text_only_models,
     );
     weight_input.change_value(&provider.effective_weight().to_string());
 }
@@ -4854,6 +4677,7 @@ fn model_mapping_cell(rows: &ModelMappingRows, row: usize, col: usize) -> Varian
     match col {
         0 => row_data.upstream_model.clone().into(),
         1 => row_data.codex_models.join(", ").into(),
+        2 => row_data.multimodal.into(),
         _ => String::new().into(),
     }
 }
@@ -4864,8 +4688,9 @@ fn replace_model_mapping_rows(
     model: &ModelMappingModel,
     upstream_models: &[String],
     aliases: &BTreeMap<String, String>,
+    text_only: &BTreeSet<String>,
 ) {
-    let new_rows = model_mapping_rows_from_config(upstream_models, aliases);
+    let new_rows = model_mapping_rows_from_config(upstream_models, aliases, text_only);
     replace_model_mapping_rows_data(list, rows, model, new_rows);
 }
 
@@ -4912,6 +4737,7 @@ fn append_model_mapping_rows(
             current_rows.push(ModelMappingRow {
                 upstream_model,
                 codex_models,
+                multimodal: true,
             });
             select_row = Some(current_rows.len() - 1);
             added += 1;
@@ -4995,6 +4821,7 @@ fn edit_model_mapping_row(
 fn model_mapping_rows_from_config(
     upstream_models: &[String],
     aliases: &BTreeMap<String, String>,
+    text_only: &BTreeSet<String>,
 ) -> Vec<ModelMappingRow> {
     let aliases = with_inferred_model_aliases(upstream_models, aliases);
     let mut rows: Vec<ModelMappingRow> = upstream_models
@@ -5002,6 +4829,7 @@ fn model_mapping_rows_from_config(
         .map(|upstream_model| ModelMappingRow {
             upstream_model: upstream_model.clone(),
             codex_models: aliases_for_upstream_model(&aliases, upstream_model),
+            multimodal: !text_only.contains(upstream_model),
         })
         .collect();
     for upstream_model in aliases.values() {
@@ -5015,6 +4843,7 @@ fn model_mapping_rows_from_config(
         rows.push(ModelMappingRow {
             upstream_model: upstream_model.clone(),
             codex_models: aliases_for_upstream_model(&aliases, upstream_model),
+            multimodal: !text_only.contains(upstream_model),
         });
     }
     rows
@@ -5032,6 +4861,14 @@ fn aliases_for_upstream_model(
         }
     }
     codex_models
+}
+
+fn text_only_models(rows: &ModelMappingRows) -> BTreeSet<String> {
+    rows.borrow()
+        .iter()
+        .filter(|row| !row.multimodal)
+        .map(|row| row.upstream_model.trim().to_owned())
+        .collect()
 }
 
 fn model_mapping_aliases_by_upstream(rows: &ModelMappingRows) -> BTreeMap<String, String> {
@@ -5282,7 +5119,7 @@ mod model_mapping_tests {
             "claude-opus-4-8".to_string(),
             "claude-sonnet-4-6".to_string(),
         ];
-        let rows = model_mapping_rows_from_config(&models, &BTreeMap::new());
+        let rows = model_mapping_rows_from_config(&models, &BTreeMap::new(), &BTreeSet::new());
 
         assert_eq!(rows[0].upstream_model, "claude-opus-4-8");
         assert_eq!(rows[0].codex_models, vec!["opus-4.8"]);
@@ -5300,7 +5137,7 @@ mod model_mapping_tests {
 
         assert!(inferred_model_aliases(&models).is_empty());
 
-        let rows = model_mapping_rows_from_config(&models, &BTreeMap::new());
+        let rows = model_mapping_rows_from_config(&models, &BTreeMap::new(), &BTreeSet::new());
         assert_eq!(rows[0].upstream_model, "zai-org/GLM-5.3");
         assert!(rows[0].codex_models.is_empty());
         assert!(rows[1].codex_models.is_empty());
@@ -6679,13 +6516,10 @@ fn show_dashboard_startup_error(handles: &UiHandles, detail: &str) {
 
 fn update_dashboard(handles: &UiHandles, snapshot: &DashboardSnapshot, daemon_starting: bool) {
     let text = handles.text;
-    handles.request_log_limit.sync(
-        snapshot
-            .ai_gateway
-            .as_ref()
-            .filter(|_| snapshot.service_online)
-            .map(|gw| gw.request_log_max_mb),
-    );
+    handles.request_log_limit.show_usage(snapshot.log_usage);
+    handles
+        .request_log_limit
+        .sync(snapshot.log_policy.filter(|_| snapshot.service_online));
     update_service_badge(
         &handles.shell.service,
         snapshot.service_online,
@@ -6880,24 +6714,6 @@ fn stop_request_log_timer(timer_store: &FrameTimerStore) {
     }
 }
 
-fn start_request_log_cleanup_animation(timer_store: &FrameTimerStore) {
-    let store = timer_store.borrow();
-    if let Some(timer) = store.as_ref()
-        && !timer.is_running()
-    {
-        timer.start(450, false);
-    }
-}
-
-fn stop_request_log_cleanup_animation(timer_store: &FrameTimerStore) {
-    let store = timer_store.borrow();
-    if let Some(timer) = store.as_ref()
-        && timer.is_running()
-    {
-        timer.stop();
-    }
-}
-
 fn force_request_log_refresh(
     api: &ApiClient,
     result_store: &RequestLogResultStore,
@@ -6992,39 +6808,6 @@ fn apply_pending_request_logs(handles: &UiHandles, result_store: &RequestLogResu
         }
         Err(err) => {
             tracing::warn!("failed to load request logs: {err}");
-        }
-    }
-}
-
-fn apply_pending_request_log_clear(
-    frame: &Frame,
-    text: GuiText,
-    clear_old_button: &Button,
-    clear_all_button: &Button,
-    status: &StaticText,
-    animation_timer_store: &FrameTimerStore,
-    result_store: &RequestLogClearResultStore,
-) -> bool {
-    let result = result_store.lock().ok().and_then(|mut slot| slot.take());
-    let Some(result) = result else {
-        return false;
-    };
-    stop_request_log_cleanup_animation(animation_timer_store);
-    clear_old_button.enable(true);
-    clear_all_button.enable(true);
-    match result {
-        Ok(deleted) => {
-            let message = text.request_log_clear_done(deleted);
-            status.set_label(text.request_log_clear_done_status());
-            status.set_foreground_color(theme::theme().ok);
-            show_info(frame, &message);
-            true
-        }
-        Err(err) => {
-            status.set_label(text.request_log_clear_failed_status());
-            status.set_foreground_color(theme::theme().error);
-            show_error(frame, &text.request_log_clear_failed(&err));
-            false
         }
     }
 }
@@ -7208,23 +6991,5 @@ fn confirm_delete_im_account(parent: &dyn WxWidget, text: GuiText, account_name:
         text.confirm_delete_im_account_title(),
         &text.confirm_delete_im_account_message(account_name),
         "删除",
-    )
-}
-
-fn confirm_clear_old_request_logs(parent: &dyn WxWidget, text: GuiText) -> bool {
-    feedback::confirm(
-        parent,
-        text.request_log_clear_old_confirm_title(),
-        text.request_log_clear_old_confirm_message(),
-        "清理",
-    )
-}
-
-fn confirm_clear_all_request_logs(parent: &dyn WxWidget, text: GuiText) -> bool {
-    feedback::confirm(
-        parent,
-        text.request_log_clear_all_confirm_title(),
-        text.request_log_clear_all_confirm_message(),
-        "清空",
     )
 }

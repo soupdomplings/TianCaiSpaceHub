@@ -23,6 +23,10 @@ pub(super) fn trusted(url: &Url, assets: bool) -> bool {
     {
         return false;
     }
+    #[cfg(windows)]
+    if !assets && super::desktop::history::is_metadata(url.as_str()) {
+        return true;
+    }
     match url.host_str().unwrap_or_default() {
         "persistent.oaistatic.com" => url.path().starts_with("/codex-app-prod/"),
         "github.com" => url.path().starts_with("/openai/codex/releases/download/"),
@@ -174,7 +178,11 @@ impl Progress {
         .no_deflate()
         .no_brotli()
         .no_zstd()
-        .redirect(redirects(true))
+        .redirect(if suffix == ".msix" {
+            redirect::Policy::none()
+        } else {
+            redirects(true)
+        })
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(60))
         .timeout(Duration::from_secs(1800))

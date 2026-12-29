@@ -18,7 +18,6 @@ use super::{
 const GUI_SESSION_HISTORY_TIMEOUT: Duration = Duration::from_secs(30);
 const GUI_CODEX_ENHANCED_LAUNCH_TIMEOUT: Duration =
     crate::codex_app_enhanced::ENHANCED_LAUNCH_TIMEOUT.saturating_add(Duration::from_secs(10));
-const GUI_REQUEST_LOG_CLEANUP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const GUI_WECHAT_ONBOARD_POLL_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Clone)]
@@ -154,15 +153,6 @@ impl ApiClient {
         timeout: Duration,
     ) -> Result<T, String> {
         let body = self.request_text(self.http.post(self.url(path)).json(body).timeout(timeout))?;
-        self.parse_response(path, &body)
-    }
-
-    pub(super) fn delete_with_timeout<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        timeout: Duration,
-    ) -> Result<T, String> {
-        let body = self.request_text(self.http.delete(self.url(path)).timeout(timeout))?;
         self.parse_response(path, &body)
     }
 
@@ -634,26 +624,13 @@ impl ApiClient {
         }
         self.parse_response(&path, &body).map_err(Other)
     }
-
-    pub(super) fn ai_gateway_clear_old_request_logs(
-        &self,
-    ) -> Result<ClearRequestLogsResponse, String> {
-        self.delete_with_timeout(
-            "/ai-gateway/request-logs/old?days=3",
-            GUI_REQUEST_LOG_CLEANUP_TIMEOUT,
-        )
-    }
-
-    pub(super) fn ai_gateway_clear_all_request_logs(
-        &self,
-    ) -> Result<ClearRequestLogsResponse, String> {
-        self.delete_with_timeout("/ai-gateway/request-logs", GUI_REQUEST_LOG_CLEANUP_TIMEOUT)
-    }
 }
 
 #[derive(Clone, Default)]
 pub(super) struct DashboardSnapshot {
     pub(super) service_online: bool,
+    pub(super) log_usage: Option<crate::ai_gateway::request_log::retention::Usage>,
+    pub(super) log_policy: Option<crate::config::LogPolicies>,
     pub(super) local_connection_mode: LocalConnectionMode,
     pub(super) compatible_connection_available: bool,
     pub(super) status: Option<ServerStatus>,
@@ -669,6 +646,8 @@ impl DashboardSnapshot {
         let local_connection_mode = dashboard.status.local_connection_mode;
         Self {
             service_online: true,
+            log_usage: dashboard.log_usage,
+            log_policy: dashboard.log_policy,
             local_connection_mode,
             compatible_connection_available: false,
             remote: Some(dashboard.remote),
@@ -702,6 +681,10 @@ impl DashboardSnapshot {
 #[serde(rename_all = "camelCase")]
 struct GuiDashboardResponse {
     status: ServerStatus,
+    #[serde(default)]
+    log_usage: Option<crate::ai_gateway::request_log::retention::Usage>,
+    #[serde(default)]
+    log_policy: Option<crate::config::LogPolicies>,
     remote: RemoteControlStatus,
     codex_app: CodexAppStatus,
     im_accounts: ImAccountsResponse,
@@ -986,12 +969,6 @@ mod tests {
 pub(super) struct RequestLogsResponse {
     #[serde(default)]
     pub(super) logs: Vec<RequestLogItem>,
-}
-
-#[derive(Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct ClearRequestLogsResponse {
-    pub(super) deleted: usize,
 }
 
 #[derive(Clone, Default, Deserialize, PartialEq)]

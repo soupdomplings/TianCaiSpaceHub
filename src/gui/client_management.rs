@@ -24,6 +24,8 @@ enum Tone {
 enum Action {
     Install,
     Update,
+    #[cfg(windows)]
+    Rollback,
     #[cfg(any(target_os = "linux", test))]
     Repair,
 }
@@ -33,6 +35,8 @@ impl Action {
         match self {
             Self::Install => "安装",
             Self::Update => "更新",
+            #[cfg(windows)]
+            Self::Rollback => "回退",
             #[cfg(any(target_os = "linux", test))]
             Self::Repair => "检查并修复",
         }
@@ -186,6 +190,29 @@ impl Report {
         self.tone = Tone::Good;
         self
     }
+
+    fn completed(self, action: Action, target: &str) -> Result<Self, String> {
+        #[cfg(windows)]
+        if action == Action::Rollback {
+            // A newer registration can be the *unchanged* app after a failed downgrade.
+            if self.version != target {
+                return Err(format!("未确认回退到 {target}，请重新检查本机版本。"));
+            }
+            return Ok(Self {
+                status: "已回退".into(),
+                tone: Tone::Good,
+                ..self
+            });
+        }
+        if !self.reached(target) {
+            return Err(format!("尚未检测到目标版本 {target}，请稍后检查更新。"));
+        }
+        Ok(if action == Action::Update {
+            self.updated()
+        } else {
+            self
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -288,6 +315,30 @@ fn newer(installed: &str, candidate: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn rollback_requires_the_selected_build_even_when_a_newer_app_is_installed() {
+        let local = |v: &str| Report::new(v, "已安装", "", Tone::Normal);
+        let target = "26.1215.2850.0";
+        for wrong in ["", "26.1215.5372.0", "26.1212.5555.0"] {
+            assert!(local(wrong).completed(Action::Rollback, target).is_err());
+        }
+        assert_eq!(
+            local(target)
+                .completed(Action::Rollback, target)
+                .unwrap()
+                .status,
+            "已回退"
+        );
+        assert_eq!(
+            local("26.1215.5372.0")
+                .completed(Action::Update, target)
+                .unwrap()
+                .status,
+            "已更新"
+        );
+    }
 
     #[test]
     fn compare_release_numbers_without_confusing_preview_or_build_metadata() {

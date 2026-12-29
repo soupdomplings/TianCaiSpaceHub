@@ -1,27 +1,28 @@
-# TianCaiSpaceHub v1.1.1
+# TianCaiSpaceHub v1.1.5
 
-## 本次更新
+## 设置里分别管理两类日志
 
-- **Fast 和 Ultra**：修复部分新版 Windows 客户端中 Fast 选项消失、切回模型后没有沿用已选速度，以及 Ultra 思考档位缺失的问题。请完全退出 ChatGPT / Codex，再从 Hub「增强启动」。显示范围取决于接入设置、模型和渠道支持。
-- **上下文与思考强度**：「ChatGPT / Codex → 接入设置」可多选思考强度，默认全选，在 ChatGPT 里即可切换模型支持的档位。DeepSeek 等第三方模型使用设置中的上下文大小，修复未识别型号被限制在约 31K 且无法选档的问题。保存后请完全退出并重新打开客户端。可用档位和实际容量以模型及渠道为准。
-- **客户端管理**：在「ChatGPT / Codex → 客户端管理」点一次「安装」或「更新」即可开始，也可导入官方本地包。Windows 直接打开 Microsoft Store 并尝试发起更新，macOS 验签后优先直接安装，麒麟/UOS 通过 APT 预检后请求系统授权；独立 Codex CLI 按原渠道更新。
-- **进度与结果**：下载进度显示在对应行。商店没有返回进度时仍显示可更新的版本和「更新」按钮，返回后自动复查本机版本，确认成功才显示「已更新」。
-- **桌面版依赖**：银河麒麟 V10、统信 UOS V20 用户可以核对 ChatGPT 官方 DEB 的依赖，并在列出确切软件包后通过系统授权修复。不会移除软件、降级或隐式升级核心库。
-- **Hub 版本检查**：国产桌面用户可从「帮助 → 版本与维护」检查 Hub 更新。匹配到新版 DEB 后可以查看包名并前往发布页。
+「设置 → 日志管理」显示请求日志、运行日志和总占用。两类默认各保留最近 3 天，可以分别设置保留天数、容量上限（MB）或关闭。比如请求日志保留 14 天，运行日志最多 256 MB。修改后点一次「保存」，后台随即检查。请求日志页移除了自动清理选项和两个删除按钮。
 
-**升级前请注意**：「检查与修复」保留启动、项目归类、模型设置、插件缓存、浏览器连接、辅助功能资源和 MCP 路径七项。本版不提供客户端安装文件的深度修复和还原。已有安装文件备份会保留，普通配置仍可恢复。
+升级时保留旧版已关闭的清理和非默认上限。沿用旧默认值时，首次启动即按 3 天规则清理，删除过期请求也会减少本机用量统计。需要留存历史请先备份。[范围与兼容说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.5/docs/ai-gateway-request-log-detail-patch.zh-CN.md#分开管理两类日志v115)
 
-## 下载安装
+## 小分队网络状态
 
-| 系统 | 下载 v1.1.1 |
-| --- | --- |
-| Windows x64 | [MSI 安装版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-v1.1.1-windows-x64.msi) · [ZIP 便携版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-v1.1.1-windows-x64.zip) |
-| macOS（Apple 芯片与 Intel） | [通用 DMG](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-v1.1.1-macos-universal.dmg) |
-| 银河麒麟桌面 V10（试用） | [amd64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-Kylin-V10-amd64.deb) · [arm64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-Kylin-V10-arm64.deb) |
-| 统信桌面 UOS V20（试用） | [amd64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-UOS-V20-amd64.deb) · [arm64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.1/TianCaiSpaceHub-1.1.1-UOS-V20-arm64.deb) |
+Windows 和 macOS 上，「天才小分队」的圆点显示主站连接结果：绿色为系统解析，黄色为备用入口，红色为连接失败，灰色为尚未确认。悬停可看原因、解析时间和脱敏地址，IPv4 隐藏最后两段，IPv6 隐藏最后四组。[状态说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.5/docs/customizations/tiancai-squad-account.md#主站网络状态圆点v115) · [本地测试记录](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.5/docs/releases/v1.1.5.md)
 
-Windows 和 macOS 用户也可在 Hub「帮助 → 版本与维护 → 检查更新」获取新版。升级后请完全退出 ChatGPT / Codex，再从 Hub「增强启动」。
+## 小分队主站连接
 
-麒麟和统信从 1.1.0 升级需手动下载对应 DEB。请用 `dpkg --print-architecture` 核对架构；校验文件在下方 Assets 中。仅支持上述桌面系统和架构。DEB 通过构建与依赖检查，实际运行兼容性仍需在目标系统验证。[选包及使用说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/main/docs/customizations/kylin-uos.md)
+Windows 和 macOS 上，Hub 默认使用主站的 DNS 分配。若解析失败或超时，账户、导入和发往主站的模型请求可使用两个备用入口，稍后自动恢复系统解析。Windows 内置登录和付款窗口也可沿用已连通的主站入口。无需修改系统 DNS。由代理解析的连接及外部浏览器仍使用各自的网络设置。[使用说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.5/docs/customizations/tiancai-squad-account.md#主站双入口解析v114) · [本地测试记录](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.5/docs/releases/v1.1.4.md)
 
-更新 ChatGPT 或 Codex CLI 时，下载和预检阶段可以取消。商店需要登录或接受协议时，请在商店完成；macOS 无法直接替换时，会在 Finder 中选中应用。[客户端管理说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/main/docs/customizations/client-management.md)
+## 厂商模型可直接管理多模态输入
+
+在「模型与渠道」编辑大模型厂商，模型列表右侧可直接开关「多模态」。已有和新增模型默认允许文字、图片和音频；关闭后只允许文字。同一模型重新获取时保留设置，映射名跟随上游模型。模型和接口实际支持的输入格式以厂商为准。[使用说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.5/docs/dynamic-codex-models.zh-CN.md#厂商模型的多模态输入v113) · [本地测试记录](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.5/docs/releases/v1.1.3.md)
+
+## Windows 版 ChatGPT 支持回退
+
+完全退出 ChatGPT，打开 Hub「ChatGPT / Codex → 客户端管理」，点击桌面版的蓝色版本号。选中旧版后点「下载并回退」。窗口较窄时入口显示为「回退」。
+
+- 版本列表来自微软的 GitHub WinGet 仓库，只显示比本机更早的记录。安装包从 OpenAI 下载，按原应用架构匹配，下载时校验 SHA-256，安装前核验签名、包身份和版本。下载和校验期间可以取消。
+- 只有 Windows 实际注册的版本与所选版本完全一致，Hub 才显示「已回退」。回退不恢复聊天记录或配置。Microsoft Store 之后仍可能自动更新。需要恢复新版可点「检查更新 → 更新」。
+
+此功能适用于 Windows 上包含 Codex 的 ChatGPT 桌面版，不适用于 ChatGPT Classic 或独立 Codex CLI。[使用说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.5/docs/customizations/client-management.md#windows-桌面版回退) · [测试与交付](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.5/docs/releases/v1.1.2.md)

@@ -12,6 +12,10 @@
 #include "wx/webview.h"
 #include "wx/mstream.h"
 #include "wx/filesys.h"
+#if defined(__VISUALC__) && wxUSE_WEBVIEW_EDGE
+#include "WebView2.h"
+#include "wx/filename.h"
+#endif
 
 // Custom scheme handler that bridges wxWebViewHandler::GetFile to a Rust callback.
 // We override GetFile rather than StartRequest because the base StartRequest
@@ -105,11 +109,40 @@ wxd_WebView_LoadURL(wxd_WebView_t* self, const char* url)
 WXD_EXPORTED wxd_WebView_t*
 wxd_WebView_CreatePrivate(wxd_Window_t* parent, const char* backend)
 {
+    return wxd_WebView_CreatePrivateWithHost(parent, backend, nullptr, nullptr);
+}
+
+WXD_EXPORTED wxd_WebView_t*
+wxd_WebView_CreatePrivateWithHost(wxd_Window_t* parent, const char* backend,
+                                  const char* host, const char* ipv4)
+{
     if (!parent || !backend || !wxWebView::IsBackendAvailable(wxString::FromUTF8(backend)))
         return nullptr;
     auto configuration = wxWebView::NewConfiguration(wxString::FromUTF8(backend));
     if (!configuration.EnablePersistentStorage(false))
         return nullptr;
+#if defined(__VISUALC__) && wxUSE_WEBVIEW_EDGE
+    if (host && ipv4 && wxString::FromUTF8(backend) == wxWebViewBackendEdge) {
+        auto* options = static_cast<ICoreWebView2EnvironmentOptions*>(configuration.GetNativeConfiguration());
+        if (options) {
+            LPWSTR existing = nullptr;
+            if (SUCCEEDED(options->get_AdditionalBrowserArguments(&existing))) {
+                wxString args = existing ? wxString(existing) : wxString();
+                CoTaskMemFree(existing);
+                if (!args.Contains("--host-resolver-rules")) {
+                    args += wxString::Format(" --host-resolver-rules=\"MAP %s:443 %s\"",
+                                             wxString::FromUTF8(host), wxString::FromUTF8(ipv4));
+                    if (SUCCEEDED(options->put_AdditionalBrowserArguments(args.wc_str()))) {
+                        // WebView2 requires matching arguments within one user data folder.
+                        auto path = wxFileName::DirName(configuration.GetDataPath());
+                        path.AppendDir("Private-" + wxString::FromUTF8(ipv4));
+                        configuration.SetDataPath(path.GetPath());
+                    }
+                }
+            }
+        }
+    }
+#endif
     wxWebView* view = wxWebView::New(configuration);
     if (!view) return nullptr;
     if (!view->Create((wxWindow*)parent, wxID_ANY, "about:blank")) {

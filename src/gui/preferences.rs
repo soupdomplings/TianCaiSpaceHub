@@ -4,8 +4,10 @@ mod startup;
 
 use super::controls::{Button, ButtonKind};
 use super::{
+    GuiMessage,
     api::ApiClient,
     dialog_job,
+    request_log_limit::Picker,
     shell::{PageId, Shell},
     text::{GuiLocale, GuiText},
     theme::{self, ThemeMode},
@@ -123,8 +125,9 @@ pub(super) fn create(
     resources: &super::resources::ResourceUi,
     export_diagnostics: std::rc::Rc<dyn Fn()>,
     check_updates: Option<std::rc::Rc<dyn Fn()>>,
-) -> CheckBox {
-    let (page, dumpling) = settings_page(
+    tx: tokio::sync::mpsc::UnboundedSender<GuiMessage>,
+) -> (CheckBox, Picker) {
+    let (page, dumpling, limit) = settings_page(
         &shell.book,
         frame,
         api,
@@ -136,6 +139,7 @@ pub(super) fn create(
             dumpling: super::load_dumpling_mcp_visibility(),
         },
         |panel, body| resources.add_recovery_control(panel, body),
+        tx,
     );
     shell.register(PageId::Settings, &page);
     let help = ScrolledWindow::builder(&shell.book)
@@ -213,7 +217,7 @@ pub(super) fn create(
     about.on_click(move |_| super::show_about_dialog(&frame));
     super::shell::inset_page_content(&help, s);
     shell.register(PageId::Help, &help);
-    dumpling
+    (dumpling, limit)
 }
 struct SettingsValues {
     theme: ThemeMode,
@@ -229,7 +233,8 @@ fn settings_page(
     text: GuiText,
     values: SettingsValues,
     add_recovery: impl FnOnce(&Panel, &BoxSizer),
-) -> (ScrolledWindow, CheckBox) {
+    tx: tokio::sync::mpsc::UnboundedSender<GuiMessage>,
+) -> (ScrolledWindow, CheckBox, Picker) {
     let page = ScrolledWindow::builder(parent)
         .with_style(ScrolledWindowStyle::VScroll)
         .build();
@@ -414,12 +419,21 @@ fn settings_page(
         SizerFlag::Top,
         clients.panel.from_dip(theme::SPACE_SM),
     );
+    let logs = SettingsCard::new(
+        &page,
+        &layout::card_pair(&page, &column),
+        match text.locale {
+            GuiLocale::ZhCn => "日志管理",
+            GuiLocale::EnUs => "Log storage",
+        },
+    );
+    let limit = Picker::new(page, &logs.panel, &logs.body, text, api, tx);
     super::shell::inset_page_content(&page, column);
     page.on_size(move |event| {
         layout::resize_pairs(page, [top, bottom]);
         event.skip(true);
     });
-    (page, dumpling)
+    (page, dumpling, limit)
 }
 
 fn heading<W: WxWidget>(parent: &W, sizer: &BoxSizer, label: &str) {
@@ -439,7 +453,7 @@ fn settings_page_reflows_and_scrolls_without_recreating_controls() {
             .build();
         frame.set_font(&theme::font(theme::TextRole::Body));
         let text = GuiText::new(GuiLocale::ZhCn);
-        let (page, dumpling) = settings_page(
+        let (page, dumpling, limit) = settings_page(
             &frame,
             frame,
             ApiClient::new(String::new(), text),
@@ -451,7 +465,19 @@ fn settings_page_reflows_and_scrolls_without_recreating_controls() {
                 dumpling: true,
             },
             |_, _| {},
+            tokio::sync::mpsc::unbounded_channel().0,
         );
+        use crate::config::{
+            LogPolicies,
+            LogPolicy::{Days, Off, Size as Mb},
+        };
+        let rules = |requests, runtime| LogPolicies { requests, runtime };
+        let initial = rules(Mb(1536), Days(3));
+        limit.sync(Some(initial));
+        limit.show_usage(Some(crate::ai_gateway::request_log::retention::Usage {
+            database: 600 * 1024 * 1024,
+            runtime: 550 * 1024 * 1024,
+        }));
         let outer = BoxSizer::builder(Orientation::Vertical).build();
         outer.add(&page, 1, SizerFlag::Expand, 0);
         frame.set_sizer(outer, false);
@@ -471,6 +497,23 @@ fn settings_page_reflows_and_scrolls_without_recreating_controls() {
             );
             assert_eq!(pos[0].x != pos[1].x, wide);
             assert!(pos[2].y > pos[0].y);
+            let logs = page.find_window_by_name("日志管理").unwrap();
+            assert!(logs.get_position().y > pos[3].y);
+            assert!(logs.get_size().width <= page.get_client_size().width);
+            assert_eq!(limit.requests.choice.get_selection(), Some(1));
+            assert_eq!(limit.requests.mb.get_value(), "1536");
+            assert_eq!(limit.runtime.choice.get_selection(), Some(0));
+            assert_eq!(limit.runtime.days.get_value(), "3");
+            assert!(limit.runtime.choice.get_position().y > limit.requests.choice.get_position().y);
+            assert!(limit.save.get_position().y > limit.runtime.days.get_position().y);
+            assert!(limit.save.get_position().y + limit.save.get_size().height <= logs.get_client_size().height);
+            super::native_model_review::capture(
+                &logs,
+                if wide { "logs-wide" } else { "logs-narrow" },
+            );
+            assert!(limit.usage.get_label().contains("1.12 GB"));
+            assert!(limit.usage.get_label().contains("600 MB"));
+            assert!(limit.usage.get_label().contains("550 MB"));
             for card in &cards {
                 let origin = card.get_position();
                 assert!(
@@ -498,6 +541,32 @@ fn settings_page_reflows_and_scrolls_without_recreating_controls() {
                 },
             );
         }
+        // A dashboard refresh must never silently replace an unfinished edit.
+        limit.requests.mb.set_value("768");
+        limit.runtime.days.set_value("14");
+        limit.sync(Some(initial));
+        assert_eq!(limit.draft(), Some(rules(Mb(768), Days(14))));
+        assert!(limit.save.is_enabled());
+        limit.sync(Some(rules(Days(3), Days(3))));
+        assert_eq!(limit.draft(), Some(rules(Mb(768), Days(14))));
+        assert!(!limit.save.is_enabled());
+        assert!(limit.reload.is_shown());
+        limit.load(rules(Days(3), Days(3)));
+        assert!(limit.requests.days.is_shown() && limit.runtime.days.is_shown());
+        super::native_model_review::capture(&page.find_window_by_name("日志管理").unwrap(), "logs-default");
+        limit.requests.days.set_value("0");
+        assert!(!limit.save.is_enabled());
+        limit.requests.days.set_value("14");
+        assert!(limit.save.is_enabled());
+        limit.sync(None);
+        assert!(!limit.save.is_enabled());
+        limit.sync(Some(rules(Days(3), Days(3))));
+        assert_eq!(limit.draft(), Some(rules(Days(14), Days(3))));
+        assert!(limit.save.is_enabled());
+        limit.load(rules(Off, Mb(128)));
+        assert!(!limit.requests.days.is_shown() && !limit.requests.mb.is_shown());
+        assert_eq!(limit.runtime.mb.get_value(), "128");
+        assert_eq!(limit.draft(), Some(rules(Off, Mb(128))));
         assert!(!frame.is_shown());
         frame.destroy();
     })

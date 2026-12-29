@@ -76,6 +76,80 @@ pub fn resolve_provider_with_state<'a>(
     })
 }
 
+/// Check actual message parts, not strings mentioning media or image-generation tools.
+#[derive(Clone, Copy, Default)]
+pub(super) struct MediaInput {
+    image: bool,
+    audio: bool,
+}
+
+impl MediaInput {
+    pub(super) fn from_request(request: &serde_json::Value) -> Self {
+        let mut media = Self::default();
+        for item in request
+            .get("input")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let parts = item
+                .get("content")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten();
+            for part in std::iter::once(item).chain(parts) {
+                match part.get("type").and_then(|v| v.as_str()) {
+                    Some("input_image" | "image_url") => media.image = true,
+                    Some("input_audio") => media.audio = true,
+                    _ => {}
+                }
+            }
+        }
+        media
+    }
+
+    pub(super) fn check(self, provider: &ProviderConfig, model: &str) -> Result<(), GatewayError> {
+        if (self.image || self.audio)
+            && provider.has_model_input_switch()
+            && provider
+                .resolve_upstream_model(model)
+                .is_some_and(|id| !provider.allows_multimodal(id))
+        {
+            return Err(GatewayError::bad_request(
+                "此模型仅允许文字输入。请在「模型与渠道」的厂商模型列表开启多模态，或移除图片和音频。",
+            ));
+        }
+        if self.audio && provider.provider_type == ProviderType::AnthropicMessages {
+            return Err(GatewayError::bad_request(
+                "当前 Anthropic Messages 渠道无法转发音频，请切换到支持音频输入的渠道。",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn resolve_input_provider<'a>(
+    model: &str,
+    session: Option<&str>,
+    config: &'a AiGatewayConfig,
+    state: &mut GatewayRoutingState,
+    now: Instant,
+    media: MediaInput,
+) -> Result<(&'a ProviderConfig, String), GatewayError> {
+    let mut rejected = None;
+    let result = resolve_provider_with_state_matching(model, session, config, state, now, |p| {
+        if p.is_client_reserved() {
+            return false;
+        }
+        if let Err(error) = media.check(p, model) {
+            rejected = Some(error);
+            return false;
+        }
+        true
+    });
+    result.map_err(|err| rejected.unwrap_or(err))
+}
+
 /// 与普通状态路由相同，但只在指定 provider 类型中选择。
 pub fn resolve_provider_with_state_for_type<'a>(
     model: &str,
@@ -229,6 +303,32 @@ mod tests {
             providers,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn multimodal_input_does_not_follow_a_text_only_sticky_alias() {
+        use serde_json::json;
+        let mut text = provider("text", 200, "base");
+        text.model_aliases.insert("alias".into(), "base".into());
+        text.text_only_models.insert("base".into());
+        let mut cfg = config(vec![text, provider("vision", 100, "alias")]);
+        let mut state = GatewayRoutingState::default();
+        let now = Instant::now();
+        let mut route = |cfg: &AiGatewayConfig, input: serde_json::Value| {
+            let media = MediaInput::from_request(
+                &json!({"input":input,"tools":[{"type":"image_generation"}]}),
+            );
+            resolve_input_provider("alias", Some("s"), cfg, &mut state, now, media)
+                .map(|(p, _)| p.name.clone())
+        };
+        assert_eq!(route(&cfg, json!("input_audio")).unwrap(), "text");
+        let image = json!([{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,QQ=="}]}]);
+        assert_eq!(route(&cfg, image.clone()).unwrap(), "vision");
+        cfg.providers[1].provider_type = ProviderType::AnthropicMessages;
+        let audio = json!([{"type":"input_audio","input_audio":{"data":"QQ==","format":"wav"}}]);
+        assert!(route(&cfg, audio).is_err());
+        cfg.providers[1].enabled = false;
+        assert!(route(&cfg, image).unwrap_err().message.contains("多模态"));
     }
 
     #[test]

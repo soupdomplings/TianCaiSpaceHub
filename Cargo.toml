@@ -1,6 +1,6 @@
 [package]
 name = "tiancaispacehub"
-version = "1.1.1"
+version = "1.1.5"
 edition = "2024"
 license = "Apache-2.0"
 build = "build.rs"
@@ -20,6 +20,7 @@ easytier = { path = "vendor/easytier/easytier", default-features = false, featur
 futures-util = "0.3"
 fs2 = "0.4"
 flate2 = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 hex = "0.4"
 libsm = "0.6"
 image = { version = "0.25.10", default-features = false, features = ["png"], optional = true }

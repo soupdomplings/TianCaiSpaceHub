@@ -432,6 +432,17 @@ fn convert_input_to_messages(
             }
             ItemType::Message => {
                 let role = item.role.as_deref().unwrap_or("user");
+                if let Some(ItemContent::Parts(parts)) = &item.content
+                    && parts.iter().any(|part| {
+                        part.part_type == "input_audio"
+                            && part
+                                .input_audio
+                                .as_ref()
+                                .is_none_or(|a| a.data.is_empty() || a.format.trim().is_empty())
+                    })
+                {
+                    return Err("input_audio requires non-empty data and format".into());
+                }
                 let content = extract_message_content(item);
                 messages.push(json!({"role": role, "content": content}));
                 i += 1;
@@ -749,6 +760,8 @@ fn extract_message_content(item: &ResponseItem) -> Value {
                         || p.part_type == "text"
                     {
                         json!({"type": "text", "text": p.text.as_deref().unwrap_or("")})
+                    } else if p.part_type == "input_audio" {
+                        json!({"type":"input_audio", "input_audio":p.input_audio})
                     } else if p.part_type == "image_url" || p.part_type == "input_image" {
                         let mut image = json!({"url": p.image_url.as_deref().unwrap_or("")});
                         if let Some(detail) = &p.detail {
@@ -1444,6 +1457,38 @@ mod tests {
     }
 
     #[test]
+    fn multimodal_audio_and_image_parts_keep_order_and_payload() {
+        let audio = json!({"type":"input_audio", "input_audio":{"data":"QUJD","format":"wav"}});
+        let mut req: GatewayRequest = serde_json::from_value(json!({
+            "model": "sample", "input":[{"role":"user", "content":[
+                {"type":"input_text", "text":"describe"},
+                {"type":"input_image", "image_url":"data:image/png;base64,QQ=="},
+                audio
+            ]}, audio]
+        }))
+        .unwrap();
+        let body = build_chat_request(&req, false).unwrap();
+        let messages = &body["messages"];
+        assert_eq!(
+            messages[0]["content"],
+            json!([
+                {"type":"text","text":"describe"},
+                {"type":"image_url","image_url":{"url":"data:image/png;base64,QQ=="}},
+                audio
+            ])
+        );
+        assert_eq!(messages[1]["content"], json!([audio]));
+        if let Some(ItemContent::Parts(parts)) = &mut req.input[0].content {
+            parts[2].input_audio = None;
+        }
+        assert!(
+            build_chat_request(&req, false)
+                .unwrap_err()
+                .contains("input_audio")
+        );
+    }
+
+    #[test]
     fn test_standalone_input_image_uses_top_level_image_url_and_detail() {
         let raw = r#"{
             "model": "test",
@@ -1699,6 +1744,7 @@ mod tests {
         let mut asst = make_item(ItemType::Message);
         asst.role = Some("assistant".into());
         asst.content = Some(ItemContent::Parts(vec![ContentPart {
+            input_audio: None,
             part_type: "output_text".into(),
             text: Some("The answer is 4.".into()),
             image_url: None,
@@ -2628,7 +2674,10 @@ mod tests {
             });
             let body = build_chat_request(&req, true).unwrap();
             assert_eq!(body["reasoning_effort"], "max");
-            assert_eq!(build_chat_request(&req, false).unwrap()["reasoning_effort"], effort);
+            assert_eq!(
+                build_chat_request(&req, false).unwrap()["reasoning_effort"],
+                effort
+            );
         }
     }
 

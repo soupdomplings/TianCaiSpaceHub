@@ -93,6 +93,14 @@ fn model_for_id(
     let first = routes.next();
     let provider = first.map(|(p, _)| p);
     let upstream = first.map_or(id, |(_, target)| target);
+    // A public name can be served by several routes. Media requests are routed
+    // only to enabled sources that allow them; plain text retains normal routing.
+    let multimodal = access.is_some() && provider.is_some_and(|p| p.has_model_input_switch());
+    let allow_media = multimodal
+        && first
+            .into_iter()
+            .chain(routes.clone())
+            .any(|(p, target)| p.has_model_input_switch() && p.allows_multimodal(target));
     // An alias may fail over between providers. Persistent requires native Responses
     // on every matching route, and cannot be granted by a display name or preset.
     let persistent = capabilities::is_persistent_model(upstream)
@@ -140,7 +148,7 @@ fn model_for_id(
             let value = value.max(object["context_window"].as_u64().unwrap_or(32768));
             object.insert("max_context_window".to_string(), json!(value));
         }
-        if let Some(value) = profile.supports_images {
+        if !multimodal && let Some(value) = profile.supports_images {
             let mut modalities = vec!["text"];
             if value {
                 modalities.push("image");
@@ -185,6 +193,12 @@ fn model_for_id(
                 object.insert("default_reasoning_level".to_string(), json!("medium"));
             }
         }
+    }
+    if allow_media {
+        object.insert("input_modalities".into(), json!(["text", "image", "audio"]));
+    } else if multimodal {
+        object.insert("input_modalities".into(), json!(["text"]));
+        object.insert("supports_image_detail_original".into(), Value::Bool(false));
     }
     if access.is_some()
         && provider.is_some_and(|p| {
@@ -475,6 +489,51 @@ mod tests {
 
         let response = configured_models_response(&config);
         assert!(response["models"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn desktop_multimodal_follows_upstream_and_only_changes_input_capabilities() {
+        let mut cfg = config(&["vision", "MiniMax-M4", "MiniMax-M3"]);
+        let provider: ProviderConfig = toml::from_str(
+            r#"
+            name = "MiniMax"
+            models = ["MiniMax-M4", "MiniMax-M3"]
+            [modelAliases]
+            vision = "MiniMax-M4"
+        "#,
+        )
+        .unwrap();
+        assert!(
+            !toml::to_string(&provider)
+                .unwrap()
+                .contains("textOnlyModels")
+        );
+        cfg.providers.push(provider);
+        let settings = ContextSettings::default();
+        let catalog = |config: &AiGatewayConfig| response_with_etag(config, Some(&settings));
+        let (mut before, old) = catalog(&cfg);
+        for model in before["models"].as_array().unwrap() {
+            assert_eq!(model["input_modalities"], json!(["text", "image", "audio"]));
+            assert_eq!(model["supports_image_detail_original"], false);
+        }
+        cfg.providers[0]
+            .text_only_models
+            .insert("MiniMax-M4".into());
+        let cfg: AiGatewayConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        let (after, new) = catalog(&cfg);
+        assert_ne!(old, new);
+        for i in [0, 1] {
+            before["models"][i]["input_modalities"] = json!(["text"]);
+        }
+        assert_eq!(before, after);
+        let mut other = cfg.providers[0].clone();
+        other.name = "another".into();
+        other.text_only_models.clear();
+        let mut cfg = cfg;
+        cfg.providers.push(other);
+        assert_eq!(catalog(&cfg).1, old);
+        cfg.providers[1].enabled = false;
+        assert_eq!(catalog(&cfg).1, new);
     }
 
     #[test]

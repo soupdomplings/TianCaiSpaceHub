@@ -23,6 +23,7 @@ use std::{
 };
 use wxdragon::{prelude::*, timer::Timer};
 mod finance;
+mod network;
 mod organization;
 mod payment;
 type Slot = Arc<Mutex<Option<(u64, Result<(Value, Value, String), String>)>>>;
@@ -32,6 +33,7 @@ pub(super) struct SquadPage {
     page: Panel,
     book: wxdragon::widgets::SimpleBook,
     inline_login: InlineLogin,
+    network: network::Indicator,
     browser_login: BrowserLogin,
     restore: super::squad_browser::SessionRestore,
     builtin: Rc<Cell<bool>>,
@@ -115,8 +117,15 @@ impl SquadPage {
         root_column.add(&book, 1, SizerFlag::Expand, 0);
         root.set_sizer(root_column, true);
         shell.register(PageId::Squad, &root);
+        let network = network::Indicator::new([
+            workspace.network_dot,
+            browser_login.network_dot,
+            inline_login.network_dot,
+            restore.network_dot,
+        ]);
         let ui = Self {
             page: root,
+            network,
             book,
             inline_login,
             browser_login,
@@ -350,14 +359,18 @@ impl SquadPage {
         let timer = Timer::new(&page);
         let u = ui.clone();
         timer.on_tick(move |_| {
+            if u.active.get() && u.page.is_shown() {
+                u.network.tick(&u.api);
+            }
             u.browser_tick();
             u.inline_tick();
-            if let Some(session) = u.inline_login.take_session() {
+            if let Some(session) = u.inline_login.poll_login() {
                 u.inline_login.submitting();
                 u.load_inner(Some(session), false);
             }
             let result = u.pending.lock().ok().and_then(|mut s| s.take());
             if let Some((serial, result)) = result {
+                u.network.refresh();
                 if serial != u.serial.get() {
                     return;
                 }
@@ -462,15 +475,17 @@ impl SquadPage {
             .ok()
             .and_then(|mut value| value.take());
         if let Some((serial, kind, result)) = outcome {
+            self.network.refresh();
             if serial != self.browser_serial.get() {
                 return;
             }
             self.browser_busy.set(false);
             self.browser_login.start.enable(true);
             match result {
-                Ok(data)
+                Ok(mut data)
                     if kind == "capability" || kind == "start" && data["state"] != "pending" =>
                 {
+                    self.inline_login.set_frontend(&mut data);
                     self.browser_waiting.set(false);
                     self.browser_login.capability(&data);
                 }
@@ -547,6 +562,7 @@ impl SquadPage {
         self.active.set(active);
         if let Some(timer) = self.timer.borrow().as_ref() {
             if active {
+                self.network.refresh();
                 timer.start(120, false);
                 self.load();
             } else {
@@ -634,6 +650,7 @@ impl SquadPage {
     fn inline_tick(&self) {
         let result = self.inline_pending.lock().ok().and_then(|mut s| s.take());
         if let Some((serial, kind, title, result)) = result {
+            self.network.refresh();
             self.inline_loading.finish();
             self.inline_busy.set(false);
             self.inline_controls(true);

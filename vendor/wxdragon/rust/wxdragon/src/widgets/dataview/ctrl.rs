@@ -193,6 +193,21 @@ impl DataViewCtrl {
         unsafe { ffi::wxd_DataViewCtrl_AppendColumn(self.dvc_ptr(), column.as_raw()) }
     }
 
+    /// Append a fixed-width boolean switch. Activation writes to the actual model item.
+    pub fn append_switch_column(&self, label: &str, column: u32, width: i32, on: Colour, off: Colour) -> bool {
+        let title = std::ffi::CString::new(label).unwrap_or_default();
+        unsafe {
+            ffi::wxd_DataViewCtrl_AppendSwitchColumn(
+                self.dvc_ptr(), title.as_ptr(), column, width, &on.to_raw(), &off.to_raw(),
+            )
+        }
+    }
+
+    /// Set a column width in pixels, ignoring unchanged sizes.
+    pub fn set_column_width(&self, column: u32, width: i32) {
+        unsafe { ffi::wxd_DataViewCtrl_SetColumnWidth(self.dvc_ptr(), column, width) }
+    }
+
     /// Prepends a column to the control.
     ///
     /// # Returns

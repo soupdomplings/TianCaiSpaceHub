@@ -18,6 +18,9 @@ use std::{
 };
 use wxdragon::{dc::GraphicsDC, prelude::*, widgets::SimpleBook};
 
+#[cfg(windows)]
+mod history;
+
 #[derive(Clone)]
 pub(in crate::gui) struct Management(Rc<View>);
 
@@ -58,6 +61,8 @@ impl Handoff {
 struct Row {
     name: StaticText,
     version: StaticText,
+    #[cfg(windows)]
+    history: Option<Button>,
     status: StaticText,
     detail: StaticText,
     command: Button,
@@ -143,7 +148,13 @@ impl Management {
                     page.from_dip(72),
                 );
             }
-            rows.push(Row::new(&group, &list, title, index));
+            rows.push(Row::new(
+                &group,
+                &list,
+                title,
+                index,
+                !dependencies && cfg!(windows) && index == 0,
+            ));
         }
         group.set_sizer(list, false);
         body.add(&group, 0, SizerFlag::Expand, 0);
@@ -197,6 +208,11 @@ impl Management {
         check.on_click(move |_| click.start(true, None));
         let pick = ui.clone();
         import.on_click(move |_| pick.pick());
+        #[cfg(windows)]
+        if let Some(button) = ui.0.rows[0].history {
+            let click = ui.clone();
+            button.on_click(move |_| click.history());
+        }
         for (index, row) in ui.0.rows.iter().enumerate() {
             let click = ui.clone();
             row.command.on_click(move |_| click.act(index, None));
@@ -228,6 +244,10 @@ impl Management {
         let v = &self.0;
         v.check.enable(!busy);
         v.import.enable(!busy);
+        #[cfg(windows)]
+        if let Some(button) = v.rows[0].history {
+            button.enable(!busy);
+        }
         for row in &v.rows {
             row.command.enable(!busy);
         }
@@ -356,8 +376,14 @@ impl Management {
                 return;
             }
         }
-        self.busy(true);
         let job = Job::prepare(index, action, local, v.host.arch, &row.report.borrow());
+        self.begin(job);
+    }
+
+    fn begin(&self, job: Job) {
+        let v = &self.0;
+        let row = &v.rows[job.row];
+        self.busy(true);
         row.message
             .replace(Some((job.progress.message(), Tone::Normal)));
         v.job.replace(Some(job));
@@ -651,8 +677,34 @@ impl Management {
             let status = row.status.get_best_size().width;
             let compact = width < v.page.from_dip(420)
                 || status + row.version.get_best_size().width > available;
-            row.version.show(!compact && !report.version.is_empty());
-            row.status.show(status <= available);
+            #[cfg(windows)]
+            let history = row.history.filter(|button| {
+                button.show(!report.version.is_empty());
+                !report.version.is_empty()
+            });
+            #[cfg(not(windows))]
+            let history: Option<Button> = None;
+            let (compact, history_size) = if let Some(button) = history {
+                let title = format!("{}  ▾", report.version);
+                let compact =
+                    button.get_text_extent(&title).width + v.page.from_dip(32) > available;
+                let text = if compact { "回退" } else { &title };
+                let size = Size::new(
+                    button.get_text_extent(text).width + v.page.from_dip(32),
+                    v.page.from_dip(28),
+                );
+                if button.get_label() != text {
+                    button.set_label(text);
+                    button.set_name(&format!("ChatGPT {} · 选择历史版本回退", report.version));
+                    button.set_min_size(size);
+                }
+                (compact, size)
+            } else {
+                (compact, Size::new(0, 0))
+            };
+            row.version
+                .show(history.is_none() && !compact && !report.version.is_empty());
+            row.status.show(status + history_size.width <= available);
             let note = row.message.borrow();
             let mut parts = Vec::new();
             if compact && !report.version.is_empty() {
@@ -705,6 +757,7 @@ impl Management {
                 .get_best_size()
                 .height
                 .max(row.status.get_best_size().height)
+                .max(history_size.height)
                 .max(if row.command.is_shown() {
                     row.command.get_min_size().height
                 } else {
@@ -721,7 +774,7 @@ impl Management {
 }
 
 impl Row {
-    fn new(group: &Panel, list: &BoxSizer, title: &str, index: usize) -> Self {
+    fn new(group: &Panel, list: &BoxSizer, title: &str, index: usize, _has_history: bool) -> Self {
         let t = theme::theme();
         let line = BoxSizer::builder(Orientation::Horizontal).build();
         let mark = Panel::builder(group).build();
@@ -768,6 +821,18 @@ impl Row {
             group.from_dip(10),
         );
         top.add(&version, 0, SizerFlag::AlignCenterVertical, 0);
+        #[cfg(windows)]
+        let history = _has_history.then(|| {
+            let button = Button::builder(group)
+                .with_kind(ButtonKind::Ghost)
+                .with_size(Size::new(72, 28))
+                .build();
+            button.set_foreground_color(t.accent);
+            button.set_tooltip("查看历史版本并回退 ChatGPT 桌面版");
+            button.hide();
+            top.add(&button, 0, SizerFlag::AlignCenterVertical, 0);
+            button
+        });
         top.add_stretch_spacer(1);
         top.add(&status, 0, SizerFlag::AlignCenterVertical, 0);
         top.add(
@@ -794,6 +859,8 @@ impl Row {
         Self {
             name,
             version,
+            #[cfg(windows)]
+            history,
             status,
             detail,
             command,
@@ -928,7 +995,15 @@ fn native_client_management_fits_narrow_windows_and_restores_launch() {
                     <= header.panel.get_size().height
             );
             let first = &ui.0.rows[0];
-            if first.version.is_shown() {
+            if let Some(button) = first.history {
+                assert!(button.is_shown() && button.is_enabled());
+                assert!(button.get_label().contains("26.101.2401"));
+                assert!(!first.version.is_shown());
+                assert!(
+                    button.get_position().x + button.get_size().width
+                        <= first.command.get_position().x
+                );
+            } else if first.version.is_shown() {
                 assert!(
                     first.status.get_position().x
                         >= first.version.get_position().x + first.version.get_size().width
@@ -1000,6 +1075,29 @@ fn native_client_management_fits_narrow_windows_and_restores_launch() {
                 assert_eq!(first.version.get_label(), "26.109.3000");
                 assert_eq!(first.status.get_label(), "已更新");
                 capture(&panel, "clients-store-installed");
+                history::review(&ui.0.page);
+                first.apply(Report::update(
+                    "26.1215.2850.0",
+                    "26.1215.5372.0",
+                    "Microsoft Store · 当前用户",
+                ));
+                ui.reflow();
+                capture(&panel, "clients-history-entry");
+                frame.set_size(visual::dip_size(&frame, 500, 445));
+                frame.layout();
+                panel.layout();
+                ui.reflow();
+                let history = first.history.unwrap();
+                assert!(
+                    history.is_shown()
+                        && history.get_position().x + history.get_size().width
+                            <= first.command.get_position().x
+                );
+                assert!(
+                    history.get_label().contains("26.1215.2850.0")
+                        || first.detail.get_label().contains("26.1215.2850.0")
+                );
+                capture(&panel, "clients-history-narrow");
                 assert_eq!(ui.0.rows[1].command.get_label(), "安装");
                 let cli = &ui.0.rows[1];
                 cli.message.replace(Some((

@@ -1,5 +1,9 @@
 # Hub 网页导入（Windows / macOS）
 
+## 主站连接（V1.1.4）
+
+[导入客户端](../src/external_import/client.rs)通过 [Hub 公共网络层](../src/outbound_http.rs)使用[主站双入口解析](customizations/tiancai-squad-account.md#主站双入口解析v114)。仅完整主站域名生效。创建、兑换票据及模型发现保留原 URL 与禁止重定向规则，连接失败时可尝试下一个地址，发出兑换后不因响应异常重新提交。独立模型域名和其他导入站点不套用主站 IP。无需迁移已保存的渠道；回退网络层即可恢复系统解析。验证见 [V1.1.4](releases/v1.1.4.md)。
+
 ## 当前普通 Codex 导入
 
 Windows 的同源分批导入与重复添加验收步骤见 [V1.0.36 测试清单](releases/v1.0.36.md)。
