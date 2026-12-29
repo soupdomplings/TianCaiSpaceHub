@@ -26,3 +26,16 @@ Windows 和 macOS 上，Hub 默认使用主站的 DNS 分配。若解析失败�
 - 只有 Windows 实际注册的版本与所选版本完全一致，Hub 才显示「已回退」。回退不恢复聊天记录或配置。Microsoft Store 之后仍可能自动更新。需要恢复新版可点「检查更新 → 更新」。
 
 此功能适用于 Windows 上包含 Codex 的 ChatGPT 桌面版，不适用于 ChatGPT Classic 或独立 Codex CLI。[使用说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.5/docs/customizations/client-management.md#windows-桌面版回退) · [测试与交付](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.5/docs/releases/v1.1.2.md)
+
+## 下载安装
+
+| 系统 | 下载 v1.1.5 |
+| --- | --- |
+| Windows x64 | [MSI 安装版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.5/TianCaiSpaceHub-v1.1.5-windows-x64.msi) · [ZIP 便携版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.5/TianCaiSpaceHub-v1.1.5-windows-x64.zip) |
+| macOS（Apple 芯片与 Intel） | [通用 DMG](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.5/TianCaiSpaceHub-v1.1.5-macos-universal.dmg) |
+| 银河麒麟桌面 V10（试用） | [amd64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.5/TianCaiSpaceHub-1.1.5-Kylin-V10-amd64.deb) · [arm64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.5/TianCaiSpaceHub-1.1.5-Kylin-V10-arm64.deb) |
+| 统信桌面 UOS V20（试用） | [amd64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.5/TianCaiSpaceHub-1.1.5-UOS-V20-amd64.deb) · [arm64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.1.5/TianCaiSpaceHub-1.1.5-UOS-V20-arm64.deb) |
+
+Windows 和 macOS 可在 Hub「帮助 → 版本与维护 → 检查更新」获取新版。请在升级前备份需要保留的历史日志，尤其是本机用量统计所用的请求记录。
+
+银河麒麟 V10 和统信 UOS V20 请选择对应系统及架构的 DEB。可使用 `dpkg --print-architecture` 核对架构，校验文件位于下方 Assets。[选包和安装说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.1.5/docs/customizations/kylin-uos.md)

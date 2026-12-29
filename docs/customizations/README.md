@@ -1,5 +1,7 @@
 # 二开功能总表
 
+[V1.1.5 正式版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.5)已整合 V1.1.2 至 V1.1.4 的三个本地测试批次。[下载、校验值与发布核验](../releases/v1.1.5.md#正式发布)。
+
 V1.1.5 · TC-007 / TC-016 / TC-019。[设置 → 日志管理](../ai-gateway-request-log-detail-patch.zh-CN.md#分开管理两类日志v115)把请求和运行日志分为两行，默认各保留 3 天，可分别设置天数、MB 或关闭。合计仅展示，移除请求日志页的清理控件。[小分队网络圆点](tiancai-squad-account.md#主站网络状态圆点v115)显示实际主站连接状态，悬停显示脱敏地址和解析信息。[验证与交付](../releases/v1.1.5.md)。
 
 V1.1.4 · TC-006 / TC-009 / TC-019 · [小分队主站双入口解析](tiancai-squad-account.md#主站双入口解析v114)。Windows 和 macOS 的[公共 HTTP 客户端](../../src/outbound_http.rs)默认按主站 DNS 结果连接，解析异常时使用[两个备用地址](../../src/outbound_http/site_dns.rs)。Windows 内置登录和付款窗口可复用最近连通的主站入口。[本地测试批次](../releases/v1.1.4.md)。

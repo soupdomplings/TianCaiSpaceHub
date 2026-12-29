@@ -1,6 +1,6 @@
 # TianCaiSpaceHub 文档总入口
 
-[V1.1.5 版本记录](releases/v1.1.5.md) · [请求日志与运行日志分别清理](ai-gateway-request-log-detail-patch.zh-CN.md#分开管理两类日志v115) · [小分队主站网络状态圆点](customizations/tiancai-squad-account.md#主站网络状态圆点v115)
+[V1.1.5 已正式发布](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.5) · [下载和校验值](releases/v1.1.5.md#正式发布) · [请求日志与运行日志分别清理](ai-gateway-request-log-detail-patch.zh-CN.md#分开管理两类日志v115) · [小分队主站网络状态圆点](customizations/tiancai-squad-account.md#主站网络状态圆点v115)
 
 [V1.1.4 本地测试批次](releases/v1.1.4.md) · [小分队主站的双入口解析](customizations/tiancai-squad-account.md#主站双入口解析v114)
 

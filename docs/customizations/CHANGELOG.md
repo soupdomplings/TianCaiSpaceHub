@@ -1,20 +1,20 @@
 # 二开变更记录
 
-## V1.1.5 · 两类日志独立清理与主站网络状态
+## V1.1.5 · 已正式发布 · 两类日志独立清理与主站网络状态
 
-用户已确认 Windows 测试版可交付。V1.1.2 至 V1.1.4 均为本地测试批次，累计改动随 V1.1.5 一并交付。
+用户已确认 Windows 测试版可交付。V1.1.2 至 V1.1.4 均为本地测试批次，累计改动随 [V1.1.5](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.5) 一并发布。已设为 Latest，Windows、macOS、麒麟及统信的[下载和更新清单核验](../releases/v1.1.5.md#正式发布)通过。
 
 TC-007 / TC-016 / TC-019。在[设置](../development/desktop-visual-system.md#v115--日志管理)分别配置请求日志和运行日志，默认各保留 3 天，支持独立的天数、大小或关闭。两类占用单列并显示合计，各自超限才清自己的数据。移除请求日志页的自动清理和两个手动删除按钮。[日志范围与升级](../ai-gateway-request-log-detail-patch.zh-CN.md#分开管理两类日志v115)。[天才小分队](tiancai-squad-account.md#主站网络状态圆点v115)按实际主站请求区分正常、备用、失败和未确认；状态接口与悬停隐藏 IPv4 后两段、IPv6 后四组。[验证与交付](../releases/v1.1.5.md)。
 
-## V1.1.4 · 未发布 · 小分队主站双入口解析
+## V1.1.4 · 随 V1.1.5 发布 · 小分队主站双入口解析
 
 TC-006 / TC-009 / TC-019。主站 DNS 超时、失败或为空时，[Hub 出站连接](tiancai-squad-account.md#主站双入口解析v114)使用两个内置地址。正常解析仍优先，Windows 内置登录首屏可切换入口，付款窗口不重新提交。保持原域名、证书验证、代理和[单次票据兑换](../hub-external-import.md#主站连接v114)。[测试与交付](../releases/v1.1.4.md)。
 
-## V1.1.3 · 未发布 · 厂商模型多模态输入
+## V1.1.3 · 随 V1.1.5 发布 · 厂商模型多模态输入
 
 TC-006 / TC-007。解决未识别型号（如 MiniMax-M4）在 ChatGPT / Codex 桌面目录被限制为文字的问题。[厂商模型列表](../dynamic-codex-models.zh-CN.md#厂商模型的多模态输入v113)可逐行关闭多模态，默认声明文字、图片和音频。重新获取保留同一上游 ID 的选择；媒体请求避开关闭的普通渠道，Chat Completions 转换保留音频。包含前批 Windows 回退功能。[本批测试与交付](../releases/v1.1.3.md)。
 
-## V1.1.2 · 未发布 · Windows 桌面版回退
+## V1.1.2 · 随 V1.1.5 发布 · Windows 桌面版回退
 
 TC-030。在客户端管理点击 ChatGPT 版本号，选定旧版后[下载并回退](client-management.md#windows-桌面版回退)。版本列表按需读取微软 GitHub WinGet 仓库，仅从 OpenAI 下载对应架构的原版 MSIX。校验摘要、签名、包身份和版本后原位安装，必须复查到指定版本才报告成功。普通更新仍使用商店，普通本地导入仍拒绝降级。[源码基线与离线检查](../releases/v1.1.2.md)。实际安装与回退待用户验收。
 
