@@ -1,4 +1,4 @@
-use super::controls::{Button, Choice, TextCtrl};
+use super::controls::{Button, ButtonKind, Choice, TextCtrl};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -60,8 +60,8 @@ pub(super) struct WorkBuddyTab {
     context_window: TextCtrl,
     text: GuiText,
     save_button: Button,
-    delete_button: Button,
     restore_button: Button,
+    restore_card: Option<Panel>,
     reload_button: Button,
     start_button: Button,
     status: StaticText,
@@ -84,6 +84,14 @@ struct WorkBuddyDraft {
 struct WorkBuddySelection {
     status: Option<WorkBuddyConfigStatus>,
     fresh: bool,
+}
+
+impl WorkBuddySelection {
+    fn editable(&self) -> Option<&WorkBuddyConfigStatus> {
+        self.status
+            .as_ref()
+            .filter(|status| self.fresh && !status.revision.is_empty() && status.error.is_none())
+    }
 }
 
 #[derive(Debug)]
@@ -234,36 +242,60 @@ pub(super) fn create_with_settings(
             .with_label(tr(text, "重新读取", "Reload"))
             .build()
     });
-    let restore_button = Button::builder(maintenance)
+    let restore_card = settings.map(|host| {
+        let card = Panel::builder(host).build();
+        super::controls::paint_surface_with_border(card, 16, || Some(theme::theme().divider));
+        card.hide();
+        host.get_sizer().unwrap().add(
+            &card,
+            0,
+            SizerFlag::Expand | SizerFlag::Bottom,
+            host.from_dip(16),
+        );
+        card
+    });
+    let restore_button = Button::builder(restore_card.as_ref().unwrap_or(&page))
         .with_label(tr(text, "恢复配置", "Restore configuration"))
-        .with_kind(super::controls::ButtonKind::Ghost)
+        .with_kind(ButtonKind::Secondary)
         .build();
+    restore_button.set_name("workbuddy-restore");
     restore_button.hide();
-    let save_button = Button::builder(&page)
-        .with_label(tr(text, "保存模型", "Save model"))
-        .build();
-    let delete_button = Button::builder(&page)
-        .with_label(tr(text, "移除模型", "Remove model"))
-        .with_kind(super::controls::ButtonKind::Ghost)
-        .build();
-    let utilities = BoxSizer::builder(Orientation::Vertical).build();
-    let maintenance_buttons = if header_actions.is_some() {
-        vec![&restore_button]
+    if let Some(card) = restore_card {
+        let row = BoxSizer::builder(Orientation::Horizontal).build();
+        let label = StaticText::builder(&card)
+            .with_label(tr(
+                text,
+                "WorkBuddy 配置备份",
+                "WorkBuddy configuration backup",
+            ))
+            .build();
+        label.set_foreground_color(theme::theme().ink_primary);
+        row.add(
+            &label,
+            1,
+            SizerFlag::AlignCenterVertical | SizerFlag::Left,
+            card.from_dip(20),
+        );
+        row.add(
+            &restore_button,
+            0,
+            SizerFlag::AlignCenterVertical | SizerFlag::Right,
+            card.from_dip(20),
+        );
+        card.set_min_size(Size::new(0, card.from_dip(58)));
+        card.set_sizer(row, false);
     } else {
-        vec![&start_button, &reload_button, &restore_button]
-    };
-    for button in maintenance_buttons {
-        utilities.add(button, 0, SizerFlag::Left | SizerFlag::Top, 18);
-    }
-    if let Some(host) = settings {
-        if let Some(s) = host.get_sizer() {
-            s.add_sizer(&utilities, 0, SizerFlag::Expand, 0);
+        let utilities = BoxSizer::builder(Orientation::Horizontal).build();
+        for button in [start_button, reload_button, restore_button] {
+            utilities.add(&button, 0, SizerFlag::Left, page.from_dip(12));
         }
-    } else {
         root.add_sizer(&utilities, 0, SizerFlag::Expand, 0);
     }
+    let save_button = Button::builder(&page)
+        .with_label(tr(text, "保存模型", "Save model"))
+        .with_kind(ButtonKind::Primary)
+        .build();
     actions.add_stretch_spacer(1);
-    actions.add(&delete_button, 0, SizerFlag::Right, page.from_dip(8));
     actions.add(&save_button, 0, SizerFlag::default(), 0);
     root.add_sizer(
         &actions,
@@ -286,8 +318,8 @@ pub(super) fn create_with_settings(
         context_window,
         text,
         save_button,
-        delete_button,
         restore_button,
+        restore_card,
         reload_button,
         start_button,
         status,
@@ -453,34 +485,19 @@ pub(super) fn bind_actions(
     let delete_api = api.clone();
     let delete_tx = gui_tx.clone();
     let delete_frame = *frame;
-    tab.delete_button.on_click(move |_| {
-        if is_draft(&delete_tab) {
-            delete_tab.draft.borrow_mut().take();
-            let current = delete_tab.selection.borrow().status.clone();
-            if let Some(mut status) = current {
-                let id = status.entries.first().map(|e| e.entry_id.clone());
-                select_status_entry(&mut status, id.as_deref());
-                apply_status(&delete_tab, status);
-            }
-            return;
-        }
-        let Some(entry_id) = selected_entry_id(&delete_tab) else {
+    tab.entry.on_remove(move |index| {
+        let Some(request) = remove_row(&delete_tab, index, |name, source| {
+            super::model_list::confirm_model_removal(&delete_frame, text, "WorkBuddy", name, source)
+        }) else {
             return;
         };
-        let revision = match current_revision(&delete_tab) {
-            Ok(revision) => revision,
-            Err(error) => {
-                show_error(&delete_frame, &error);
-                return;
-            }
-        };
-        if !begin_action(&delete_tab, tr(text, "正在删除模型…", "Deleting model…")) {
+        if !begin_action(&delete_tab, tr(text, "正在移除模型…", "Removing model…")) {
             return;
         }
         let api = delete_api.clone();
         let tx = delete_tx.clone();
         thread::spawn(move || {
-            let result = api.delete_workbuddy_config(&WorkBuddyEntryRequest { entry_id, revision });
+            let result = api.delete_workbuddy_config(&request);
             let _ = tx.send(super::GuiMessage::WorkBuddy(WorkBuddyActionResult::Delete(
                 result,
             )));
@@ -547,13 +564,13 @@ pub(super) fn apply_result(
             );
         }
         WorkBuddyActionResult::Delete(Ok(status)) => {
-            apply_status(tab, status);
+            apply_removal(tab, status);
             show_info(
                 frame,
                 tr(
                     text,
-                    "所选模型已删除，可撤销上次操作。",
-                    "Selected model deleted. You can undo this operation.",
+                    "模型已移除，可恢复上次配置。",
+                    "Model removed. You can restore the previous configuration.",
                 ),
             );
         }
@@ -1056,6 +1073,85 @@ fn select_status_entry(status: &mut WorkBuddyConfigStatus, selected: Option<&str
     });
 }
 
+fn remove_row(
+    tab: &WorkBuddyTab,
+    index: u32,
+    confirm: impl FnOnce(&str, Option<&str>) -> bool,
+) -> Option<WorkBuddyEntryRequest> {
+    if tab.in_flight.load(Ordering::SeqCst) {
+        return None;
+    }
+    let selection = tab.selection.borrow();
+    let status = selection.editable()?;
+    let index = index as usize;
+    let Some(entry) = status.entries.get(index) else {
+        if index != status.entries.len() || tab.draft.borrow_mut().take().is_none() {
+            return None;
+        }
+        if status.selected_entry_id.is_some() {
+            update_rows(tab, status);
+        } else {
+            let mut status = status.clone();
+            drop(selection);
+            status.selected_entry_id = status.entries.first().map(|e| e.entry_id.clone());
+            apply_status(tab, status);
+        }
+        return None;
+    };
+    let request = WorkBuddyEntryRequest {
+        entry_id: entry.entry_id.clone(),
+        revision: status.revision.clone(),
+    };
+    let name = entry.model.provider_model.clone();
+    let source = entry.source_provider.clone();
+    drop(selection);
+    // A refresh can finish inside the modal confirmation. Never retarget by index.
+    if !confirm(&name, source.as_deref()) || tab.in_flight.load(Ordering::SeqCst) {
+        return None;
+    }
+    let selection = tab.selection.borrow();
+    let current = selection.editable()?;
+    (current.revision == request.revision
+        && current.entries.get(index)?.entry_id == request.entry_id)
+        .then_some(request)
+}
+
+fn apply_removal(tab: &WorkBuddyTab, mut status: WorkBuddyConfigStatus) {
+    let selection = tab.selection.borrow();
+    let Some(previous) = &selection.status else {
+        drop(selection);
+        return apply_status(tab, status);
+    };
+    if let Some(draft) = tab.draft.borrow_mut().as_mut()
+        && draft.revision == previous.revision
+    {
+        draft.revision = status.revision.clone();
+    }
+    select_status_entry(&mut status, previous.selected_entry_id.as_deref());
+    if previous.selected_entry_id.is_some() && status.selected_entry_id.is_none() {
+        let index = tab.entry.get_selection().unwrap_or(0) as usize;
+        status.selected_entry_id = status
+            .entries
+            .get(index)
+            .or_else(|| status.entries.last())
+            .map(|e| e.entry_id.clone());
+        drop(selection);
+        return apply_status(tab, status);
+    }
+    // Only the list changed. Preserve the live editor, including partial input.
+    if let Some((_, revision)) = tab.editor_base.borrow_mut().as_mut()
+        && *revision == previous.revision
+    {
+        *revision = status.revision.clone();
+    }
+    drop(selection);
+    update_rows(tab, &status);
+    *tab.selection.borrow_mut() = WorkBuddySelection {
+        fresh: !status.revision.is_empty(),
+        status: Some(status),
+    };
+}
+
 fn selected_entry_id(tab: &WorkBuddyTab) -> Option<String> {
     tab.selection
         .borrow()
@@ -1163,12 +1259,7 @@ fn update_controls(tab: &WorkBuddyTab) {
             .status
             .as_ref()
             .is_some_and(|status| !status.revision.is_empty());
-    let editable = fresh
-        && !busy
-        && selection
-            .status
-            .as_ref()
-            .is_some_and(|status| status.error.is_none());
+    let editable = !busy && selection.editable().is_some();
     let provider = tab
         .provider
         .get_selection()
@@ -1194,31 +1285,17 @@ fn update_controls(tab: &WorkBuddyTab) {
     tab.default_effort.enable(editable && provider.is_some());
     tab.context_window.enable(editable && provider.is_some());
     tab.save_button.enable(editable && model_valid);
-    tab.delete_button.enable(
-        editable
-            && (selection
-                .status
-                .as_ref()
-                .is_some_and(|status| status.selected_entry_id.is_some())
-                || tab.draft.borrow().is_some()),
-    );
-    tab.delete_button.set_label(if is_draft(tab) {
-        "放弃新建"
-    } else {
-        "移除模型"
-    });
     // A legacy backup may still recover a malformed current file; the daemon
     // performs the corresponding backup and revision validation.
-    tab.restore_button.enable(
-        fresh
-            && !busy
-            && selection
-                .status
-                .as_ref()
-                .is_some_and(|status| status.backup_exists),
-    );
-    tab.restore_button
-        .show(selection.status.as_ref().is_some_and(|s| s.backup_exists));
+    let has_backup = selection.status.as_ref().is_some_and(|s| s.backup_exists);
+    tab.restore_button.enable(fresh && !busy && has_backup);
+    if tab.restore_button.is_shown() != has_backup {
+        tab.restore_button.show(has_backup);
+        if let Some(card) = tab.restore_card {
+            card.show(has_backup);
+            super::client_header::relayout_settings(card);
+        }
+    }
     for choice in [&tab.provider, &tab.protocol, &tab.default_effort] {
         connection_field_theme(choice, choice.is_enabled());
     }
@@ -1226,9 +1303,7 @@ fn update_controls(tab: &WorkBuddyTab) {
     connection_field_theme(&tab.context_window, tab.context_window.is_enabled());
 }
 
-fn apply_status(tab: &WorkBuddyTab, mut status: WorkBuddyConfigStatus) {
-    let selected_id = status.selected_entry_id.clone();
-    select_status_entry(&mut status, selected_id.as_deref());
+fn update_rows(tab: &WorkBuddyTab, status: &WorkBuddyConfigStatus) -> Option<usize> {
     let mut labels = status
         .entries
         .iter()
@@ -1248,6 +1323,14 @@ fn apply_status(tab: &WorkBuddyTab, mut status: WorkBuddyConfigStatus) {
         labels.push("新建模型".into());
     }
     tab.entry.replace(&labels);
+    for index in 0..labels.len() {
+        let action = if index == status.entries.len() {
+            tr(tab.text, "放弃新建", "Discard draft")
+        } else {
+            tr(tab.text, "移除模型", "Remove model")
+        };
+        tab.entry.set_remove_action(index as u32, Some(action));
+    }
     let selected = status.selected_entry_id.as_ref().and_then(|id| {
         status
             .entries
@@ -1258,6 +1341,13 @@ fn apply_status(tab: &WorkBuddyTab, mut status: WorkBuddyConfigStatus) {
         selected.unwrap_or(status.entries.len()) as u32,
         selected.is_some() || tab.draft.borrow().is_some(),
     );
+    selected
+}
+
+fn apply_status(tab: &WorkBuddyTab, mut status: WorkBuddyConfigStatus) {
+    let selected_id = status.selected_entry_id.clone();
+    select_status_entry(&mut status, selected_id.as_deref());
+    let selected = update_rows(tab, &status);
     let mut model = if status.selected_entry_id.is_none() {
         tab.draft
             .borrow()
@@ -1470,6 +1560,49 @@ pub(super) fn review_inline_draft(
         revision: "original-revision".into(),
         error: None,
     };
+    // Click a saved row while the draft is selected. No backend or prompt runs.
+    let removed = Rc::new(RefCell::new(None));
+    let target = removed.clone();
+    let row_tab = tab.clone();
+    tab.entry.on_remove(move |index| {
+        *target.borrow_mut() = remove_row(&row_tab, index, |name, source| {
+            assert_eq!(name, "gpt-6");
+            assert_eq!(source, Some("synthetic-source"));
+            true
+        });
+    });
+    apply_status(&tab, status.clone());
+    begin_model_draft(&tab);
+    tab.provider.set_selection(1);
+    apply_provider_option(&tab, 0);
+    tab.context_window.set_value("350000");
+    let draft_values = editor_values(&tab);
+    assert!(remove_row(&tab, 0, |_, _| false).is_none());
+    assert!(
+        remove_row(&tab, 0, |_, _| {
+            tab.selection.borrow_mut().status.as_mut().unwrap().revision = "changed".into();
+            true
+        })
+        .is_none()
+    );
+    tab.selection.borrow_mut().status.as_mut().unwrap().revision = status.revision.clone();
+    super::native_model_review::click(&tab.entry.review_remove(0));
+    let request = removed.borrow_mut().take().unwrap();
+    assert_eq!(request.entry_id, "saved-entry");
+    assert_eq!(request.revision, status.revision);
+    assert_eq!(tab.entry.get_selection(), Some(1));
+    let mut after = status.clone();
+    after.entries.clear();
+    select_status_entry(&mut after, None);
+    after.revision = "after-removal".into();
+    apply_removal(&tab, after);
+    assert_eq!(tab.entry.get_selection(), Some(0));
+    assert_eq!(editor_values(&tab), draft_values);
+    assert_eq!(build_request(&tab).unwrap().revision, "after-removal");
+    super::native_model_review::click(&tab.entry.review_remove(0));
+    assert!(removed.borrow().is_none());
+    assert!(tab.draft.borrow().is_none());
+    assert_eq!(tab.entry.get_selection(), None);
     apply_status(&tab, status.clone());
     assert_eq!(tab.context_window.get_value(), "128000");
     let original_options = tab.provider_options.borrow().clone();

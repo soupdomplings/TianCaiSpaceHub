@@ -1,5 +1,17 @@
 # AI Gateway 请求日志详情补丁说明
 
+## 当前请求列表（V1.1.11 · R02）
+
+[主窗口](../src/gui.rs)在保存日志策略成功后，仅当[请求浏览器](../src/gui/request_browser.rs)处于活动状态时按当前筛选和页码刷新。离开后停止列表轮询，返回时重新读取。手动查询失败反馈一次，定期刷新失败保留原表与分页，不覆盖日期错误。
+
+删除隐藏的 13 列旧表及专用轮询、结果槽、回调和已无调用的 GUI 列表封装。保留记录开关、详情开关、停用说明、共用数据类型、详情 API 和服务端查询。无配置或表结构迁移；程序回退不会恢复已经清理的日志。临时数据查询和离屏检查见[批次记录](releases/v1.1.11.md)。
+
+## 请求日志日期筛选（S01）
+
+「更多条件」中的日期格式错误或开始日期晚于结束日期时，应用筛选会展开日期栏、聚焦出错字段，并在下方说明仍显示上次筛选结果。起止倒置时聚焦开始日期。列表刷新、翻页、切换列不会覆盖这条说明；修正后应用或重置即可清除。
+
+维护入口：`src/gui/request_view.rs`、`src/gui/request_browser.rs`。沿用原查询和日期校验，回退只涉及视图，无需迁移记录。离屏用例 `request_filter_error_survives_result_refreshes` 使用同一组模拟结果重绘两次；实时刷新和键盘焦点待实机验收。
+
 ## 分开管理两类日志（V1.1.5）
 
 在「设置 → 日志管理」，**请求日志和运行日志默认分别保留最近 3 天**。两行都能选择「按时间」「按大小」或「关闭」。输入正整数天数或 MB，点击一次「保存」即可。合计大小只供查看。例如请求日志保留 14 天、运行日志上限 256 MB：运行日志超限只整理运行文件，不会删除任何请求来腾空间，反过来也一样。1 MB 为 1,048,576 字节。
@@ -75,7 +87,7 @@ WorkBuddy 会以 `tiancaispacehub-…` 标识配置条目。旧版将这个入�
 - GUI 列表两端流式时显示 `Streaming`；仅上游流式显示 `Streaming (Upstream)`；仅客户端流式显示 `Streaming (Client)`；两端非流式显示 `No`。详情摘要改为同时显示 `client_stream` 和 `upstream_stream`，未记录的上游显示 `unknown`。这不代表天工客户端逐字接收 SSE；它继续接收聚合后的完整 Chat JSON。
 - 此字段属于概要，关闭「详细日志」仍记录；关闭整个请求日志功能则不产生日志。后续状态、用量和响应更新使用 `COALESCE` 保留已记录模式，显式 `false` 可覆盖 `true`。
 - 初始化自动为旧库补列，历史数据保持 `null`；未发往上游的失败请求也保持未知。缺少字段的旧 API 响应可继续读取，GUI 沿用原客户端模式显示。覆盖索引升级为 `idx_ai_gateway_request_logs_list_cover_v3`，包含新增字段，避免列表为此额外读取详细 JSON。降级程序忽略新增列，继续读写原字段；其新写入日志不会具有上游模式记录。
-- 关键代码：[落库/迁移与 API](../src/ai_gateway/request_log.rs)、[Responses 出站](../src/ai_gateway/providers/openai_responses.rs)、[Chat 出站](../src/ai_gateway/workbuddy.rs)、[列表](../src/gui/request_logs.rs)、[详情](../src/gui/request_log_detail.rs)。
+- 关键代码：[落库/迁移与 API](../src/ai_gateway/request_log.rs)、[Responses 出站](../src/ai_gateway/providers/openai_responses.rs)、[Chat 出站](../src/ai_gateway/workbuddy.rs)、[列表](../src/gui/request_browser.rs)、[详情](../src/gui/request_log_detail.rs)。
 
 源码已实现，新增隔离内存 SQLite 夹具覆盖重复迁移、客户端字段保留、概要更新不依赖详情、后续状态更新保留和显式 `false`、旧 API 兼容。按用户测试分工未执行夹具、未启动应用、未发真实模型请求；本轮编译和产物状态由 [品牌与交付](customizations/desktop-and-packaging.md#当前交付状态) 单独登记，其他平台与异常场景待用户验收；当时开发未单独升版本，现随 `v0.4.30-3` 汇总发布，历史构建不替代本版 Actions 结果。
 
@@ -243,7 +255,7 @@ src/gui/request_log_detail.rs
 
 ```text
 src/gui.rs
-src/gui/request_logs.rs
+src/gui/request_browser.rs
 src/gui/api.rs
 src/gui/text.rs
 ```

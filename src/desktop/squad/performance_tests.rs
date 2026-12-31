@@ -13,6 +13,8 @@ enum TicketReply {
 }
 #[derive(Default)]
 struct State {
+    delay: std::sync::atomic::AtomicU64,
+    together: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     calls: Mutex<Vec<(String, String)>>,
     fail_keys: AtomicBool,
     hold_resolve: AtomicBool,
@@ -59,6 +61,16 @@ async fn fixture(reply: TicketReply) -> Fixture {
                 calls.push((method.clone(), path.clone()));
                 calls.len()
             };
+            let delay=seen.delay.load(Ordering::SeqCst);
+            if delay>0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            let together=seen.together.lock().unwrap().clone();
+            if let Some(barrier)=together {
+                if barrier.wait().await.is_leader() {
+                    seen.together.lock().unwrap().take();
+                }
+            }
             let auth = request.headers().get("authorization")
                 .and_then(|h| h.to_str().ok()).unwrap_or("").to_string();
             if path == "/api/v1/keys/12/external-import" {
@@ -127,7 +139,7 @@ async fn fixture(reply: TicketReply) -> Fixture {
             let data = match path.as_str() {
                 "/api/v1/settings/public" => json!({"model_plaza_enabled":true}),
                 "/api/v1/auth/me" => json!({"id":7,"username":"Synthetic","balance":call}),
-                "/api/v1/user/organization" => json!({"can_view_organization_billing":true,"allow_personal_balance_fallback":seen.fallback.load(Ordering::SeqCst)}),
+                "/api/v1/user/organization" => json!({"can_manage_organization":true,"can_view_organization_billing":true,"allow_personal_balance_fallback":seen.fallback.load(Ordering::SeqCst)}),
                 "/api/v1/payment/checkout-info" => json!({"subscription_usd_to_cny_rate":7.15,"balance_recharge_multiplier":0.14,"methods":{"alipay":{"available":true,"currency":"CNY"}}}),
                 "/api/v1/keys" => json!({"items":[{"id":12,"name":"合成密钥"}],"read":call}),
                 "/api/v1/usage/dashboard/api-keys-usage" => json!({"stats":{"12":{"api_key_id":12,"today_actual_cost":0.125,"total_actual_cost":3.75}}}),
@@ -598,4 +610,273 @@ async fn fallback_save_only_changes_after_confirmed_success_and_permission_error
         f.count("PUT", "/api/v1/user/organization/personal-fallback"),
         3
     );
+}
+
+#[tokio::test]
+async fn parallel_expired_pages_rotate_once_and_same_page_only_reads_once() {
+    let f = fixture(TicketReply::Valid).await;
+    let mut session = f.squad.session().unwrap().unwrap();
+    session.access_token = "expired".into();
+    session.refresh_token = "synthetic-refresh".into();
+    f.squad.save(&session).unwrap();
+    // All three distinct GETs must reach the server before any can return.
+    *f.state.together.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(3)));
+    let read = |path| f.squad.request("GET", path, vec![], None);
+    let (a, b, c) = tokio::join!(
+        read("/usage"),
+        read("/user/profile"),
+        read("/usage/dashboard/stats")
+    );
+    a.unwrap();
+    b.unwrap();
+    c.unwrap();
+    assert_eq!(f.count("POST", "/api/v1/auth/refresh"), 1);
+    f.squad.invalidate();
+    let (a, b, c) = tokio::join!(read("/usage"), read("/usage"), read("/usage"));
+    assert_eq!(a.unwrap(), b.unwrap());
+    c.unwrap();
+    assert_eq!(f.count("GET", "/api/v1/usage"), 3); // expired, retry, one new read
+}
+
+#[tokio::test]
+async fn preview_uses_one_list_and_one_cost_query_and_rejects_an_old_login() {
+    let f = fixture(TicketReply::Valid).await;
+    let expected = ExpectedAccount {
+        user_id: 7,
+        generation: "generation-one".into(),
+    };
+    let read = |list_first| {
+        f.squad.request_page(
+            "GET",
+            "/keys",
+            vec![],
+            None,
+            Some(&expected),
+            PageOptions {
+                list_first,
+                ..Default::default()
+            },
+        )
+    };
+    let list = read(true).await.unwrap();
+    assert_eq!(list["usagePending"], true);
+    assert!(list["items"][0]["total_actual_cost"].is_null());
+    assert_eq!(f.count("POST", "/api/v1/usage/dashboard/api-keys-usage"), 0);
+    let enriched = read(false).await.unwrap();
+    assert_eq!(enriched["items"][0]["total_actual_cost"], 3.75);
+    assert_eq!(read(true).await.unwrap(), enriched);
+    assert_eq!(f.count("GET", "/api/v1/keys"), 1);
+    assert_eq!(f.count("POST", "/api/v1/usage/dashboard/api-keys-usage"), 1);
+    let mut next = f.squad.session().unwrap().unwrap();
+    next.generation = "other".into();
+    f.squad.save(&next).unwrap();
+    assert!(read(false).await.is_err());
+    assert_eq!(f.count("GET", "/api/v1/keys"), 1);
+}
+
+#[tokio::test]
+async fn only_paged_organization_lists_reuse_results_until_refresh_or_save() {
+    let f = fixture(TicketReply::Valid).await;
+    let path = "/organization-admin/business-units/21/departments";
+    let page = |n: usize, force_refresh| {
+        f.squad.request_page(
+            "GET",
+            path,
+            vec![("page".into(), n.to_string())],
+            None,
+            None,
+            PageOptions {
+                force_refresh,
+                ..Default::default()
+            },
+        )
+    };
+    let (a, b) = tokio::join!(page(1, false), page(1, false));
+    let first = a.unwrap();
+    assert_eq!(first, b.unwrap());
+    let second = page(2, false).await.unwrap();
+    assert_ne!(first, second);
+    let refreshed = page(1, true).await.unwrap();
+    assert_ne!(first, refreshed);
+    assert_eq!(second, page(2, false).await.unwrap());
+    let picker = || f.squad.request("GET", path, vec![], None);
+    assert_ne!(picker().await.unwrap(), picker().await.unwrap());
+    f.squad
+        .request("POST", path, vec![], Some(json!({"name":"测试"})))
+        .await
+        .unwrap();
+    assert_ne!(refreshed, page(1, false).await.unwrap());
+}
+
+// Optional reproducible navigation comparison. No production service, user
+// profile or timing thresholds. Standalone to avoid other tests sharing the gate.
+#[cfg(feature = "gui")]
+#[ignore]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn audit_squad_navigation() {
+    use axum::{
+        Json,
+        routing::{get, post},
+    };
+    let f = fixture(TicketReply::Valid).await;
+    let bind = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", bind.local_addr().unwrap());
+    let a = f.squad.clone();
+    let b = a.clone();
+    let c = b.clone();
+    let d = c.clone();
+    let app = Router::new()
+        .route(
+            "/api/desktop/squad/profile",
+            get(move || async move { Json(d.profile().await.unwrap()) }),
+        )
+        .route(
+            "/api/desktop/squad/status",
+            get(move || async move { Json(a.status().await.unwrap()) }),
+        )
+        .route(
+            "/api/desktop/squad/refresh",
+            post(move || async move {
+                c.invalidate();
+                Json(json!({"refreshed":true}))
+            }),
+        )
+        .route(
+            "/api/desktop/squad/request",
+            post(move |Json(body): Json<Value>| async move {
+                assert_eq!(body["method"], "GET");
+                let query = if body["query"].is_null() {
+                    vec![]
+                } else {
+                    serde_json::from_value(body["query"].clone()).unwrap()
+                };
+                let expected: ExpectedAccount =
+                    serde_json::from_value(body["expected_account"].clone()).unwrap();
+                let options: PageOptions = serde_json::from_value(body.clone()).unwrap();
+                Json(
+                    b.request_page(
+                        "GET",
+                        body["path"].as_str().unwrap(),
+                        query,
+                        None,
+                        Some(&expected),
+                        options,
+                    )
+                    .await
+                    .unwrap(),
+                )
+            }),
+        );
+    let worker = tokio::spawn(async move { axum::serve(bind, app).await.unwrap() });
+    f.state.delay.store(150, Ordering::SeqCst);
+    let seen = f.state.clone();
+    let badge = f.squad.clone();
+    tokio::task::spawn_blocking(move || {
+        let read = crate::gui::test_reader(origin);
+        let run = |key: &str, pass: &str, page: usize, force: bool| {
+            let offset = seen.calls.lock().unwrap().len();
+            let (first, full) = read(key, page, force);
+            let calls = seen.calls.lock().unwrap();
+            let paths = calls[offset..]
+                .iter()
+                .map(|(_, p)| p.trim_start_matches("/api/v1"))
+                .collect::<Vec<_>>();
+            println!(
+                "MAIN|{key}|{pass}|{full}|{}|{}|{first}",
+                paths.len(),
+                paths.join(",")
+            );
+        };
+        let keys = [
+            "account",
+            "profile",
+            "keys",
+            "usage",
+            "organization",
+            "organization-admin",
+            "organization-usage",
+            "purchase",
+        ];
+        for key in keys {
+            run(key, "cold", 1, true);
+            run(key, "repeat", 1, false);
+        }
+        badge.invalidate();
+        tokio::runtime::Handle::current()
+            .block_on(badge.profile())
+            .unwrap();
+        run("account", "badge", 1, false);
+        seen.delay.store(100, Ordering::SeqCst);
+        run("account", "start", 1, true);
+        for key in keys {
+            run(key, "switch", 1, false);
+        }
+        run("usage", "page2", 2, false);
+        run("usage", "return1", 1, false);
+    })
+    .await
+    .unwrap();
+    worker.abort();
+    let call = |suffix: &str| {
+        let s = f.squad.clone();
+        let p = format!("/organization-admin/business-units/21/{suffix}");
+        async move {
+            let mut q = vec![
+                ("page".into(), "1".into()),
+                ("page_size".into(), "50".into()),
+                ("search".into(), "".into()),
+            ];
+            if p.contains("/usage/") {
+                q.extend([
+                    ("start_time".into(), "2026-12-30T00:00:00+08:00".into()),
+                    ("end_time".into(), "2026-12-30T23:59:59+08:00".into()),
+                ]);
+            }
+            s.request("GET", &p, q, None).await.unwrap()
+        }
+    };
+    f.state.delay.store(150, Ordering::SeqCst);
+    for section in [
+        "memberships",
+        "departments",
+        "department-admins",
+        "allocation-policy",
+        "member-limit-details",
+        "usage/summary",
+        "usage/members",
+        "usage/details",
+        "settlement",
+        "settlement/prepayment",
+    ] {
+        let n = f.state.calls.lock().unwrap().len();
+        let t = Instant::now();
+        call(section).await;
+        let first = t.elapsed().as_millis();
+        let t = Instant::now();
+        call(section).await;
+        let requests = f.state.calls.lock().unwrap().len() - n;
+        println!(
+            "ORG|{section}|{first}|{}|{requests}",
+            t.elapsed().as_millis()
+        );
+        assert_eq!(
+            requests,
+            if matches!(
+                section,
+                "allocation-policy" | "settlement" | "settlement/prepayment"
+            ) {
+                2
+            } else {
+                1
+            }
+        );
+    }
+    f.squad.invalidate();
+    let t = Instant::now();
+    tokio::join!(
+        call("memberships"),
+        call("usage/members"),
+        call("departments")
+    );
+    println!("QUEUE|3|{}", t.elapsed().as_millis());
 }

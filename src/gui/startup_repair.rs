@@ -178,6 +178,7 @@ fn choose_backup(
         .build();
     let view = Button::builder(&dialog)
         .with_label(tr(en, "查看撤销影响…", "Review changes…"))
+        .with_kind(ButtonKind::Primary)
         .build();
     let back = Button::builder(&dialog)
         .with_id(ID_CANCEL)
@@ -186,6 +187,7 @@ fn choose_backup(
     folder.enable(false);
     view.enable(false);
     back.set_default();
+    back.set_primary(false);
     back.set_focus();
     row.add(&folder, 0, SizerFlag::Right, 8);
     row.add_stretch_spacer(1);
@@ -431,6 +433,7 @@ fn show(parent: &Frame, en: bool) {
     let primary = BoxSizer::builder(Orientation::Horizontal).build();
     let check = Button::builder(&footer)
         .with_label(tr(en, "检查所选问题", "Check selected issue"))
+        .with_kind(ButtonKind::Primary)
         .build();
     let apply = Button::builder(&footer)
         .with_label(tr(en, "应用修复", "Apply repair"))
@@ -486,6 +489,7 @@ fn show(parent: &Frame, en: bool) {
             picks.show(false);
             pick_label.show(false);
             apply.enable(false);
+            check.set_primary(true);
             panel.layout();
             panel.fit_inside();
         }
@@ -502,7 +506,9 @@ fn show(parent: &Frame, en: bool) {
             let p = borrowed.as_ref();
             let kind = Kind::ALL[selector.get_selection().unwrap_or(0) as usize];
             let valid = p.filter(|p| p.kind == kind && p.options == selected_options(kind));
-            apply.enable(valid.is_some_and(|p| p.automatic || count > 0));
+            let can_apply = valid.is_some_and(|p| p.automatic || count > 0);
+            check.set_primary(!can_apply);
+            apply.enable(can_apply);
             if let Some((cards, chats)) = valid.and_then(|p| p.project_counts) {
                 scope.set_label(&scope_label(en, cards, chats, count));
                 scope.show(true);

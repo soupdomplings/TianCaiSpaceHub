@@ -1,11 +1,15 @@
 mod layout;
+#[cfg(not(target_os = "linux"))]
+mod integration;
 #[cfg(windows)]
 mod startup;
 
 use super::controls::{Button, ButtonKind};
+use super::setting_groups::{entry, setting_name};
 use super::{
     GuiMessage,
     api::ApiClient,
+    clients::{ClientPage, ClientTab},
     dialog_job,
     request_log_limit::Picker,
     shell::{PageId, Shell},
@@ -15,7 +19,6 @@ use super::{
 use crate::gui::controls::{Choice, TextCtrl};
 use layout::{SettingsCard, caption};
 use serde_json::json;
-use wxdragon::dc::GraphicsDC;
 use wxdragon::prelude::*;
 
 fn save_motion(path: &std::path::Path, reduce: bool) -> anyhow::Result<()> {
@@ -42,83 +45,37 @@ fn failed_motion_save_keeps_last_applied_preference() {
     theme::set_motion_enabled(before);
 }
 
-/// Keep the OS toggle's pressed state, Tab focus and Space action. Only its drawing is custom.
-fn motion_switch(page: &Panel, frame: Frame) -> ToggleButton {
-    let switch = ToggleButton::builder(page)
-        .with_label("减少界面动效")
-        .with_style(ToggleButtonStyle::BorderNone | ToggleButtonStyle::ExactFit)
-        .build();
-    switch.set_name("减少界面动效");
+fn motion_switch(page: &Panel, frame: Frame) -> Button {
+    let state_text = |on| if on { "开 · 立即生效" } else { "关 · 立即生效" };
+    let switch = Button::switch(
+        page,
+        "减少界面动效",
+        state_text(!theme::motion_enabled()),
+        Size::new(148, theme::CONTROL_HEIGHT),
+    );
     switch.set_tooltip("立即应用；聚焦后按空格切换");
-    switch.set_value(!theme::motion_enabled());
-    let size = super::visual::dip_size(&switch, 112, 34);
-    switch.set_min_size(size);
-    switch.set_max_size(size);
-    switch.set_background_style(BackgroundStyle::Paint);
-    switch.on_paint(move |_| {
-        let base = AutoBufferedPaintDC::new(&switch);
-        let dc = GraphicsDC::new(&base);
-        let scale = super::visual::scale(&switch);
-        let c = super::visual::Canvas::new(&dc, scale);
-        let t = theme::theme();
-        let on = switch.get_value();
-        let size = switch.get_client_size();
-        let height = (size.height as f64 / scale).round() as i32;
-        let width = (size.width as f64 / scale).round() as i32;
-        let mid = height / 2;
-        c.clear(t.bg_card);
-        if switch.has_focus() {
-            c.rounded(
-                Rect::new(1, 1, (width - 2).max(1), (height - 2).max(1)),
-                8,
-                t.bg_card,
-                Some(t.accent),
-            );
-        }
-        c.rounded(
-            Rect::new(5, mid - 11, 40, 22),
-            11,
-            if on { t.accent } else { t.ink_muted },
-            None,
-        );
-        c.dot(if on { 34 } else { 16 }, mid, 8, Colour::rgb(255, 255, 255));
-        c.label(
-            if on { "已开启" } else { "已关闭" },
-            Rect::new(52, 0, (width - 56).max(1), height),
-            13,
-            false,
-            t.ink_primary,
-            false,
-        );
-    });
-    switch.on_set_focus(move |e| {
-        switch.refresh(false, None);
-        e.skip(true);
-    });
-    switch.on_kill_focus(move |e| {
-        switch.refresh(false, None);
-        e.skip(true);
-    });
-    switch.on_toggle(move |_| {
+    switch.set_selected(!theme::motion_enabled());
+    switch.on_click(move |_| {
         let result = super::daemon_config_path()
             .ok_or_else(|| anyhow::anyhow!("未找到 Hub 配置目录"))
             .and_then(|cfg| {
                 save_motion(
                     &crate::desktop::state_root(&cfg).join("appearance.json"),
-                    switch.get_value(),
+                    switch.selected(),
                 )
             });
         if let Err(e) = result {
-            switch.set_value(!theme::motion_enabled());
+            switch.set_selected(!theme::motion_enabled());
             super::show_error(&frame, &format!("无法保存动效设置：{e:#}"));
         }
-        switch.refresh(false, None);
+        switch.set_label(state_text(switch.selected()));
     });
     switch
 }
 
 pub(super) fn create(
     shell: &Shell,
+    codex: &ClientPage,
     frame: Frame,
     api: ApiClient,
     text: GuiText,
@@ -126,7 +83,7 @@ pub(super) fn create(
     export_diagnostics: std::rc::Rc<dyn Fn()>,
     check_updates: Option<std::rc::Rc<dyn Fn()>>,
     tx: tokio::sync::mpsc::UnboundedSender<GuiMessage>,
-) -> (CheckBox, Picker) {
+) -> (Button, Picker) {
     let (page, dumpling, limit) = settings_page(
         &shell.book,
         frame,
@@ -142,6 +99,18 @@ pub(super) fn create(
         tx,
     );
     shell.register(PageId::Settings, &page);
+    help_page(shell, codex, frame, text, export_diagnostics, check_updates);
+    (dumpling, limit)
+}
+
+fn help_page(
+    shell: &Shell,
+    codex: &ClientPage,
+    frame: Frame,
+    text: GuiText,
+    export_diagnostics: std::rc::Rc<dyn Fn()>,
+    check_updates: Option<std::rc::Rc<dyn Fn()>>,
+) -> ScrolledWindow {
     let help = ScrolledWindow::builder(&shell.book)
         .with_style(ScrolledWindowStyle::VScroll)
         .build();
@@ -149,81 +118,156 @@ pub(super) fn create(
     help.set_background_color(theme::theme().bg_card);
     let s = BoxSizer::builder(Orientation::Vertical).build();
     heading(&help, &s, "开始使用");
-    for (title, description, target) in [
+    for (title, description, target, tab) in [
         (
             "接入模型",
-            "在“模型与渠道”添加渠道和模型。ChatGPT / Codex 只需选择模型，Hub 会匹配提供该模型的渠道。",
+            "添加来源渠道，设置可用的模型。",
             PageId::Sources,
+            None,
         ),
         #[cfg(not(target_os = "linux"))]
         (
-            "天才搭档",
-            "启用后可协助配置模型与渠道，并解答 Hub 和小分队使用问题。",
-            PageId::Assistant,
+            "为 ChatGPT 选择模型",
+            "勾选模型，保存后在客户端使用。",
+            PageId::Client(codex.client_id()),
+            Some(ClientTab::Models),
         ),
         #[cfg(target_os = "linux")]
         (
             "ChatGPT / Codex",
             "选择模型后，在「接入设置」初始化，再重新打开 Codex CLI 或编辑器。",
             PageId::Client(crate::desktop::clients::ClientId::Codex),
+            Some(ClientTab::Settings),
         ),
         #[cfg(target_os = "linux")]
         (
             "WorkBuddy",
             "从系统应用商店安装客户端，保存模型后，在 WorkBuddy 中选择自定义模型。",
             PageId::Client(crate::desktop::clients::ClientId::WorkBuddy),
+            None,
         ),
         #[cfg(not(target_os = "linux"))]
         (
-            "ChatGPT 接入与修复",
-            "初始化、增强启动、历史恢复及检查修复集中在 ChatGPT / Codex 的接入设置。",
-            PageId::Client(crate::desktop::clients::ClientId::Codex),
+            "初始化与检查修复",
+            "配置 ChatGPT / Codex 接入或检查并修复配置。",
+            PageId::Client(codex.client_id()),
+            Some(ClientTab::Settings),
+        ),
+        #[cfg(not(target_os = "linux"))]
+        (
+            "增强启动与复检",
+            "启动 ChatGPT，查看结果或重新检测。",
+            PageId::Client(codex.client_id()),
+            Some(ClientTab::Overview),
+        ),
+        #[cfg(not(target_os = "linux"))]
+        (
+            "使用天才搭档",
+            "请搭档协助配置模型、渠道或解答问题。",
+            PageId::Assistant,
+            None,
         ),
         (
             "运行状态与用量",
-            "运行图显示真实活动；本机统计与站点账单分别查看。原请求详情保留协议报告的原始字段。",
+            "查看本机运行情况和用量统计。",
             PageId::Overview,
+            None,
         ),
         (
             "天才小分队账户",
-            "登录后管理密钥、用量和订单，组织功能按账户实际权限展示。",
+            "管理 API 密钥，核对站点用量与扣费。",
             PageId::Squad,
+            None,
         ),
     ] {
-        let b = Button::builder(&help).with_label(title).build();
-        s.add(&b, 0, SizerFlag::Left | SizerFlag::Top, 20);
-        let label = StaticText::builder(&help).with_label(description).build();
-        label.wrap(680);
-        s.add(&label, 0, SizerFlag::Expand | SizerFlag::All, 20);
+        let destination = match tab {
+            Some(ClientTab::Models) => "模型",
+            Some(ClientTab::Overview) => "状态概览",
+            Some(ClientTab::Settings) => "接入设置",
+            None => target.title(),
+        };
+        let b = task_row(&help, &s, title, description, &format!("前往{destination}"));
         let nav = shell.clone();
-        b.on_click(move |_| nav.navigate(target));
+        let codex = codex.clone();
+        b.on_click(move |_| {
+            if let Some(tab) = tab {
+                codex.open_tab(tab);
+            }
+            nav.navigate(target);
+        });
     }
     heading(&help, &s, "版本与维护");
     if let Some(check_updates) = check_updates {
-        let check = Button::builder(&help)
-            .with_label(text.check_updates())
-            .build();
+        let check = task_row(
+            &help,
+            &s,
+            &format!("当前版本  V{}", env!("CARGO_PKG_VERSION")),
+            "",
+            text.check_updates(),
+        );
         check.set_tooltip(text.check_updates_help());
-        s.add(&check, 0, SizerFlag::Left | SizerFlag::Top, 20);
         check.on_click(move |_| check_updates());
     }
-    let diagnostics = Button::builder(&help).with_label("导出连接诊断…").build();
-    s.add(&diagnostics, 0, SizerFlag::Left | SizerFlag::Top, 20);
+    let diagnostics = task_row(&help, &s, "连接诊断", "", "导出诊断…");
     diagnostics.on_click(move |_| export_diagnostics());
-    let about = Button::builder(&help)
-        .with_label("关于 TianCaiSpaceHub")
-        .build();
-    s.add(&about, 0, SizerFlag::All, 20);
+    let about = task_row(&help, &s, "关于 TianCaiSpaceHub", "", "查看");
+    s.add_spacer(help.from_dip(theme::SPACE_LG));
     about.on_click(move |_| super::show_about_dialog(&frame));
     super::shell::inset_page_content(&help, s);
     shell.register(PageId::Help, &help);
-    (dumpling, limit)
+    help
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn help_shortcuts_switch_to_the_named_client_tab() {
+    wxdragon::app::render_offscreen(|| {
+        theme::init(ThemeMode::Light);
+        let frame = Frame::builder().with_title("hidden task navigation").build();
+        let root = Panel::builder(&frame).build();
+        let shell = Shell::new(&root, &frame);
+        let text = GuiText::new(GuiLocale::ZhCn);
+        let codex = ClientPage::new(&shell, crate::desktop::clients::ClientId::Codex, frame, ApiClient::new(String::new(), text));
+        let help = help_page(&shell, &codex, frame, text, std::rc::Rc::new(|| {}), Some(std::rc::Rc::new(|| {})));
+        shell.navigate(PageId::Help);
+        help.set_client_size(super::visual::dip_size(&frame, 900, 880));
+        help.layout();
+        help.fit_inside();
+        super::native_model_review::capture(&help, "help-maintenance");
+        let settings = codex.settings_host.get_parent().unwrap();
+        for (name, expected) in [
+            ("初始化与检查修复，前往接入设置", true),
+            ("增强启动与复检，前往状态概览", false),
+        ] {
+            shell.navigate(PageId::Help);
+            let go = help.find_window_by_name(name).unwrap();
+            super::native_model_review::click(&go);
+            assert_eq!(shell.current(), PageId::Client(codex.client_id()));
+            assert_eq!(settings.is_shown(), expected);
+        }
+        assert!(!frame.is_shown());
+        frame.destroy();
+    }).unwrap();
 }
 struct SettingsValues {
     theme: ThemeMode,
     proxy: crate::config::OutboundProxyMode,
     local: crate::config::LocalConnectionMode,
     dumpling: bool,
+}
+
+// Saving remains available: choosing Custom again can edit the current proxy URL.
+fn highlight_changes<const N: usize>(save: Button, choices: [Choice; N]) -> impl Fn() {
+    let current = move || choices.map(|choice| choice.get_selection());
+    let saved = std::rc::Rc::new(std::cell::Cell::new(current()));
+    for choice in choices {
+        let saved = saved.clone();
+        choice.on_selection_changed(move |_| save.set_primary(current() != saved.get()));
+    }
+    move || {
+        saved.set(current());
+        save.set_primary(false);
+    }
 }
 
 fn settings_page(
@@ -234,7 +278,7 @@ fn settings_page(
     values: SettingsValues,
     add_recovery: impl FnOnce(&Panel, &BoxSizer),
     tx: tokio::sync::mpsc::UnboundedSender<GuiMessage>,
-) -> (ScrolledWindow, CheckBox, Picker) {
+) -> (ScrolledWindow, Button, Picker) {
     let page = ScrolledWindow::builder(parent)
         .with_style(ScrolledWindowStyle::VScroll)
         .build();
@@ -273,9 +317,11 @@ fn settings_page(
     caption(
         &surface,
         &appearance_card.body,
-        "保存后，主题和语言在下次打开 Hub 时生效。",
+        "主题和语言保存后，下次打开 Hub 时生效。",
     );
-    let save = appearance_card.action("保存外观设置", ButtonKind::Primary);
+    let save = appearance_card.action("保存外观设置", ButtonKind::Secondary);
+    let appearance_saved = highlight_changes(save, [appearance, language]);
+    appearance_card.divide();
     let motion = motion_switch(&surface, frame);
     appearance_card.row("减少界面动效", &motion);
     save.on_click(move |_| {
@@ -291,43 +337,23 @@ fn settings_page(
         };
         let result = super::save_gui_theme(mode).and_then(|_| super::save_gui_locale(locale));
         match result {
-            Ok(()) => super::show_info(
-                &frame,
-                "外观设置已保存。主题及语言将在重新打开 Hub 后应用。",
-            ),
+            Ok(()) => {
+                appearance_saved();
+                super::show_info(
+                    &frame,
+                    "外观设置已保存。主题及语言将在重新打开 Hub 后应用。",
+                );
+            }
             Err(e) => super::show_error(&frame, &e),
         }
     });
     let integration = SettingsCard::new(&page, &top, if cfg!(target_os = "linux") { "本地数据" } else { "启动与集成" });
     #[cfg(windows)]
     startup::add(&integration.panel, &integration.body, frame);
-    let actions = WrapSizer::builder(Orientation::Horizontal)
-        .with_flags(WrapSizerFlag::RemoveLeadingSpaces)
-        .build();
+    #[cfg(windows)]
+    integration.divide();
     #[cfg(not(target_os = "linux"))]
-    for (register, title) in [(true, "启用网页导入"), (false, "解除网页导入")] {
-        let button = Button::builder(&integration.panel)
-            .with_label(title)
-            .with_kind(ButtonKind::Secondary)
-            .build();
-        actions.add(
-            &button,
-            0,
-            SizerFlag::Right | SizerFlag::Bottom,
-            integration.panel.from_dip(theme::SPACE_SM),
-        );
-        button.on_click(move |_| {
-            let outcome = if register {
-                crate::external_import::registration::register()
-            } else {
-                crate::external_import::registration::unregister()
-            };
-            match outcome {
-                Ok(()) => super::show_info(&frame, "网页导入关联已更新"),
-                Err(e) => super::show_error(&frame, &e),
-            }
-        });
-    }
+    integration::web_import(&integration, frame);
     if cfg!(target_os = "linux") {
         caption(&integration.panel, &integration.body, "管理本机 Hub 配置和请求日志。小分队登录凭据保存在系统钥匙环中。");
         let open = integration.action("打开配置目录", ButtonKind::Secondary);
@@ -338,12 +364,7 @@ fn settings_page(
                 super::show_error(&frame, &error);
             }
         });
-    } else {
-        caption(&integration.panel, &integration.body, "允许网站通过已注册的链接把配置导入 Hub。");
     }
-    integration
-        .body
-        .add_sizer(&actions, 0, SizerFlag::Expand, 0);
 
     let bottom = layout::card_pair(&page, &column);
     let network = SettingsCard::new(&page, &bottom, "连接与网络");
@@ -360,11 +381,12 @@ fn settings_page(
         crate::config::OutboundProxyMode::Custom => 2,
     });
     proxy.set_min_size(super::visual::dip_size(&proxy, 152, theme::CONTROL_HEIGHT));
-    network.row("出站代理", &proxy);
-    let apply = network.action("保存网络设置", ButtonKind::Primary);
+    proxy.set_name("出站代理");
+    let apply = network_row(&network, "出站代理", &proxy, "保存");
+    let network_saved = highlight_changes(apply, [proxy]);
     let worker = api.clone();
     apply.on_click(move |_| {
-        super::handle_outbound_proxy_selected(
+        if super::handle_outbound_proxy_selected(
             &frame,
             text,
             &worker,
@@ -373,12 +395,16 @@ fn settings_page(
                 Some(2) => crate::config::OutboundProxyMode::Custom,
                 _ => crate::config::OutboundProxyMode::System,
             },
-        )
+        ) {
+            network_saved();
+        }
     });
-    let current_mode = values.local;
-    let local_title = |mode| format!("当前为{}", text.local_connection_label(mode));
-    let local_state = caption(&network.panel, &network.body, &local_title(current_mode));
-    let local = network.action("切换本机连接模式", ButtonKind::Secondary);
+    super::setting_groups::divider(&network.panel, &network.body);
+    let local_state = StaticText::builder(&network.panel)
+        .with_label(text.local_connection_label(values.local))
+        .build();
+    local_state.set_foreground_color(theme::theme().ink_secondary);
+    let local = network_row(&network, "本机连接", &local_state, "切换");
     local.on_click(move |_| {
         let mode = match super::load_local_connection_mode() {
             crate::config::LocalConnectionMode::Standard => {
@@ -387,38 +413,61 @@ fn settings_page(
             _ => crate::config::LocalConnectionMode::Standard,
         };
         super::handle_local_connection_selected(&frame, text, mode);
-        local_state.set_label(&format!(
-            "当前为{}",
-            text.local_connection_label(super::load_local_connection_mode())
-        ));
+        local_state.set_label(text.local_connection_label(super::load_local_connection_mode()));
         network.panel.layout();
     });
-    let clients = SettingsCard::new(&page, &bottom, if cfg!(target_os = "linux") { "客户端接入" } else { "客户端与扩展" });
+    let clients = SettingsCard::new(
+        &page,
+        &bottom,
+        if cfg!(target_os = "linux") {
+            "客户端接入"
+        } else {
+            "客户端与扩展"
+        },
+    );
     if cfg!(target_os = "linux") {
-        caption(&clients.panel, &clients.body, "ChatGPT / Codex：选择模型并初始化接入。");
-        caption(&clients.panel, &clients.body, "WorkBuddy：保存模型后，在客户端的自定义模型中选择。");
+        caption(
+            &clients.panel,
+            &clients.body,
+            "ChatGPT / Codex：选择模型并初始化接入。",
+        );
+        caption(
+            &clients.panel,
+            &clients.body,
+            "WorkBuddy：保存模型后，在客户端的自定义模型中选择。",
+        );
     } else {
-        caption(&clients.panel, &clients.body, "使用非默认配置目录时，可为对应客户端添加位置。");
-        let custom = clients.action("添加其他配置位置", ButtonKind::Secondary);
+        let row = entry(&clients.panel, &clients.body, 52);
+        setting_name(
+            &clients.panel,
+            &row,
+            text,
+            "其他配置位置",
+            "使用非默认配置目录时，可为对应客户端添加位置。",
+        );
+        row.add_stretch_spacer(1);
+        let custom = Button::builder(&clients.panel).with_label("添加").build();
+        custom.set_name("添加其他配置位置");
+        row.add(&custom, 0, SizerFlag::AlignCenterVertical, 0);
+        super::setting_groups::divider(&clients.panel, &clients.body);
         let a = api.clone();
         custom.on_click(move |_| target_editor(&frame, a.clone()));
         add_recovery(&clients.panel, &clients.body);
     }
-    let dumpling = CheckBox::builder(&clients.panel)
-        .with_label("显示 Dumpling-MCP 环境管理")
-        .with_value(values.dumpling)
-        .build();
-    dumpling.set_foreground_color(theme::theme().ink_primary);
+    let label = "显示 Dumpling-MCP 环境管理";
+    let dumpling = Button::switch(&clients.panel, label, "", Size::new(52, 32));
+    dumpling.set_selected(values.dumpling);
     if cfg!(target_os = "linux") {
         dumpling.hide();
+    } else {
+        let row = entry(&clients.panel, &clients.body, 52);
+        let name = StaticText::builder(&clients.panel)
+            .with_label(label)
+            .build();
+        name.set_foreground_color(theme::theme().ink_primary);
+        row.add(&name, 1, SizerFlag::AlignCenterVertical, 0);
+        row.add(&dumpling, 0, SizerFlag::AlignCenterVertical, 0);
     }
-    dumpling.set_background_color(theme::theme().bg_card);
-    clients.body.add(
-        &dumpling,
-        0,
-        SizerFlag::Top,
-        clients.panel.from_dip(theme::SPACE_SM),
-    );
     let logs = SettingsCard::new(
         &page,
         &layout::card_pair(&page, &column),
@@ -434,6 +483,70 @@ fn settings_page(
         event.skip(true);
     });
     (page, dumpling, limit)
+}
+
+fn network_row(network: &SettingsCard, name: &str, value: &impl WxWidget, action: &str) -> Button {
+    let row = entry(&network.panel, &network.body, 52);
+    let label = StaticText::builder(&network.panel).with_label(name).build();
+    label.set_foreground_color(theme::theme().ink_primary);
+    row.add(&label, 1, SizerFlag::AlignCenterVertical, 0);
+    row.add(
+        value,
+        0,
+        SizerFlag::AlignCenterVertical | SizerFlag::Right,
+        network.panel.from_dip(10),
+    );
+    let button = Button::builder(&network.panel).with_label(action).build();
+    button.set_name(&format!("{action}{name}"));
+    row.add(&button, 0, SizerFlag::AlignCenterVertical, 0);
+    button
+}
+
+fn task_row(
+    parent: &ScrolledWindow,
+    sizer: &BoxSizer,
+    title: &str,
+    description: &str,
+    action: &str,
+) -> Button {
+    let row = BoxSizer::builder(Orientation::Horizontal).build();
+    let text = BoxSizer::builder(Orientation::Vertical).build();
+    let name = StaticText::builder(parent).with_label(title).build();
+    name.set_foreground_color(theme::theme().ink_primary);
+    name.set_font(&theme::font(theme::TextRole::Body));
+    text.add(&name, 0, SizerFlag::Expand, 0);
+    if !description.is_empty() {
+        let note = StaticText::builder(parent).with_label(description).build();
+        note.set_foreground_color(theme::theme().ink_secondary);
+        note.set_font(&theme::font(theme::TextRole::Caption));
+        note.wrap(parent.from_dip(248));
+        text.add(
+            &note,
+            0,
+            SizerFlag::Expand | SizerFlag::Top,
+            parent.from_dip(4),
+        );
+    }
+    row.add_sizer(
+        &text,
+        1,
+        SizerFlag::AlignCenterVertical | SizerFlag::Right,
+        parent.from_dip(12),
+    );
+    let go = Button::builder(parent)
+        .with_label(action)
+        .with_kind(ButtonKind::Secondary)
+        .with_size(Size::new(132, theme::CONTROL_HEIGHT))
+        .build();
+    go.set_name(&format!("{title}，{action}"));
+    row.add(&go, 0, SizerFlag::AlignCenterVertical, 0);
+    sizer.add_sizer(
+        &row,
+        0,
+        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top,
+        parent.from_dip(theme::SPACE_LG),
+    );
+    go
 }
 
 fn heading<W: WxWidget>(parent: &W, sizer: &BoxSizer, label: &str) {
@@ -489,6 +602,9 @@ fn settings_page_reflows_and_scrolls_without_recreating_controls() {
             page.fit_inside();
             let cards = ["外观与语言", "启动与集成", "连接与网络", "客户端与扩展"]
                 .map(|name| page.find_window_by_name(name).unwrap());
+            if wide {
+                super::native_model_review::capture(&cards[0], "appearance-switch");
+            }
             let pos = cards.each_ref().map(|card| card.get_position());
             assert_eq!(
                 pos[0].y == pos[1].y,
@@ -525,7 +641,7 @@ fn settings_page_reflows_and_scrolls_without_recreating_controls() {
                 page.find_window_by_name("主题").unwrap().handle_ptr(),
                 theme_control
             );
-            assert!(dumpling.is_checked());
+            assert!(dumpling.selected());
             if !wide {
                 assert!(page.get_virtual_size().height > page.get_client_size().height);
                 page.scroll_coords(0, 10);
@@ -598,7 +714,10 @@ fn target_editor(frame: &Frame, api: ApiClient) {
     );
     let status = StaticText::builder(&dialog).build();
     s.add(&status, 1, SizerFlag::Expand | SizerFlag::All, 16);
-    let save = Button::builder(&dialog).with_label("添加配置位置").build();
+    let save = Button::builder(&dialog)
+        .with_label("添加配置位置")
+        .with_kind(ButtonKind::Primary)
+        .build();
     s.add(&save, 0, SizerFlag::AlignRight | SizerFlag::All, 16);
     dialog.set_sizer(s, true);
     let job = dialog_job::bind(dialog, save, status, api, move || {

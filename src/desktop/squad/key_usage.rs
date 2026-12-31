@@ -2,6 +2,24 @@
 //! keys read; no synthetic costs, quota-counter fallback or write transaction.
 use super::*;
 
+pub(super) fn prepare_list(list: &mut Value) -> bool {
+    let Some(rows) = list.get_mut("items").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    if !rows
+        .iter()
+        .any(|row| row["id"].as_i64().is_some_and(|id| id > 0))
+    {
+        return false;
+    }
+    for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+        row.remove("today_actual_cost");
+        row.remove("total_actual_cost");
+    }
+    list["usagePending"] = true.into();
+    true
+}
+
 impl Squad {
     pub(super) async fn enrich_key_usage(&self, session: &Session, list: &mut Value) {
         let Some(rows) = list["items"].as_array() else {
@@ -50,7 +68,7 @@ impl Squad {
 /// Missing or malformed usage is unknown, never a fabricated zero.
 fn merge(list: &mut Value, stats: &serde_json::Map<String, Value>) -> bool {
     let mut complete = true;
-    let Some(rows) = list["items"].as_array_mut() else {
+    let Some(rows) = list.get_mut("items").and_then(Value::as_array_mut) else {
         return true;
     };
     for row in rows {

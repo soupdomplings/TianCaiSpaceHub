@@ -1832,6 +1832,9 @@ fn thread_list_text(
 ) -> String {
     let mut lines = Vec::new();
     lines.push(format!("**{}**", text.thread_list_title_wechat()));
+    if !page.entries.is_empty() {
+        lines.push(text.session_binding_limit().to_string());
+    }
     if let Some(provider) = page.model_provider_filter.as_deref() {
         lines.push(text.provider_filter_line(provider));
     }

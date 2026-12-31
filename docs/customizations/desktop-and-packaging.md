@@ -1,5 +1,9 @@
 # 天才空间品牌、桌面行为与交付
 
+[V1.2.0 交付记录](../releases/v1.2.0.md)：Cargo、桌面版本和更新清单统一使用 `1.2.0`，Git 标签 `v1.2.0`。Windows x64 与 macOS 通用版由标签触发构建，麒麟 V10 / 统信 UOS V20 试用包沿用同一源码的手动 Actions。保留旧测试包身份。
+
+[V1.1.11 · R08](../releases/v1.1.11.md) 核对跨平台源码和示例后，移除[桌面入口](../../src/gui.rs)里已无调用的标签页图标工厂、[位图助手](../../src/gui/widgets.rs)中仅供它使用的装配与缓存，以及[厂商控件](../../src/gui/provider.rs)的两个闲置赋值函数。保留品牌资源、侧栏、托盘、通用绘图和 `strip_nul`。无配置或资源迁移，可随界面回退。仅核对 Windows 构建与离屏界面，其他平台未构建。
+
 V1.1.4 的[主站双入口解析](tiancai-squad-account.md#主站双入口解析v114)覆盖 Windows 与 macOS 的公共 HTTP 客户端。Windows 的 WebView2 私密视图通过 [wxDragon Rust 接口](../../vendor/wxdragon/rust/wxdragon/src/widgets/webview.rs)传入单个域名和 IPv4 地址。[原生实现](../../vendor/wxdragon/rust/wxdragon-sys/cpp/src/webview.cpp)仅为 Edge 后端在创建环境前设置主站 443 映射，保留已有参数，按入口区分 WebView2 环境目录，继续启用 InPrivate。未指定地址时使用原环境，不更改进程级变量。构建沿用 wxWidgets 取得的 WebView2 SDK，[CMake](../../vendor/wxdragon/rust/wxdragon-sys/cpp/CMakeLists.txt)仅为该源文件添加头文件路径。运行时仍以实际 WebView2 支持为准，见 [Microsoft 的环境参数说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2environmentoptions#additionalbrowserarguments)和 [Chromium 的主机与端口匹配](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/net/base/host_mapping_rules.cc)。[本地测试与验收范围](../releases/v1.1.4.md)。
 
 [V1.1.1 发布构建](../releases/v1.1.1.md#正式发布)与 Windows 105047 测试包统一采用 `desktop-runtime-only`，包含桌面图形界面与[七项常规检查和修复](codex-repair-center.md#v111--独立界面资源与发布构建)。Windows 与 macOS 走版本标签，国产桌面试用 DEB 走同一提交的独立构建。
@@ -14,11 +18,15 @@ V1.1.1 起，银河麒麟桌面 V10、统信 UOS V20 可在「帮助 → 版本�
 
 Windows x64 和 macOS 的 Hub 每次启动后在后台自动检查一次更新，也可在「帮助 → 版本与维护 → 检查更新」立即检查。V1.0.69 起取消运行期间每 6 小时的定时检查。只查询 [GitHub Latest Release](https://github.com/soupdomplings/TianCaiSpaceHub/releases/latest) 的平台清单。相同或更旧的版本不提示安装，后台无更新或查询失败保持安静。手动操作显示版本或失败原因。窗口隐藏、最小化或不在前台时，新版提示等回到 Hub 再显示，一次运行内同版本自动提示一次。
 
-提示列出当前版本、新版和最多四条更新说明。点「稍后」或关闭可继续工作。V1.0.87 起点「后台下载」，主窗口底部显示进度，仍可切换页面、继续工作或收起到托盘。点「取消」立即收起进度栏，无需等待服务器响应。若要重试，在「帮助 → 版本与维护」重新检查更新。
+提示列出当前版本、新版和最多四条更新说明。点「稍后」或关闭可继续工作。V1.0.87 起点「后台下载」，主窗口底部显示进度，仍可切换页面、继续工作或收起到托盘。点「取消」立即收起进度栏，丢弃当前下载，无需等待服务器响应。
+
+V1.1.6 起，网络中断时底栏显示已保留的大小（如果有），点「重试」直接下载同一安装包。服务器确认断点后，从已下载的进度显示「正在续传更新」。中断后点「关闭」只收起提示；日后重新检查更新、重启后再次选择同一包也能使用有效断点。手动重新检查可切到更新的版本。旧版已删除的片段无法恢复。下载时连续 45 秒读不到数据才按读取超时处理，不再限制整包必须在 45 秒内下完。
 
 下载和校验通过后，底栏显示「更新已就绪」，此时仍可取消。Windows 点「退出并安装」后，Hub 按正常流程退出自身后台，再由系统打开有界面的 MSI 安装器。请在操作前保存工作，退出会暂时断开远程连接。安装结果以系统安装器为准，成功页只有点「打开」才启动新版。macOS 点「打开 DMG」后自行退出旧 Hub，拖动新版到「应用程序」覆盖。
 
-更新器只接受本仓库同一正式标签下对应平台的 MSI 或 Universal DMG，要求清单的字节数和 SHA-256 都匹配。取消、下载失败或校验失败会丢弃临时文件并保留当前 Hub。系统的安装、签名和权限策略仍适用。Windows 和 macOS 工作流都核对发布标签与 Cargo 版本一致。等两端的包及各自清单都齐全后再设为 Latest；测试 Release 应标记为 Pre-release。现有未带更新入口的版本需先手动覆盖安装一次。
+更新器只接受本仓库同一正式标签下对应平台的 MSI 或 Universal DMG，要求清单的字节数和 SHA-256 都匹配。续传会把旧片段和新内容合并计算一次整包摘要。校验失败丢弃文件，保留当前 Hub。系统的安装、签名和权限策略仍适用。Windows 和 macOS 工作流都核对发布标签与 Cargo 版本一致。等两端的包及各自清单都齐全后再设为 Latest；测试 Release 应标记为 Pre-release。现有未带更新入口的版本需先手动覆盖安装一次。
+
+[下载逻辑](../../src/gui/download.rs)和[断点缓存](../../src/gui/download/cache.rs)与[客户端管理](client-management.md#下载中断后重试)共用。Hub 应用数据目录的 `download-cache/` 只将网络失败且可复用的前缀保存为 `.part`。按原始下载地址、包类型、清单大小与摘要区分，不保存重定向签名链接。重试使用 `Range`，只拼接起点、终点、总长、编码及响应长度均匹配的 206；返回完整 200 时直接重写。416 或错误分段最多回退一次完整请求。后续开始下载时检查断点，过期 7 天或超出 4 GiB 预算的旧片段会被清理。缓存不可安全使用时可退回普通临时下载。切回旧版不读取断点。[本批验证](../releases/v1.1.6.md)
 
 实现：[更新检查和安装](../../src/gui/update.rs)、[可取消的下载及校验](../../src/gui/update/transfer.rs)、[帮助入口](../../src/gui/preferences.rs)、[主窗口生命周期](../../src/gui.rs)、[Windows 发布](../../.github/workflows/release-windows.yml) 和 [macOS 发布](../../.github/workflows/release-macos.yml)。主窗口复用一个进度计时器，取消时立即分离当前任务，后台中断等待中的请求或数据读取。迟到结果不能触发安装或覆盖下一次下载。真正退出会取消未安装的更新。沿用 Hub 出站代理和脱敏检查日志，更新器无配置迁移；切回旧版应用即恢复原行为。[V1.0.87 验证与交付](../releases/v1.0.87.md)
 
@@ -32,6 +40,8 @@ Windows GUI 测试构建的 12 项定向检查和 Windows 工作流版本匹配�
 2. Windows 点「下载并安装」，等安装器完成后打开 Hub，核对版本及原有设置。macOS 点「下载并打开 DMG」，核对打开的 DMG 版本，退出旧 Hub 后替换并重开。
 
 ## V1.0.60 Windows 开机启动
+
+V1.1.10（M02）在「启动与集成」为开机启动单列开关、状态和就地说明，独立于[网页导入](../hub-external-import.md#协议关联升级与回退)。未改变登录启动命令或默认值。
 
 在 Hub「设置 → 启动与集成」勾选「开机启动 Hub」，当前 Windows 账户下次登录时会打开桌面主界面。初次安装默认关闭。开关立即写入并重新读取当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\TianCaiSpaceHub`。命令使用带双引号的完整程序路径和 `gui` 参数，可识别路径中的中文与空格。Hub 直接从 Windows 读取状态，设置文件无需迁移。[Microsoft 登录启动项说明](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)
 

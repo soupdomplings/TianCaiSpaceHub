@@ -26,7 +26,10 @@ mod finance;
 mod network;
 mod organization;
 mod payment;
-type Slot = Arc<Mutex<Option<(u64, Result<(Value, Value, String), String>)>>>;
+mod read;
+#[cfg(test)]
+pub(crate) use read::test_reader;
+use read::{PageRead, Slot, Update, identity};
 type InlineSlot = Arc<Mutex<Option<(u64, &'static str, String, Result<Value, String>)>>>;
 #[derive(Clone)]
 pub(super) struct SquadPage {
@@ -65,9 +68,8 @@ pub(super) struct SquadPage {
     pending: Slot,
     timer: Rc<RefCell<Option<Timer<Panel>>>>,
     active: Rc<Cell<bool>>,
-    start: super::squad_view::filters::DateField,
-    end: super::squad_view::filters::DateField,
     ready: Rc<Cell<bool>>,
+    usage_refresh_failed: Rc<Cell<bool>>,
     inline_pending: InlineSlot,
     inline_busy: Rc<Cell<bool>>,
     inline_notice: Rc<RefCell<Option<String>>>,
@@ -102,12 +104,7 @@ impl SquadPage {
             workspace.extra,
             workspace.invoice,
         );
-        let (back, next, start, end) = (
-            workspace.previous,
-            workspace.next,
-            workspace.start,
-            workspace.end,
-        );
+        let (back, next) = (workspace.previous, workspace.next);
         book.add_page(&page, "账户", false, None);
         book.add_page(&login_host, "内置登录", false, None);
         let restore = super::squad_browser::SessionRestore::new(&book);
@@ -159,9 +156,8 @@ impl SquadPage {
             pending: Default::default(),
             timer: Default::default(),
             active: Default::default(),
-            start,
-            end,
             ready: Default::default(),
+            usage_refresh_failed: Default::default(),
             inline_pending: Default::default(),
             inline_busy: Default::default(),
             inline_notice: Default::default(),
@@ -169,11 +165,12 @@ impl SquadPage {
         let u = ui.clone();
         let nav = shell.clone();
         shell.account.on_click(move |_| {
+            let changed = u.key.borrow().as_str() != "profile";
             *u.key.borrow_mut() = "profile".into();
             u.page_index.set(0);
-            let was_active = u.active.get();
-            nav.navigate(PageId::Squad);
-            if was_active {
+            if !u.active.get() {
+                nav.navigate(PageId::Squad);
+            } else if changed {
                 u.load();
             }
         });
@@ -234,11 +231,25 @@ impl SquadPage {
         let u = ui.clone();
         refresh.on_click(move |_| u.load_inner(None, true));
         let u = ui.clone();
-        ui.workspace.fallback.on_toggled(move |_| {
-            let old=u.state.borrow()["organization"]["allow_personal_balance_fallback"].as_bool().unwrap_or(false);
-            let desired=u.workspace.fallback.get_value();
-            u.workspace.fallback.set_value(old);
-            u.inline_write("fallback",json!({"method":"PUT","path":"/user/organization/personal-fallback","body":{"allow":desired}}),None);
+        ui.workspace.summary_action.on_click(move |_| {
+            if u.ready.get() && u.key.borrow().as_str() == "usage" {
+                u.workspace.filter_bar.custom_dates();
+            } else {
+                u.load_inner(None, true);
+            }
+        });
+        let u = ui.clone();
+        ui.workspace.fallback.on_click(move |_| {
+            let desired = u.workspace.fallback.selected();
+            if !u.inline_operation(
+                "fallback",
+                "保存账户扣费设置",
+                "/api/desktop/squad/request",
+                json!({"method":"PUT","path":"/user/organization/personal-fallback","body":{"allow":desired}}),
+                None,
+            ) {
+                u.workspace.billing.revert();
+            }
         });
         let u = ui.clone();
         ui.workspace
@@ -279,13 +290,18 @@ impl SquadPage {
             ("remove", remove),
             ("extra", extra),
             ("invoice", invoice),
+            ("edit", ui.workspace.billing.order),
+            ("invoice", ui.workspace.billing.invoice),
         ] {
             let u = ui.clone();
             button.on_click(move |_| u.action(action));
         }
         let u = ui.clone();
         table.on_item_activated(move |_| {
-            if !u.ready.get() || u.inline_busy.get() {
+            // A refresh failure keeps the previously displayed usage details
+            // readable, without re-enabling any account write.
+            let usage_details = u.usage_refresh_failed.get() && u.key.borrow().as_str() == "usage";
+            if (!u.ready.get() && !usage_details) || u.inline_busy.get() {
                 return;
             }
             let Some(row) = u.selected() else {
@@ -293,20 +309,13 @@ impl SquadPage {
             };
             let key = u.key.borrow().clone();
             if key.starts_with("organization-") && row["id"].as_u64().is_some() {
-                organization::show(
-                    &u.frame,
-                    u.api.clone(),
-                    &key,
-                    &row,
-                    crate::desktop::squad_money::Money::state(&u.state.borrow()),
-                );
+                u.show_organization(&key, &row);
             } else if key == "orders" {
                 payment::continue_order(&u.frame, u.api.clone(), &row);
             } else if key == "keys" {
                 key_details(&u.frame, &row);
             } else if key == "organization" {
-                let can_use = row["is_active_billing"] != true
-                    && u.state.borrow()["organization"]["control_mode"] != "admin_locked";
+                let can_use = u.workspace.billing.can_switch(&row);
                 if forms::inspect_action(
                     &u.frame,
                     "扣费身份",
@@ -350,7 +359,7 @@ impl SquadPage {
             move |running, _title| {
                 busy.inline_busy.set(running);
                 busy.inline_controls(!running);
-                if !running {
+                if !running && busy.ready.get() {
                     busy.render();
                 }
             },
@@ -368,50 +377,94 @@ impl SquadPage {
                 u.inline_login.submitting();
                 u.load_inner(Some(session), false);
             }
-            let result = u.pending.lock().ok().and_then(|mut s| s.take());
-            if let Some((serial, result)) = result {
-                u.network.refresh();
-                if serial != u.serial.get() {
-                    return;
-                }
-                u.loading.finish();
-                match result {
-                    Ok((state, data, key)) => {
-                        *u.state.borrow_mut() = state;
-                        u.ready.set(data["loadError"].is_null());
-                        *u.data.borrow_mut() = data;
-                        *u.key.borrow_mut() = key;
-                        u.render();
-                        if u.ready.get() {
-                            if let Some(notice) = u.inline_notice.borrow_mut().take() {
-                                u.workspace.notice(&notice);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        if u.state.borrow()["signedIn"].is_null() {
-                            u.book.change_selection(3);
-                            u.restore.error(&e);
-                        } else if u.state.borrow()["signedIn"] != true {
-                            if u.builtin.get() {
-                                u.book.change_selection(2);
-                                u.inline_login.activate();
-                                u.inline_login.show_error(&format!(
-                                    "未能确认登录：{e}。请核对网络后重新加载登录页。"
-                                ));
-                            } else {
-                                u.book.change_selection(0);
-                                u.browser_login.message(&format!("未能读取账户：{e}"), true);
-                            }
-                        }
-                        u.workspace.error(&e);
-                        u.page.layout();
-                    }
-                }
-            }
+            u.apply_pending();
         });
         ui.timer.borrow_mut().replace(timer);
         ui
+    }
+    pub(super) fn apply_pending(&self) {
+        let Some(update) = self.pending.take() else {
+            return;
+        };
+        let result = match update {
+            Update::Preview(state, data, key) => {
+                self.book.change_selection(1);
+                if key == "account" {
+                    self.workspace.preview_account(&state, &data);
+                } else {
+                    self.workspace
+                        .render(&key, &state, &data, self.page_index.get());
+                }
+                *self.state.borrow_mut() = state;
+                self.page.layout();
+                return;
+            }
+            Update::Complete(result) => result,
+        };
+        self.network.refresh();
+        self.loading.finish();
+        match result {
+            Ok((state, data, key)) => {
+                if key == "usage"
+                    && let Some(error) = data["loadError"].as_str()
+                    && self.retain_usage(&state, error)
+                {
+                    return;
+                }
+                self.usage_refresh_failed.set(false);
+                self.ready
+                    .set(state["signedIn"] == true && data["loadError"].is_null());
+                *self.state.borrow_mut() = state;
+                *self.data.borrow_mut() = data;
+                *self.key.borrow_mut() = key;
+                self.render();
+                if self.ready.get() {
+                    if let Some(notice) = self.inline_notice.borrow_mut().take() {
+                        self.workspace.notice(&notice);
+                    }
+                }
+            }
+            Err(e) => {
+                if self.state.borrow()["signedIn"].is_null() {
+                    self.book.change_selection(3);
+                    self.restore.error(&e);
+                } else if self.state.borrow()["signedIn"] != true {
+                    if self.builtin.get() {
+                        self.book.change_selection(2);
+                        self.inline_login.activate();
+                        self.inline_login.show_error(&format!(
+                            "未能确认登录：{e}。请核对网络后重新加载登录页。"
+                        ));
+                    } else {
+                        self.book.change_selection(0);
+                        self.browser_login
+                            .message(&format!("未能读取账户：{e}"), true);
+                    }
+                }
+                if self.state.borrow()["signedIn"] == true
+                    && matches!(
+                        self.key.borrow().as_str(),
+                        "usage" | "organization-admin" | "organization-usage"
+                    )
+                {
+                    if self.key.borrow().as_str() == "usage"
+                        && self.retain_usage(&self.state.borrow(), &e)
+                    {
+                        return;
+                    }
+                    self.usage_refresh_failed.set(false);
+                    self.workspace.render(
+                        &self.key.borrow(),
+                        &self.state.borrow(),
+                        &json!({"loadError":e}),
+                        self.page_index.get(),
+                    );
+                } else {
+                    self.workspace.error(&e);
+                }
+                self.page.layout();
+            }
+        }
     }
     fn open_browser(&self, url: &str) {
         if !super::squad_login::same_origin(crate::desktop::squad::ORIGIN, url) {
@@ -559,19 +612,43 @@ impl SquadPage {
     }
     pub fn enter(&self, id: PageId) {
         let active = id == PageId::Squad;
-        self.active.set(active);
+        if self.active.replace(active) == active {
+            return;
+        }
         if let Some(timer) = self.timer.borrow().as_ref() {
             if active {
                 self.network.refresh();
                 timer.start(120, false);
                 self.load();
             } else {
+                self.pending.cancel();
                 self.inline_login.clear();
             }
         }
     }
     fn load(&self) {
         self.load_inner(None, false);
+    }
+    fn retain_usage(&self, state: &Value, error: &str) -> bool {
+        let previous = self.state.borrow();
+        if previous["user"]["id"] != state["user"]["id"]
+            || previous["accountGeneration"] != state["accountGeneration"]
+            || state["signedIn"] != true
+        {
+            return false;
+        }
+        let Some(page) = self.workspace.retained_usage_page() else {
+            return false;
+        };
+        self.page_index.set(page);
+        if !self.usage_refresh_failed.replace(true) && self.active.get() {
+            let reason = super::squad_browser::friendly_error(error);
+            super::feedback::error(
+                &self.frame,
+                &format!("使用记录未刷新，已保留原列表。{reason}"),
+            );
+        }
+        true
     }
     fn inline_write(&self, kind: &'static str, body: Value, checkout: Option<Value>) {
         self.inline_operation(
@@ -589,7 +666,7 @@ impl SquadPage {
     fn inline_controls(&self, enabled: bool) {
         self.workspace.logout.enable(enabled);
         self.workspace.refresh.enable(enabled);
-        self.workspace.fallback.enable(enabled);
+        self.workspace.set_writing(!enabled);
         self.workspace.purchase.panel.enable(enabled);
         if !enabled {
             self.workspace.purchase.set_ready(false);
@@ -698,11 +775,28 @@ impl SquadPage {
                         return;
                     }
                     self.load();
-                    if kind != "logout" {
+                    if kind == "fallback" {
+                        super::feedback::success(&self.frame, "已保存账户扣费设置");
+                    } else if kind != "logout" {
                         *self.inline_notice.borrow_mut() = Some(format!("{title}已完成"));
                     }
                 }
                 Err(e) => {
+                    if kind == "fallback" {
+                        self.workspace.billing.revert();
+                        if self.active.get() {
+                            let reason = if e.trim().is_empty() {
+                                "请刷新核对当前状态".into()
+                            } else {
+                                super::squad_browser::friendly_error(&e)
+                            };
+                            super::feedback::error(
+                                &self.frame,
+                                &format!("账户扣费设置保存失败：{reason}"),
+                            );
+                        }
+                        return;
+                    }
                     if !self.active.get() {
                         return;
                     }
@@ -730,86 +824,28 @@ impl SquadPage {
             self.book.change_selection(3);
         }
         self.ready.set(false);
-        self.workspace.purchase.set_ready(false);
         self.workspace
             .loading(&self.key.borrow(), &self.state.borrow());
-        for button in [
-            self.primary,
-            self.edit,
-            self.remove,
-            self.extra,
-            self.invoice,
-        ] {
-            button.enable(false);
-        }
         let serial = self.serial.get() + 1;
         self.serial.set(serial);
         self.loading.start("读取中…");
-        let (api, slot, key, page, start, end) = (
-            self.api.clone(),
-            self.pending.clone(),
-            self.key.borrow().clone(),
-            self.page_index.get() + 1,
-            self.start.get_value(),
-            self.end.get_value(),
-        );
-        std::thread::spawn(move || {
-            let result = (|| {
-                if force {
-                    api.desktop_post("/api/desktop/squad/refresh", &json!({}))?;
-                }
-                if let Some(session) = session {
-                    let _: Value = api.desktop_post("/api/desktop/squad/session", &session)?;
-                }
-                let state: Value =
-                    api.get_with_timeout("/api/desktop/squad/status", Duration::from_secs(70))?;
-                if state["signedIn"] != true {
-                    return Ok((state, Value::Null, key));
-                }
-                let key = if state["menus"]
-                    .as_array()
-                    .is_some_and(|m| m.iter().any(|m| m["id"] == key))
-                {
-                    key
-                } else {
-                    "account".into()
-                };
-                let path = endpoint(&key);
-                let query = super::squad_view::query(&key, page - 1, start, end);
-                let data = (|| -> Result<Value, String> {
-                    Ok(if key == "account" {
-                        let stats: Value = api.desktop_post(
-                            "/api/desktop/squad/request",
-                            &json!({"method":"GET","path":"/usage/dashboard/stats"}),
-                        )?;
-                        let trend: Value = api.desktop_post(
-                            "/api/desktop/squad/request",
-                            &json!({"method":"GET","path":"/usage/dashboard/trend","query":super::squad_view::recent_week()?}),
-                        )?;
-                        json!({"stats":stats,"trend":trend})
-                    } else if key.starts_with("custom-") {
-                        state["menus"]
-                            .as_array()
-                            .and_then(|m| m.iter().find(|m| m["id"] == key))
-                            .map(|m| m["tool"].clone())
-                            .unwrap_or(Value::Null)
-                    } else {
-                        api.desktop_post(
-                            "/api/desktop/squad/request",
-                            &json!({"method":"GET","path":path,"query":query}),
-                        )?
-                    })
-                })()
-                .unwrap_or_else(|error| json!({"loadError":error}));
-                Ok((state, data, key))
-            })();
-            if let Ok(mut s) = slot.lock() {
-                if s.as_ref().is_none_or(|(old, _)| *old <= serial) {
-                    *s = Some((serial, result));
-                }
-            }
-            wxdragon::wake_up_idle();
-        });
+        let (start, end) = self.workspace.filter_bar.applied_dates();
+        let request = PageRead {
+            api: self.api.clone(),
+            key: self.key.borrow().clone(),
+            page: self.page_index.get(),
+            start,
+            end,
+            previous: if !force && self.key.borrow().as_str() == "account" {
+                let state = self.state.borrow();
+                json!({"user":{"id":state["user"]["id"],"run_mode":state["user"]["run_mode"]},
+                    "accountGeneration":state["accountGeneration"],"menus":state["menus"]})
+            } else {
+                Value::Null
+            },
+            slot: self.pending.begin(),
+        };
+        std::thread::spawn(move || request.run(session, force));
     }
     fn render(&self) {
         let state = self.state.borrow();
@@ -874,6 +910,11 @@ impl SquadPage {
             crate::desktop::squad_money::Money::state(&self.state.borrow()),
         )
     }
+    fn show_organization(&self, key: &str, row: &Value) {
+        let expected = identity(&self.state.borrow());
+        let money = crate::desktop::squad_money::Money::state(&self.state.borrow());
+        organization::show(&self.frame, self.api.clone(), key, row, money, expected);
+    }
     fn action(&self, action: &str) {
         if !self.ready.get() || self.inline_busy.get() {
             return;
@@ -885,14 +926,7 @@ impl SquadPage {
             && matches!(key.as_str(), "organization-admin" | "organization-usage")
         {
             if id.is_some() {
-                organization::show(
-                    &self.frame,
-                    self.api.clone(),
-                    &key,
-                    &row,
-                    crate::desktop::squad_money::Money::state(&self.state.borrow()),
-                );
-                self.load();
+                self.show_organization(&key, &row);
             }
             return;
         }
@@ -962,9 +996,17 @@ impl SquadPage {
             }
             ("keys", "remove") => {
                 if let Some(id) = id {
-                    if super::external_import::confirm(
+                    let name = row["name"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| format!("「{s}」"))
+                        .unwrap_or_else(|| format!(" #{id}"));
+                    if super::feedback::confirm_removal(
                         &self.frame,
-                        "删除此 API 密钥？使用此密钥的调用将失效。",
+                        "删除 API 密钥",
+                        &format!("删除 API 密钥{name}？使用此密钥的调用将失效。"),
+                        "删除密钥",
+                        "取消",
                     ) {
                         self.request("删除密钥", "DELETE", &format!("/keys/{id}"), Value::Null);
                     }
@@ -1018,12 +1060,12 @@ impl SquadPage {
                 self.form("兑换", "POST", "/redeem", json!({"code":""}));
             }
             ("organization", "primary") => {
-                if self.state.borrow()["organization"]["control_mode"] == "admin_locked" {
+                if self.workspace.billing.locked() {
                     super::show_info(
                         &self.frame,
                         "当前扣费身份由组织管理员锁定，请联系管理员调整",
                     );
-                } else if id.is_some()
+                } else if id.is_some_and(|id| id > 0)
                     && super::external_import::confirm(
                         &self.frame,
                         &format!(
@@ -1167,211 +1209,6 @@ fn pending_next(
         query_async(&frame, request_api, "核对操作结果", &read_path, inspect);
     } else {
         inspect(None);
-    }
-}
-fn security(frame: &Frame, api: ApiClient) {
-    let choices = ["修改密码", "通知邮箱", "双因素认证 / 通行密钥"];
-    let selection = forms::choice(frame, "账户安全", &choices);
-    match selection {
-        Some(0) => {
-            forms::edit(
-                frame,
-                api,
-                "修改密码",
-                "PUT",
-                "/user/password",
-                json!({"old_password":"","new_password":""}),
-            );
-        }
-        Some(1) => notify_email(frame, api),
-        Some(2) => payment::official_window(
-            frame,
-            api,
-            "账户安全验证",
-            &format!("{}/profile", crate::desktop::squad::ORIGIN),
-            None,
-        ),
-        _ => {}
-    }
-}
-fn notify_email(frame: &Frame, api: ApiClient) {
-    let parent = *frame;
-    query_async(
-        frame,
-        api.clone(),
-        "读取通知邮箱",
-        "/user/profile",
-        move |profile| {
-            if let Some(profile) = profile {
-                notify_email_loaded(&parent, api, profile);
-                dialog_job::refresh_async_host(&parent);
-            }
-        },
-    );
-}
-fn notify_email_loaded(frame: &Frame, api: ApiClient, profile: Value) {
-    let rows = profile["balance_notify_extra_emails"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let chrome = SquadDialog::new(
-        frame,
-        "通知邮箱",
-        "管理接收账户通知的邮箱。",
-        Size::new(640, 500),
-    );
-    let dialog = chrome.dialog;
-    let (primary, details) = chrome.section("主邮箱");
-    let email =
-        super::squad_dialog::field_label(&primary, profile["email"].as_str().unwrap_or("未设置"));
-    details.add(&email, 0, SizerFlag::Expand, 0);
-    let reminder = super::squad_dialog::note(
-        &primary,
-        match profile["balance_notify_enabled"].as_bool() {
-            Some(true) => "余额提醒已开启",
-            Some(false) => "余额提醒未开启",
-            None => "",
-        },
-    );
-    details.add(&reminder, 0, SizerFlag::Top, primary.from_dip(8));
-    let (card, column) = chrome.section("其他通知邮箱");
-    let list = ListBox::builder(&card).build();
-    list.set_background_color(theme::theme().bg_card);
-    list.set_foreground_color(theme::theme().ink_primary);
-    list.set_font(&theme::font(theme::TextRole::Body));
-    list.set_min_size(Size::new(0, card.from_dip(126)));
-    for row in &rows {
-        list.append(&format!(
-            "{} · {}",
-            row["email"].as_str().unwrap_or("通知邮箱"),
-            if row["disabled"] == true {
-                "已停用"
-            } else {
-                "已启用"
-            }
-        ));
-    }
-    if !rows.is_empty() {
-        list.set_selection(0, true);
-    }
-    column.add(
-        &list,
-        0,
-        SizerFlag::Expand | SizerFlag::Bottom,
-        card.from_dip(12),
-    );
-    let tools = BoxSizer::builder(Orientation::Horizontal).build();
-    let toggle = Button::builder(&card).with_label("停用").build();
-    let remove = Button::builder(&card)
-        .with_label("移除")
-        .with_kind(ButtonKind::Ghost)
-        .build();
-    tools.add(&toggle, 0, SizerFlag::Right, card.from_dip(8));
-    tools.add(&remove, 0, SizerFlag::default(), 0);
-    column.add_sizer(&tools, 0, SizerFlag::Expand, 0);
-    let update_rows = rows.clone();
-    let update = Rc::new(move || {
-        let selected = list
-            .get_selection()
-            .and_then(|index| update_rows.get(index as usize));
-        toggle.enable(selected.is_some());
-        remove.enable(selected.is_some());
-        toggle.set_label(if selected.is_some_and(|row| row["disabled"] == true) {
-            "启用"
-        } else {
-            "停用"
-        });
-    });
-    update();
-    list.on_selection_changed(move |_| update());
-    let close = Button::builder(&dialog)
-        .with_id(ID_CANCEL)
-        .with_label("关闭")
-        .with_kind(ButtonKind::Ghost)
-        .build();
-    close.on_click(move |_| dialog.end_modal(ID_CANCEL));
-    let add = Button::builder(&dialog)
-        .with_label("添加邮箱")
-        .with_kind(ButtonKind::Primary)
-        .build();
-    chrome
-        .actions
-        .add(&close, 0, SizerFlag::Right, dialog.from_dip(8));
-    chrome.actions.add(&add, 0, SizerFlag::default(), 0);
-    let selected: Rc<Cell<Option<(u8, usize)>>> = Default::default();
-    let selection = selected.clone();
-    add.on_click(move |_| {
-        selection.set(Some((0, 0)));
-        dialog.end_modal(ID_OK);
-    });
-    for (button, operation) in [(toggle, 1), (remove, 2)] {
-        let selection = selected.clone();
-        button.on_click(move |_| {
-            if let Some(index) = list.get_selection() {
-                selection.set(Some((operation, index as usize)));
-                dialog.end_modal(ID_OK);
-            }
-        });
-    }
-    chrome.finish();
-    let accepted = chrome.show_modal() == ID_OK;
-    let selection = if accepted { selected.get() } else { None };
-    dialog_job::finish_dialog(dialog);
-    dialog.destroy();
-    match selection {
-        Some((0, _)) => {
-            let email = forms::prompt(frame, "添加通知邮箱", "email", "");
-            if let Some(email) = email {
-                let parent = *frame;
-                let follow = api.clone();
-                dialog_job::run_async(
-                    frame,
-                    api,
-                    "发送验证码",
-                    "/api/desktop/squad/request",
-                    json!({"method":"POST","path":"/user/notify-email/send-code","body":{"email":email}}),
-                    move |value| {
-                        if value.is_some() {
-                            forms::edit(
-                                &parent,
-                                follow,
-                                "验证通知邮箱",
-                                "POST",
-                                "/user/notify-email/verify",
-                                json!({"email":email,"code":""}),
-                            );
-                            dialog_job::refresh_async_host(&parent);
-                        }
-                    },
-                );
-            }
-        }
-        Some((operation @ (1 | 2), index)) => {
-            if let Some(row) = rows.get(index) {
-                if operation == 1 {
-                    let parent = *frame;
-                    dialog_job::run_async(
-                        frame,
-                        api,
-                        "调整邮箱通知",
-                        "/api/desktop/squad/request",
-                        json!({"method":"PUT","path":"/user/notify-email/toggle","body":{"email":row["email"],"disabled":row["disabled"]!=true}}),
-                        move |_| dialog_job::refresh_async_host(&parent),
-                    );
-                } else if super::external_import::confirm(frame, "移除此通知邮箱？") {
-                    let parent = *frame;
-                    dialog_job::run_async(
-                        frame,
-                        api,
-                        "移除邮箱",
-                        "/api/desktop/squad/request",
-                        json!({"method":"DELETE","path":"/user/notify-email","body":{"email":row["email"]}}),
-                        move |_| dialog_job::refresh_async_host(&parent),
-                    );
-                }
-            }
-        }
-        _ => {}
     }
 }
 fn key_form(frame: &Frame, api: ApiClient, row: Option<&Value>) {
@@ -1524,6 +1361,21 @@ fn key_details(frame: &Frame, key: &Value) {
     dialog_job::finish_dialog(dialog);
     dialog.destroy();
 }
+const FUNDING_FIELDS: [&str; 4] = [
+    "source_type",
+    "business_unit_id",
+    "department_id",
+    "enabled",
+];
+
+fn funding_changed(original: &[Value], rows: &[Value]) -> bool {
+    original.len() != rows.len()
+        || original
+            .iter()
+            .zip(rows)
+            .any(|(before, after)| FUNDING_FIELDS.iter().any(|key| before[*key] != after[*key]))
+}
+
 fn funding_order(frame: &Frame, api: ApiClient, state: &Value) {
     let items: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(
         state["funding_priorities"]
@@ -1575,6 +1427,7 @@ fn funding_order(frame: &Frame, api: ApiClient, state: &Value) {
         .add(&close, 0, SizerFlag::Right, dialog.from_dip(8));
     chrome.actions.add(&save, 0, SizerFlag::default(), 0);
     let rows = items.clone();
+    let original = items.borrow().clone();
     let update = Rc::new(move || {
         let rows = rows.borrow();
         let selected = list.get_selection().map(|index| index as usize);
@@ -1592,6 +1445,7 @@ fn funding_order(frame: &Frame, api: ApiClient, state: &Value) {
             },
         );
         save.enable(!rows.is_empty());
+        save.set_primary(funding_changed(&original, &rows));
     });
     let rows = items.clone();
     let after_refresh = update.clone();
@@ -1664,7 +1518,7 @@ fn funding_order(frame: &Frame, api: ApiClient, state: &Value) {
     let job = dialog_job::bind(dialog, save, status, api, move || {
         Ok((
             "/api/desktop/squad/request".into(),
-            json!({"method":"PUT","path":"/user/organization/funding-priorities","body":{"items":items.borrow().iter().map(|r|organization::pick(r,&["source_type","business_unit_id","department_id","enabled"])).collect::<Vec<_>>()}}),
+            json!({"method":"PUT","path":"/user/organization/funding-priorities","body":{"items":items.borrow().iter().map(|r|organization::pick(r,&FUNDING_FIELDS)).collect::<Vec<_>>()}}),
         ))
     });
     chrome.finish();
@@ -1677,6 +1531,24 @@ fn funding_order(frame: &Frame, api: ApiClient, state: &Value) {
 #[cfg(test)]
 mod tests {
     use super::super::squad_login::{login_navigation, same_origin};
+    #[test]
+    fn funding_priority_tracks_order_and_enabled_not_display_labels() {
+        use serde_json::json;
+        let original = [
+            json!({"source_type":"organization","business_unit_id":1,"department_id":2,"enabled":true}),
+            json!({"source_type":"organization","business_unit_id":1,"department_id":3,"enabled":true}),
+        ];
+        let mut draft = original.clone();
+        draft.swap(0, 1);
+        assert!(super::funding_changed(&original, &draft));
+        draft.swap(0, 1);
+        draft[0]["department_name"] = json!("示例部门");
+        assert!(!super::funding_changed(&original, &draft));
+        draft[1]["enabled"] = json!(false);
+        assert!(super::funding_changed(&original, &draft));
+        draft[1]["enabled"] = json!(true);
+        assert!(!super::funding_changed(&original, &draft));
+    }
     #[test]
     fn login_boundary_is_exact_origin_and_known_verifiers() {
         assert!(same_origin(

@@ -1,4 +1,7 @@
 //! Native client workspace. Legacy editors keep their protected save services.
+mod enhanced;
+mod model_edits;
+
 use super::{
     api::ApiClient,
     dialog_job,
@@ -25,46 +28,49 @@ use wxdragon::{prelude::*, timer::Timer, widgets::SimpleBook};
 enum ClientUpdate {
     Models(Result<Value, String>),
     Activity(Result<Value, String>),
-    Library(Result<Value, String>),
 }
 type Slot = Arc<Mutex<Vec<ClientUpdate>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClientTab {
+    Overview,
+    Models,
+    Settings,
+}
 
 #[derive(Clone)]
 pub(super) struct ClientPage {
     pub page: Panel,
     pub launch: Button,
-    #[cfg(windows)]
-    pub(super) action_status: StaticText,
     pub reload: Button,
     pub model_host: Panel,
     pub settings_host: Panel,
-    pub skills_host: Panel,
-    pub mcp_host: Panel,
-    settings: super::client_header::ClientSettings,
+    pub(super) settings: super::client_header::ClientSettings,
     management: Option<super::client_management::Management>,
     workbuddy_share: Option<super::workbuddy_share_settings::ShareSettings>,
     id: ClientId,
     graph: Panel,
     state_label: StaticText,
-    error: StaticText,
+    error: Option<StaticText>,
+    model_error_reported: Rc<Cell<bool>>,
+    enhanced: Option<Rc<enhanced::Overview>>,
     action_job: Rc<dialog_job::InlineJob>,
-    model_loading: super::loading::LoadingIndicator,
     model_list: super::model_list::ModelList,
     model_fields: Option<super::model_fields::ModelFields>,
     model_view: super::model_fields::ModelPage,
     editing_id: Rc<RefCell<Option<String>>>,
     draft: Rc<RefCell<Option<(Value, Value)>>>,
     editing_snapshot: Rc<RefCell<Option<(Value, Value)>>>,
+    edits: Rc<RefCell<model_edits::ModelEdits>>,
     model_refresher: Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>,
     model_adder: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
     model_focuser: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>,
     model_saved: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
     model_remover: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>,
-    codex_selection: Rc<RefCell<Option<(Vec<String>, Vec<String>)>>>,
+    codex_selection: Rc<RefCell<Option<(Vec<String>, bool)>>>,
     models_render_pending: Rc<Cell<bool>>,
     models: Rc<RefCell<Value>>,
     activity: Rc<RefCell<Value>>,
-    library: Rc<RefCell<Value>>,
     rows: Rc<RefCell<Vec<Value>>>,
     api: ApiClient,
     frame: Frame,
@@ -72,7 +78,6 @@ pub(super) struct ClientPage {
     busy: Rc<Cell<bool>>,
     refresh_pending: Rc<Cell<bool>>,
     activity_busy: Arc<AtomicBool>,
-    library_busy: Arc<AtomicBool>,
     pending: Slot,
     timer: Rc<RefCell<Option<Timer<Panel>>>>,
     last: Rc<Cell<Instant>>,
@@ -117,11 +122,19 @@ impl ClientPage {
         status_page.set_background_color(t.bg_app);
         let status_sizer = BoxSizer::builder(Orientation::Vertical).build();
         let graph = Panel::builder(&status_page).build();
-        graph.set_min_size(visual::dip_size(&graph, 620, 430));
+        let codex = id == ClientId::Codex;
+        graph.set_min_size(if codex {
+            visual::dip_size(&graph, 320, 210)
+        } else {
+            visual::dip_size(&graph, 620, 430)
+        });
         graph.set_background_style(BackgroundStyle::Paint);
         visual::redraw_on_resize(graph);
         graph.set_background_color(t.bg_app);
         status_sizer.add(&graph, 0, SizerFlag::Expand, 0);
+        let enhanced = codex.then(|| {
+            enhanced::Overview::new(status_page, &status_sizer, frame, api.clone())
+        });
         super::shell::inset_page_content(&status_page, status_sizer);
         book.add_page(&status_page, "状态概览", !cfg!(target_os = "linux"), None);
         let model_view = super::model_fields::ModelPage::new(&book, id);
@@ -137,27 +150,37 @@ impl ClientPage {
         );
         let model_host = model_view.legacy_host;
         book.add_page(&model_view.page, "模型", cfg!(target_os = "linux"), None);
-        let hosts = std::array::from_fn::<_, 3, _>(|i| {
+        // Keep the settings and management indices stable without constructing hidden resource views.
+        for title in ["Skill", "MCP"] {
+            book.add_page(&Panel::builder(&book).build(), title, false, None);
+        }
+        let grouped_settings = super::client_header::grouped_settings(id);
+        let settings_host = {
             let viewport = ScrolledWindow::builder(&book)
                 .with_style(ScrolledWindowStyle::VScroll)
                 .build();
-            viewport.set_scroll_rate(0, viewport.from_dip(10));
-            viewport.set_background_color(t.bg_app);
-            let host = Panel::builder(&viewport).build();
-            host.set_background_color(t.bg_app);
-            host.set_sizer(BoxSizer::builder(Orientation::Vertical).build(), true);
-            let layout = BoxSizer::builder(Orientation::Vertical).build();
-            layout.add(&host, 1, SizerFlag::Expand, 0);
-            super::shell::inset_page_content(&viewport, layout);
-            book.add_page(&viewport, ["Skill", "MCP", "接入设置"][i], false, None);
+            let host = if grouped_settings {
+                super::setting_groups::settings_host(&viewport)
+            } else {
+                viewport.set_scroll_rate(0, viewport.from_dip(10));
+                viewport.set_background_color(t.bg_app);
+                let host = Panel::builder(&viewport).build();
+                host.set_background_color(t.bg_app);
+                host.set_sizer(BoxSizer::builder(Orientation::Vertical).build(), true);
+                let layout = BoxSizer::builder(Orientation::Vertical).build();
+                layout.add(&host, 1, SizerFlag::Expand, 0);
+                super::shell::inset_page_content(&viewport, layout);
+                host
+            };
+            book.add_page(&viewport, "接入设置", false, None);
             host
-        });
-        let settings = super::client_header::ClientSettings::new(&hosts[2], id);
+        };
+        let settings = super::client_header::ClientSettings::new(&settings_host, id);
         let management = header
             .check_clients
             .zip(host)
             .map(|(check, host)| super::client_management::Management::new(&book, check, host, frame));
-        if let Some(col) = hosts[2].get_sizer() {
+        if !grouped_settings && let Some(col) = settings_host.get_sizer() {
             col.add(
                 &settings.panel,
                 0,
@@ -166,13 +189,16 @@ impl ClientPage {
             );
         }
         let workbuddy_share = (id == ClientId::WorkBuddy && !cfg!(target_os = "linux")).then(|| {
-            super::workbuddy_share_settings::ShareSettings::new(&hosts[2], frame, api.clone())
+            super::workbuddy_share_settings::ShareSettings::new(&settings_host, frame, api.clone())
         });
         column.add(&book, 1, SizerFlag::Expand, 0);
-        let error = StaticText::builder(&page).with_label("").build();
-        error.set_foreground_color(t.error);
-        error.hide();
-        column.add(&error, 0, SizerFlag::Expand | SizerFlag::All, 10);
+        let error = (!codex).then(|| {
+            let error = StaticText::builder(&page).with_label("").build();
+            error.set_foreground_color(t.error);
+            error.hide();
+            column.add(&error, 0, SizerFlag::Expand | SizerFlag::All, 10);
+            error
+        });
         let action_status = StaticText::builder(&page).with_label("").build();
         action_status.set_name("client-action-status");
         action_status.hide();
@@ -183,19 +209,14 @@ impl ClientPage {
             page.from_dip(10),
         );
         let action_job = Rc::new(dialog_job::InlineJob::new(page, action_status));
-        let model_loading = super::loading::LoadingIndicator::for_button(&page, reload);
         page.set_sizer(column, true);
         shell.register_viewport(PageId::Client(id), &page);
         let ui = Self {
             page,
             launch: open,
-            #[cfg(windows)]
-            action_status,
             reload,
             model_host,
-            skills_host: hosts[0],
-            mcp_host: hosts[1],
-            settings_host: hosts[2],
+            settings_host,
             settings,
             management,
             workbuddy_share,
@@ -203,14 +224,16 @@ impl ClientPage {
             graph,
             state_label,
             error,
+            model_error_reported: Default::default(),
+            enhanced,
             action_job,
-            model_loading,
             model_list,
             model_fields,
             model_view,
             editing_id: Default::default(),
             draft: Default::default(),
             editing_snapshot: Default::default(),
+            edits: Default::default(),
             model_refresher: Default::default(),
             model_adder: Default::default(),
             model_focuser: Default::default(),
@@ -220,7 +243,6 @@ impl ClientPage {
             models_render_pending: Default::default(),
             models: Default::default(),
             activity: Default::default(),
-            library: Default::default(),
             rows: Default::default(),
             api,
             frame,
@@ -228,7 +250,6 @@ impl ClientPage {
             busy: Default::default(),
             refresh_pending: Default::default(),
             activity_busy: Default::default(),
-            library_busy: Default::default(),
             pending: Default::default(),
             timer: Default::default(),
             last: Rc::new(Cell::new(Instant::now() - Duration::from_secs(30))),
@@ -314,35 +335,34 @@ impl ClientPage {
         let u = ui.clone();
         add.on_click(move |_| u.add());
         let u = ui.clone();
-        ui.model_view.remove_saved.on_click(move |_| {
-            if u.selected().is_some_and(|r| r["draft"] == true) {
-                u.remove();
-                return;
-            }
-            let model = u
-                .selected()
-                .and_then(|r| r["model"].as_str().map(str::to_string));
-            if let (Some(model), Some(remove)) = (model, u.model_remover.borrow().clone()) {
-                remove(&model);
-            }
-        });
+        ui.model_list.on_remove(move |index| u.remove_at(index));
         let u = ui.clone();
         ui.model_view
             .back
             .on_click(move |_| u.model_view.show_draft(false));
         if let Some(fields) = &ui.model_fields {
             let u = ui.clone();
-            ui.model_list.on_selection_changed(move |_| u.fill_model());
-            let u = ui.clone();
-            fields.connection.on_click(move |_| u.edit());
+            ui.model_list.on_selection_changed(move |_| {
+                u.fill_model();
+                // Only an explicit click on a visible model should change the
+                // candidate channel or clear an ongoing search.
+                if let Some(row) = u.selected().filter(|r| r["codexCatalog"] == true)
+                    && let (Some(focus), Some(model)) =
+                        (u.model_focuser.borrow().clone(), row["model"].as_str())
+                {
+                    focus(model);
+                }
+            });
             let u = ui.clone();
             fields.save.on_click(move |_| u.save_model());
             let u = ui.clone();
-            fields.remove.on_click(move |_| u.remove());
-            let u = ui.clone();
-            fields.restore.on_click(move |_| u.restore());
-            let u = ui.clone();
             fields.reload.on_click(move |_| u.reload_model());
+            if ui.keeps_edits() {
+                let u = ui.clone();
+                fields.on_edit_changed(move || u.remember_edit());
+                let u = ui.clone();
+                fields.discard.on_click(move |_| u.reload_model());
+            }
         }
         let timer = Timer::new(&page);
         let u = ui.clone();
@@ -374,6 +394,16 @@ impl ClientPage {
         ui.timer.borrow_mut().replace(timer);
         ui
     }
+    pub(super) fn invalidate_enhanced_checks(&self) {
+        if let Some(overview) = &self.enhanced {
+            overview.invalidate();
+        }
+    }
+    pub(super) fn record_enhanced_launch(&self, success: bool, report: Option<&Value>) {
+        if let Some(overview) = &self.enhanced {
+            overview.record(success, report);
+        }
+    }
     pub fn attach_model<W: WxWidget>(&self, page: &W) {
         if let Some(sizer) = self.model_host.get_sizer() {
             sizer.add(page, 1, SizerFlag::Expand, 0);
@@ -392,8 +422,11 @@ impl ClientPage {
     pub fn on_model_remove(&self, remove: impl Fn(&str) + 'static) {
         *self.model_remover.borrow_mut() = Some(Rc::new(remove));
     }
-    pub fn set_codex_selection(&self, models: Vec<String>, base: Vec<String>) {
-        *self.codex_selection.borrow_mut() = Some((models, base));
+    pub(super) fn enable_model_editor(&self, enabled: bool) {
+        self.model_view.page.enable(enabled);
+    }
+    pub fn set_codex_selection(&self, models: Vec<String>, dirty: bool) {
+        *self.codex_selection.borrow_mut() = Some((models, dirty));
         // A checkbox command is still running. Updating list rows in place is
         // safe, but defer focusing/rebuilding its originating checkbox panel.
         self.models_render_pending.set(true);
@@ -404,6 +437,7 @@ impl ClientPage {
         self.editing_snapshot.borrow_mut().take();
         self.editing_id.borrow_mut().take();
         self.models_render_pending.set(true);
+        self.refresh_pending.set(true);
         if self.active.get() {
             self.fetch();
         }
@@ -418,22 +452,6 @@ impl ClientPage {
         let Some(column) = host.get_sizer() else {
             return;
         };
-        if self.id == ClientId::Tiangong {
-            let assistance = Button::builder(&host)
-                .with_label("本机协助")
-                .with_kind(super::controls::ButtonKind::Secondary)
-                .build();
-            assistance.set_name("tiangong-local-assistance");
-            let api = self.api.clone();
-            let frame = self.frame;
-            assistance.on_click(move |_| super::local_assistance::show(&frame, api.clone()));
-            column.add(
-                &assistance,
-                0,
-                SizerFlag::Left | SizerFlag::Bottom,
-                host.from_dip(16),
-            );
-        }
         if self.id == ClientId::WebStorm {
             let export = Button::builder(&host)
                 .with_label("导出 AI Assistant 辅助插件")
@@ -561,6 +579,18 @@ impl ClientPage {
             self.reload.enable(false);
         }
     }
+    pub(super) fn client_id(&self) -> ClientId {
+        self.id
+    }
+
+    pub(super) fn open_tab(&self, tab: ClientTab) {
+        self.select(match tab {
+            ClientTab::Overview => 0,
+            ClientTab::Models => 1,
+            ClientTab::Settings => 4,
+        });
+    }
+
     pub fn enter(&self, page: PageId) {
         let active = page == PageId::Client(self.id);
         let entering = active && !self.active.get();
@@ -571,6 +601,11 @@ impl ClientPage {
                 // replacement; a hidden page must not keep its busy flag set.
                 self.apply_pending();
                 if entering {
+                    if self.book.selection() == 0
+                        && let Some(overview) = &self.enhanced
+                    {
+                        overview.reflow();
+                    }
                     self.refresh_pending.set(true);
                     self.refresh_legacy_models(false);
                     if let Some(share) = &self.workbuddy_share {
@@ -594,19 +629,14 @@ impl ClientPage {
     fn fetch(&self) {
         self.last.set(Instant::now());
         self.fetch_models();
-        // Model lists must not wait for process/resource discovery. Those
-        // snapshots are only needed by the client's visible overview.
+        // Only the visible overview needs a separate process activity snapshot.
         if self.book.get_page(0).is_some_and(|page| page.is_shown()) {
-            self.fetch_auxiliary(false);
-            self.fetch_auxiliary(true);
+            self.fetch_activity();
         }
     }
     fn fetch_models(&self) {
         if self.busy.replace(true) {
             return;
-        }
-        if self.refresh_pending.get() || self.models.borrow()["revision"].is_null() {
-            self.model_loading.start("读取模型中…");
         }
         self.refresh_pending.set(false);
         let (api, slot) = (self.api.clone(), self.pending.clone());
@@ -618,26 +648,16 @@ impl ClientPage {
             wxdragon::wake_up_idle();
         });
     }
-    fn fetch_auxiliary(&self, library: bool) {
-        let flag = if library {
-            self.library_busy.clone()
-        } else {
-            self.activity_busy.clone()
-        };
+    fn fetch_activity(&self) {
+        let flag = self.activity_busy.clone();
         if flag.swap(true, Ordering::SeqCst) {
             return;
         }
         let (api, slot) = (self.api.clone(), self.pending.clone());
         std::thread::spawn(move || {
-            let update = if library {
-                ClientUpdate::Library(
-                    api.get_with_timeout("/api/desktop/library", Duration::from_secs(10)),
-                )
-            } else {
-                ClientUpdate::Activity(
-                    api.get_with_timeout("/api/desktop/activity", Duration::from_secs(5)),
-                )
-            };
+            let update = ClientUpdate::Activity(
+                api.get_with_timeout("/api/desktop/activity", Duration::from_secs(5)),
+            );
             if let Ok(mut messages) = slot.lock() {
                 messages.push(update);
             }
@@ -655,7 +675,6 @@ impl ClientPage {
         for message in messages {
             match message {
                 ClientUpdate::Models(result) => {
-                    self.model_loading.finish();
                     self.busy.set(false);
                     if self.refresh_pending.replace(false) {
                         // A save happened during this read. Discard its stale
@@ -670,12 +689,27 @@ impl ClientPage {
                             self.model_view
                                 .add
                                 .enable(!self.models.borrow()["revision"].is_null());
-                            self.error.hide();
+                            self.model_error_reported.set(false);
+                            if let Some(label) = self.error {
+                                label.hide();
+                            }
                         }
                         Err(error) => {
-                            self.error.set_label(&error);
-                            self.error.wrap(700);
-                            self.error.show(true);
+                            if let Some(label) = self.error {
+                                label.set_label(&error);
+                                label.wrap(700);
+                                label.show(true);
+                            } else if self.active.get()
+                                && self.page.is_shown()
+                                && self.frame.is_shown()
+                                && !self.frame.is_iconized()
+                                && !self.model_error_reported.replace(true)
+                            {
+                                super::feedback::error(
+                                    &self.frame,
+                                    &format!("读取 ChatGPT 模型配置失败：{error}"),
+                                );
+                            }
                         }
                     }
                 }
@@ -686,11 +720,6 @@ impl ClientPage {
                         render = true;
                     }
                 }
-                ClientUpdate::Library(result) => {
-                    if let Ok(value) = result {
-                        *self.library.borrow_mut() = value;
-                    }
-                }
             }
         }
         if render {
@@ -699,7 +728,8 @@ impl ClientPage {
     }
     fn render(&self) {
         self.settings.set_targets(&self.models.borrow(), self.id);
-        let selected = self.model_list.get_selection().and_then(|i| {
+        let old_index = self.model_list.get_selection();
+        let selected = old_index.and_then(|i| {
             self.rows
                 .borrow()
                 .get(i as usize)
@@ -722,10 +752,11 @@ impl ClientPage {
                 .codex_selection
                 .borrow()
                 .clone()
-                .and_then(|(models, base)| {
-                    (!super::codex_tab::same_model_set(&models, &base)
-                        || self.models.borrow().get("codexVisibleModels").is_none())
-                    .then_some(models)
+                .and_then(|(models, dirty)| {
+                    // Rechecking a visible ID can change its source without
+                    // changing the set of IDs. Follow the picker's draft.
+                    (dirty || self.models.borrow().get("codexVisibleModels").is_none())
+                        .then_some(models)
                 })
                 .unwrap_or_else(|| {
                     self.models.borrow()["codexVisibleModels"]
@@ -747,26 +778,28 @@ impl ClientPage {
                 .map(|s| Value::String(source_label(s)))
                 .unwrap_or_else(|| "独立配置".into());
         }
+        self.reconcile_edits(&mut rows);
         if let Some((row, _)) = self.draft.borrow().as_ref() {
             rows.push(row.clone());
         }
         let labels = rows
             .iter()
-            .map(|row| {
-                format!(
-                    "{}{}",
-                    row["label"].as_str().unwrap_or("模型"),
-                    if row["using"] == false {
-                        " · 未使用"
-                    } else if row["using"].is_null() && row["draft"] != true {
-                        " · 待核对"
-                    } else {
-                        ""
-                    }
-                )
-            })
+            .map(|row| self.model_label(row))
             .collect::<Vec<_>>();
         self.model_list.replace(&labels);
+        for (i, row) in rows.iter().enumerate() {
+            self.model_list
+                .set_remove_action(i as u32, self.remove_action(row));
+        }
+        if self.keeps_edits() || self.id == ClientId::Codex {
+            // Clearing the last visible model is still a change to save.
+            let pending = self
+                .codex_selection
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, dirty)| *dirty);
+            self.model_view.add.set_primary(rows.is_empty() && !pending);
+        }
         let index = selected
             .and_then(|id| rows.iter().position(|r| r["id"] == id))
             .unwrap_or(0);
@@ -774,9 +807,6 @@ impl ClientPage {
             self.model_list.set_selection(index as u32, true);
         }
         *self.rows.borrow_mut() = rows;
-        self.model_view
-            .remove_saved
-            .enable(!self.rows.borrow().is_empty());
         let id = self
             .selected()
             .and_then(|r| r["id"].as_str().map(str::to_string));
@@ -787,29 +817,15 @@ impl ClientPage {
                     && (view["targets"] != current["targets"] || view["sources"] != current["sources"])
             },
         );
-        if *self.editing_id.borrow() != id || draft_choices_changed {
+        if *self.editing_id.borrow() != id
+            || draft_choices_changed
+            || (id.is_none() && old_index.is_some())
+            || self.should_refresh_saved_model()
+            || (self.id == ClientId::Codex && old_index != self.model_list.get_selection())
+        {
             self.fill_model();
         }
-        if let Some(fields) = &self.model_fields {
-            let has_recovery = self.models.borrow()["operations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|o| {
-                    self.models.borrow()["targets"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|t| t["id"] == o["targetId"] && t["client"] == self.id.key())
-                });
-            fields.restore.show(has_recovery);
-            fields.reload.show(
-                self.editing_snapshot
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|(_, view)| view["revision"] != self.models.borrow()["revision"]),
-            );
-        }
+        self.update_edit_status();
         let data = self.activity.borrow();
         let state = data["clients"]
             .as_array()
@@ -841,6 +857,7 @@ impl ClientPage {
             .and_then(|i| self.rows.borrow().get(i as usize).cloned())
     }
     fn fill_model(&self) {
+        self.remember_edit();
         if let (Some((mut previous, _)), Some(fields)) =
             (self.editing_snapshot.borrow().clone(), &self.model_fields)
         {
@@ -881,8 +898,7 @@ impl ClientPage {
                 (row.clone(), view)
             })
         } else {
-            row.as_ref()
-                .map(|r| (r.clone(), self.models.borrow().clone()))
+            row.as_ref().map(|r| self.saved_snapshot(r))
         };
         *self.editing_id.borrow_mut() = row
             .as_ref()
@@ -890,34 +906,27 @@ impl ClientPage {
         if let Some(fields) = &self.model_fields
             && self.id != ClientId::Codex
         {
-            let native = row.as_ref().is_some_and(|r| {
-                self.models.borrow()["targets"]
+            let snapshot = self.editing_snapshot.borrow();
+            let native = snapshot.as_ref().is_some_and(|(r, view)| {
+                view["targets"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .any(|t| t["id"] == r["targetId"] && t["modelMode"] == "native")
             });
-            fields.fill(row.as_ref(), native);
-            if let Some(row) = row.as_ref().filter(|r| r["draft"] == true) {
-                fields.restore_draft(&row["draftFields"]);
-            }
-            fields.reload.show(
-                self.editing_snapshot
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|(_, view)| view["revision"] != self.models.borrow()["revision"]),
-            );
-        }
-        if self.id == ClientId::Codex {
-            self.model_view
-                .show_draft(row.as_ref().is_some_and(|r| r["draft"] == true));
-            if let Some(row) = row.as_ref().filter(|r| r["codexCatalog"] == true) {
-                if let (Some(focus), Some(model)) =
-                    (self.model_focuser.borrow().clone(), row["model"].as_str())
-                {
-                    focus(model);
+            fields.fill(snapshot.as_ref().map(|(row, _)| row), native);
+            if let Some((row, _)) = snapshot.as_ref() {
+                if row["draft"] == true {
+                    fields.restore_draft(&row["draftFields"]);
+                } else {
+                    self.restore_edit(row);
                 }
             }
+            self.update_edit_status();
+        }
+        if self.id == ClientId::Codex {
+            let draft = row.as_ref().is_some_and(|r| r["draft"] == true);
+            self.model_view.show_draft(draft);
         }
     }
     fn reload_model(&self) {
@@ -937,10 +946,21 @@ impl ClientPage {
             }
             self.editing_snapshot.borrow_mut().take();
             *self.draft.borrow_mut() = Some((row, view));
+        } else if self.keeps_edits()
+            && let Some(row) = self.selected()
+        {
+            self.forget_edit(&row);
+            self.render();
+            return;
         }
         self.fill_model();
     }
     fn save_model(&self) {
+        if self.stale_saved_model() {
+            self.action_job
+                .feedback("配置已更新，当前修改已保留。请先核对。", true);
+            return;
+        }
         let (Some((row, view)), Some(fields)) =
             (self.editing_snapshot.borrow().clone(), &self.model_fields)
         else {
@@ -966,9 +986,8 @@ impl ClientPage {
                 "/api/desktop/models/use"
             },
             body,
-            move |u, _| {
-                u.draft.borrow_mut().take();
-                u.editing_snapshot.borrow_mut().take();
+            move |u, result| {
+                u.model_saved_locally(&row, &view, &result);
                 if let Some(saved) = u.model_saved.borrow().clone() {
                     saved();
                 }
@@ -976,7 +995,6 @@ impl ClientPage {
                     u.model_view.show_draft(false);
                     u.refresh_legacy_models(true);
                 }
-                u.editing_id.borrow_mut().take();
             },
         );
     }
@@ -1014,144 +1032,64 @@ impl ClientPage {
             self.begin_model_draft();
         }
     }
-    fn edit(&self) {
-        let Some(row) = self.selected() else {
+    fn remove_action(&self, row: &Value) -> Option<&'static str> {
+        if row["draft"] == true {
+            return Some("放弃新建");
+        }
+        if self.id == ClientId::Codex {
+            return (row["codexCatalog"] == true)
+                .then_some("从可见列表移除（保存后生效，不删除来源模型）");
+        }
+        if row["removed"] == true || self.edit_conflicts(row) {
+            return None;
+        }
+        Some("移除模型")
+    }
+
+    fn remove_at(&self, index: u32) {
+        let Some(row) = self.rows.borrow().get(index as usize).cloned() else {
             return;
         };
-        self.action(
-            "读取模型配置",
-            "/api/desktop/models/read",
-            json!({"id":row["id"]}),
-            move |u, value| {
-                // Reading in the background must not open an editor over a
-                // different page the user has moved to in the meantime.
-                if !u.active.get() { return; }
-                let Ok(mut provider) = serde_json::from_value::<crate::ai_gateway::config::ProviderConfig>(value) else {
-                    u.action_job.feedback("模型配置格式不兼容，请重新读取", true);
-                    return;
-                };
-                provider.name = row["label"].as_str().unwrap_or("模型").into();
-                provider.desktop_binding = None;
-                if let Some(provider) = super::show_ai_gw_channel_dialog(
-                    &u.frame,
-                    super::text::GuiText::new(super::load_gui_locale()),
-                    &u.api,
-                    Some(&provider),
-                ) {
-                    let view = u.models.borrow();
-                    let body = json!({"revision":view["revision"],"targetId":row["targetId"],"id":row["id"],"label":provider.name,"provider":provider,"using":true});
-                    drop(view);
-                    u.action("保存客户端模型", "/api/desktop/models/use", body, |_, _| {});
-                }
-            }
-        );
-    }
-    fn remove(&self) {
-        if self.selected().is_some_and(|r| r["draft"] == true) {
+        if self.remove_action(&row).is_none() {
+            return;
+        }
+        if row["draft"] == true {
             self.draft.borrow_mut().take();
-            self.editing_snapshot.borrow_mut().take();
-            self.editing_id.borrow_mut().take();
-            if matches!(
-                self.id,
-                ClientId::Codex | ClientId::WorkBuddy | ClientId::Tiangong
-            ) {
-                self.model_view.show_draft(false);
-            }
+            self.forget_edit(&row);
+            self.model_view.show_draft(false);
             self.render();
             return;
         }
-        let Some(row) = self.selected() else {
+        if self.id == ClientId::Codex {
+            if let (Some(model), Some(remove)) =
+                (row["model"].as_str(), self.model_remover.borrow().clone())
+            {
+                remove(model);
+            }
             return;
-        };
-        if !super::external_import::confirm(
+        }
+
+        // Capture the clicked destination and revision before entering a
+        // modal loop: selection and the list can change during confirmation.
+        let (row, view) = self.saved_snapshot(&row);
+        let name = row["label"].as_str().unwrap_or("此模型");
+        let source = row["sourceName"].as_str().unwrap_or("独立配置");
+        if !super::feedback::confirm_removal(
             &self.frame,
-            &format!(
-                "从 {} 移除模型“{}”？",
-                self.id.name(),
-                row["label"].as_str().unwrap_or("此模型")
-            ),
+            &format!("从 {} 移除模型？", self.id.name()),
+            &format!("将移除「{name} · {source}」及其客户端配置。来源模型和其他条目会保留。"),
+            "移除模型",
+            "取消",
         ) {
             return;
         }
-        let view = self.models.borrow().clone();
         let body = json!({"revision":view["revision"],"targetId":row["targetId"],"id":row["id"],"using":false});
         self.action(
             "移除此客户端模型",
             "/api/desktop/models/use",
             body,
-            |_, _| {},
+            move |u, result| u.model_saved_locally(&row, &view, &result),
         );
-    }
-    fn restore(&self) {
-        let view = self.models.borrow();
-        let operations = view["operations"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .rev()
-                    .filter(|o| {
-                        view["targets"].as_array().is_some_and(|t| {
-                            t.iter()
-                                .any(|t| t["id"] == o["targetId"] && t["client"] == self.id.key())
-                        })
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        drop(view);
-        if operations.is_empty() {
-            self.action_job.feedback("没有此客户端的可撤销更改", false);
-            return;
-        }
-        if operations.len() == 1 {
-            if super::external_import::confirm(&self.frame, "恢复此客户端最近一次模型配置更改？")
-            {
-                self.action(
-                    "恢复模型配置",
-                    "/api/desktop/models/restore",
-                    json!({"undo":operations[0]["id"]}),
-                    |_, _| {},
-                );
-            }
-            return;
-        }
-        let labels = operations
-            .iter()
-            .enumerate()
-            .map(|(i, o)| {
-                format!(
-                    "最近第 {} 次更改 · {}",
-                    i + 1,
-                    match o["phase"].as_str().unwrap_or("") {
-                        "applied" => "已应用",
-                        "prepared" => "已准备",
-                        "native-error" => "写入未完成",
-                        "needs-recovery" => "待恢复",
-                        _ => "待核对",
-                    }
-                )
-            })
-            .collect::<Vec<_>>();
-        let dialog = SingleChoiceDialog::builder(
-            &self.frame,
-            "选择要恢复的更改",
-            "撤销更改",
-            &labels.iter().map(String::as_str).collect::<Vec<_>>(),
-        )
-        .build();
-        let selected = (dialog.show_modal() == ID_OK)
-            .then(|| dialog.get_selection())
-            .filter(|i| *i >= 0);
-        dialog.destroy();
-        if let Some(i) = selected {
-            self.action(
-                "恢复模型配置",
-                "/api/desktop/models/restore",
-                json!({"undo":operations[i as usize]["id"]}),
-                |_, _| {},
-            );
-        }
     }
     fn paint(&self) {
         let base = AutoBufferedPaintDC::new(&self.graph);
@@ -1191,50 +1129,6 @@ impl ClientPage {
                     && now.saturating_sub(r["lastEvidenceAt"].as_i64().unwrap_or(0)) < 5000
             });
         let phase = (self.fresh.get().elapsed().as_secs_f64() * 0.55) % 1.;
-        let lib = self.library.borrow();
-        let resources = lib["resources"].as_array();
-        let count = |kind: &str| -> (usize, bool) {
-            let Some(resources) = resources else {
-                return (0, false);
-            };
-            let mut count = 0;
-            let mut known = true;
-            for r in resources.iter().filter(|r| r["resource"]["kind"] == kind) {
-                let states = r["targets"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|v| v["client"] == self.id.key())
-                    .collect::<Vec<_>>();
-                if states.iter().any(|s| s["using"] == true) {
-                    count += 1;
-                } else if states.iter().any(|s| s["using"].is_null()) {
-                    known = false;
-                }
-            }
-            (count, known)
-        };
-        let resource_label = |kind: &str| {
-            let (n, known) = count(kind);
-            (
-                if n > 0 {
-                    format!("{n} 个使用中")
-                } else if known {
-                    "未使用".into()
-                } else {
-                    "待读取客户端".into()
-                },
-                if n > 0 {
-                    Some(true)
-                } else if known {
-                    Some(false)
-                } else {
-                    None
-                },
-            )
-        };
-        let (skill, skill_state) = resource_label("skill");
-        let (mcp, mcp_state) = resource_label("mcp");
         let execution = if !fresh {
             "执行状态未知"
         } else {
@@ -1279,16 +1173,15 @@ impl ClientPage {
                 .first()
                 .and_then(|r| r["channel"].as_str())
                 .unwrap_or("正在路由")
-                .to_string()
         } else {
-            "查看模型渠道".into()
+            "查看模型渠道"
         };
         let chat_count = runtime["chat"]["accounts"].as_array().map(|a| {
             a.iter()
                 .filter(|r| r["connected"] == true && r["enabled"] == true)
                 .count()
         });
-        let chat_label = match self.id {
+        let chat_label: String = match self.id {
             ClientId::WorkBuddy => "外部执行待接通".into(),
             ClientId::Codex | ClientId::Tiangong => chat_count
                 .map(|n| {
@@ -1301,35 +1194,22 @@ impl ClientPage {
                 .unwrap_or("待读取".into()),
             _ => "由客户端管理".into(),
         };
-        let labels: [(String, String, Option<bool>); 6] = [
-            (
-                match opened {
-                    Some(true) => "已打开",
-                    Some(false) => "未打开",
-                    None => "运行状态未知",
-                }
-                .into(),
-                execution.to_string(),
-                opened,
-            ),
-            ("模型".into(), model_label, configured),
-            ("渠道".into(), channel_label, None),
-            ("Skill".into(), skill, skill_state),
-            ("MCP".into(), mcp, mcp_state),
-            ("聊天接入".into(), chat_label, None),
-        ];
         let scale = visual::scale(&self.graph);
         let c = Canvas::new(&dc, scale);
         let view = ClientDiagram {
             id: self.id,
-            opened: &labels[0].0,
+            opened: match opened {
+                Some(true) => "已打开",
+                Some(false) => "未打开",
+                None => "运行状态未知",
+            },
             execution,
-            model: &labels[1].1,
-            channel: &labels[2].1,
-            skill: &labels[3].1,
-            mcp: &labels[4].1,
-            chat: &labels[5].1,
-            states: std::array::from_fn(|i| labels[i].2),
+            model: &model_label,
+            channel: channel_label,
+            chat: &chat_label,
+            opened_state: opened,
+            model_state: configured,
+            chat_state: None,
             hub: if fresh { Some(true) } else { None },
             flowing,
         };
@@ -1347,12 +1227,15 @@ impl ClientPage {
         if matches!(index, 2 | 3) {
             return;
         }
-        let previous = self.book.selection();
         self.book.change_selection(index);
         if let Some(management) = &self.management {
             management.set_visible(index == super::client_management::TAB, self.launch);
         }
-        if index == 1 {
+        if index == 0
+            && let Some(overview) = &self.enhanced
+        {
+            overview.reflow();
+        } else if index == 1 {
             let draft = self.selected().is_some_and(|r| r["draft"] == true);
             self.model_view.show_draft(draft);
         } else if index == 4 {
@@ -1369,8 +1252,125 @@ impl ClientPage {
         } else {
             super::controls::ButtonKind::Secondary
         });
-        super::motion::page_changed(self.book, previous);
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn four_access_pages_keep_actions_aligned_and_configuration_details_local() {
+    use super::{
+        native_model_review::{capture, click},
+        text::{GuiLocale, GuiText},
+    };
+    wxdragon::app::render_offscreen(|| {
+        theme::init(theme::ThemeMode::Light);
+        let text = GuiText::new(GuiLocale::ZhCn);
+        let frame = Frame::builder()
+            .with_title("hidden client settings")
+            .build();
+        frame.set_font(&theme::font(theme::TextRole::Body));
+        let root = Panel::builder(&frame).build();
+        let shell = Shell::new(&root, &frame);
+        let col = BoxSizer::builder(Orientation::Vertical).build();
+        col.add(&shell.panel, 1, SizerFlag::Expand, 0);
+        root.set_sizer(col, false);
+        let outer = BoxSizer::builder(Orientation::Vertical).build();
+        outer.add(&root, 1, SizerFlag::Expand, 0);
+        frame.set_sizer(outer, false);
+        for id in [
+            ClientId::WorkBuddy,
+            ClientId::Tiangong,
+            ClientId::DeepSeekHarness,
+            ClientId::ZCode,
+        ] {
+            let ui = ClientPage::new(&shell, id, frame, ApiClient::new(String::new(), text));
+            *ui.models.borrow_mut() = json!({"targets":[{"id":"example","client":id.key(),"label":"合成位置","root":"C:/Example"}]});
+            let actions = Some((ui.launch, ui.reload));
+            match id {
+                ClientId::WorkBuddy => {
+                    let tab = super::workbuddy::create_with_settings(
+                        &ui.model_host,
+                        text,
+                        Some(&ui.settings_host),
+                        actions,
+                    );
+                    ui.attach_model(&tab.page);
+                    ui.workbuddy_share.as_ref().unwrap().review_ready();
+                    assert!(
+                        !ui.settings_host
+                            .find_window_by_name("workbuddy-restore")
+                            .unwrap()
+                            .is_shown()
+                    );
+                }
+                ClientId::Tiangong => {
+                    let tab = super::gmclaw::create_with_settings(
+                        &ui.model_host,
+                        text,
+                        Some(&ui.settings_host),
+                        actions,
+                    );
+                    ui.attach_model(&tab.page);
+                    assert!(
+                        ui.settings_host
+                            .find_window_by_name("tiangong-local-assistance")
+                            .unwrap()
+                            .is_shown()
+                    );
+                }
+                _ => {}
+            }
+            // Change the hidden book directly: real tab selection refreshes WorkBuddy.
+            shell.navigate(PageId::Client(id));
+            ui.book.change_selection(4);
+            for (index, tab) in ui.tabs.iter().enumerate() {
+                tab.set_selected(index == 4);
+            }
+            ui.launch.set_primary(false);
+            ui.settings.set_targets(&ui.models.borrow(), id);
+            let files = ui.settings.view_files;
+            let folder = ui.settings.folder.get_parent().unwrap();
+            assert!(!folder.is_shown());
+            for width in [1190, 900] {
+                frame.set_client_size(visual::dip_size(&frame, width, 740));
+                frame.layout();
+                root.layout();
+                shell.panel.layout();
+                ui.page.layout();
+                ui.book.layout();
+                ui.settings_host.layout();
+                assert!(!ui.active.get() && !frame.is_shown());
+                capture(&ui.page, &format!("{}-access-{}", id.key(), width));
+                let right = files.get_position().x + files.get_size().width;
+                assert!(right <= ui.settings.files.get_client_size().width);
+                if id != ClientId::WorkBuddy {
+                    let first = ui.settings.download.unwrap_or(ui.settings.program);
+                    assert_eq!(first.get_position().x + first.get_size().width, right);
+                    assert!(first.get_position().y < files.get_position().y);
+                }
+            }
+            click(&files);
+            assert!(folder.is_shown() && ui.settings.folder.is_enabled());
+            assert_eq!(ui.settings.directory(), Some("C:/Example".into()));
+            click(&files);
+            assert!(!folder.is_shown());
+            if id == ClientId::Tiangong {
+                let more = ui
+                    .settings_host
+                    .find_window_by_name("tiangong-maintenance-more")
+                    .unwrap();
+                let undo = ui
+                    .settings_host
+                    .find_window_by_name("tiangong-restore")
+                    .unwrap();
+                click(&more);
+                assert!(undo.get_parent().unwrap().is_shown() && !undo.is_shown());
+                click(&more);
+                assert!(!undo.get_parent().unwrap().is_shown());
+            }
+        }
+        frame.destroy();
+    }).unwrap();
 }
 
 #[cfg(all(test, windows))]
@@ -1383,12 +1383,8 @@ pub(super) fn review_inline_draft(frame: &Frame, shell: &Shell, id: ClientId) {
     let view = json!({"revision":"original-revision","targets":[{"id":"synthetic-target","client":id.key(),"label":"合成位置","modelMode":if id==ClientId::WebStorm {"acp"}else{"gateway"}}],"sources":[{"routeId":"source-a","name":"合成渠道","enabled":true,"models":["gpt-6","gpt-5.6"]}],"codexVisibleModels":["gpt-6"],"copies":if id == ClientId::Codex {json!([])} else {json!([{"id":"saved-entry","client":id.key(),"model":"gpt-6","label":"已有模型","sourceRoute":"source-a","targetId":"synthetic-target","using":true,"sourceChanged":false,"capabilities":{}}])}});
     *ui.models.borrow_mut() = view;
     if id == ClientId::Codex {
-        let tab = super::codex_tab::create_with_settings(
-            &ui.model_host,
-            super::text::GuiText::new(super::text::GuiLocale::ZhCn),
-            Some(&ui.settings_host),
-            Some((ui.launch, ui.reload)),
-        );
+        let tab =
+            super::codex_tab::create(&ui, super::text::GuiText::new(super::text::GuiLocale::ZhCn));
         ui.attach_model(&tab.page);
         super::codex_tab::bind_model_list(&tab, &ui);
         let focus = tab.clone();
@@ -1404,8 +1400,26 @@ pub(super) fn review_inline_draft(frame: &Frame, shell: &Shell, id: ClientId) {
         super::codex_tab::set_actions_enabled(&tab, true);
         let picker = super::codex_tab::review_picker(&tab);
         super::codex_tab::review_remote_model_updates(&tab, &mut config);
-        ui.render();
         ui.select(1);
+        picker.review_recheck("gpt-6");
+        assert!(picker.has_draft());
+        config.codex_visible_models = vec!["gpt-5.6".into()];
+        ui.models.borrow_mut()["codexVisibleModels"] = json!(["gpt-5.6"]);
+        super::codex_tab::initialize_visible_model_checks(&tab, &config);
+        ui.render();
+        assert_eq!(ui.selected().unwrap()["model"], "gpt-6");
+        super::native_model_review::click(&ui.model_list.review_remove(0));
+        ui.render();
+        assert!(picker.selected_models().is_empty());
+        assert!(ui.rows.borrow().is_empty());
+        super::codex_tab::reload_visible_models(&tab);
+        ui.render();
+        assert_eq!(ui.selected().unwrap()["model"], "gpt-5.6");
+        assert_eq!(picker.selected_models(), ["gpt-5.6"]);
+        config.codex_visible_models = vec!["gpt-6".into()];
+        ui.models.borrow_mut()["codexVisibleModels"] = json!(["gpt-6"]);
+        super::codex_tab::initialize_visible_model_checks(&tab, &config);
+        ui.render();
         ui.model_view.add.enable(true);
         shell.navigate(PageId::Client(id));
         frame.layout();
@@ -1430,16 +1444,17 @@ pub(super) fn review_inline_draft(frame: &Frame, shell: &Shell, id: ClientId) {
                 .iter()
                 .position(|r| r["model"] == "discovered-model")
                 .unwrap();
-            ui.model_list.set_selection(index as u32, true);
-            ui.fill_model();
-            assert!(picker.has_visible_candidate("gpt-5.6"));
-            super::native_model_review::click(&ui.model_view.remove_saved);
+            let previous = ui.selected().unwrap();
+            let remove = ui.model_list.review_remove(index as u32);
+            assert!(remove.get_label().contains("从可见列表移除"));
+            assert!(remove.get_label().contains("discovered-model"));
+            assert_ne!(previous["model"], "discovered-model");
+            super::native_model_review::click(&remove);
             ui.render();
             assert_eq!(picker.selected_models(), vec!["gpt-6"]);
-            ui.model_list
-                .set_selection((ui.rows.borrow().len() - 1) as u32, true);
-            ui.fill_model();
-            ui.remove();
+            assert_eq!(ui.selected().unwrap()["id"], previous["id"]);
+            assert!(picker.has_visible_candidate("gpt-5.6"));
+            super::native_model_review::click(&ui.model_list.review_remove(1));
             assert!(ui.draft.borrow().is_none());
             assert!(ui.model_host.is_shown());
         }
@@ -1461,6 +1476,7 @@ pub(super) fn review_inline_draft(frame: &Frame, shell: &Shell, id: ClientId) {
         );
         picker.select_models(&["discovered-model".into()]);
         ui.render();
+        ui.model_list.review_remove(0);
         super::native_model_review::capture(
             &ui.page,
             &format!(
@@ -1472,6 +1488,27 @@ pub(super) fn review_inline_draft(frame: &Frame, shell: &Shell, id: ClientId) {
                 }
             ),
         );
+        let previous_size = frame.get_client_size();
+        ui.models.borrow_mut()["targets"][0]["root"] = json!("C:/Example");
+        ui.select(4);
+        super::codex_tab::review_access(&ui, &tab, |name, width, height| {
+            frame.set_client_size(visual::dip_size(frame, width, height));
+            frame.layout();
+            shell.panel.layout();
+            ui.page.layout();
+            ui.book.layout();
+            ui.settings_host.layout();
+            assert!(!ui.active.get() && !frame.is_shown());
+            let mode = if theme::theme().is_dark {
+                "dark"
+            } else {
+                "light"
+            };
+            super::native_model_review::capture(&ui.page, &format!("codex-access-{name}-{mode}"));
+        });
+        frame.set_client_size(previous_size);
+        ui.select(1);
+        frame.layout();
         return;
     }
     ui.render();
@@ -1487,6 +1524,9 @@ pub(super) fn review_inline_draft(frame: &Frame, shell: &Shell, id: ClientId) {
             .add(&label, 0, SizerFlag::All, 10);
     }
     let fields = ui.model_fields.as_ref().unwrap();
+    if ui.keeps_edits() {
+        ui.review_model_edits();
+    }
     for _ in 0..4 {
         super::native_model_review::click(&ui.model_view.add);
         super::native_model_review::click(&ui.model_view.add);
@@ -1517,7 +1557,7 @@ pub(super) fn review_inline_draft(frame: &Frame, shell: &Shell, id: ClientId) {
             "external-change"
         );
         assert_eq!(fields.draft_snapshot()["label"], "");
-        ui.remove();
+        super::native_model_review::click(&ui.model_list.review_remove(1));
         assert!(ui.draft.borrow().is_none());
         assert_eq!(ui.rows.borrow().len(), 1);
         ui.models.borrow_mut()["revision"] = "original-revision".into();

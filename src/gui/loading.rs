@@ -9,7 +9,6 @@ use std::{
 use wxdragon::{prelude::*, timer::Timer};
 
 const DELAY: Duration = Duration::from_millis(180);
-const DOT_MS: u64 = 280;
 const BUTTON_MS: i32 = 50;
 thread_local! {
     static PENDING: RefCell<Vec<Weak<State>>> = const { RefCell::new(Vec::new()) };
@@ -38,7 +37,7 @@ enum Presentation {
     Paused,
     Waiting(i32),
     Static,
-    Dots(usize),
+    Activity(u8),
 }
 fn presentation(started: Instant, now: Instant, visible: bool, motion: bool) -> Presentation {
     if !visible {
@@ -49,7 +48,7 @@ fn presentation(started: Instant, now: Instant, visible: bool, motion: bool) -> 
         return Presentation::Waiting((DELAY - elapsed).as_millis().max(1) as i32);
     }
     if motion {
-        Presentation::Dots(((elapsed - DELAY).as_millis() / u128::from(DOT_MS) % 3) as usize)
+        Presentation::Activity((((elapsed - DELAY).as_millis() / BUTTON_MS as u128) % 32) as u8)
     } else {
         Presentation::Static
     }
@@ -60,7 +59,7 @@ struct Run {
     previous: String,
     foreground: Colour,
     shown: bool,
-    last: Option<String>,
+    displayed: bool,
 }
 #[derive(Clone, Copy)]
 enum Target {
@@ -112,7 +111,7 @@ impl State {
             return;
         };
         let window = self.target;
-        if window.is_valid() && run.last.as_deref() == Some(self.target.label().as_str()) {
+        if window.is_valid() && run.displayed && self.target.label() == run.message {
             self.target.set_label(&run.previous);
             window.set_foreground_color(run.foreground);
             if window.is_shown() != run.shown {
@@ -140,14 +139,23 @@ impl State {
         };
         // A result, validation message or a newly rendered page owns its text.
         // Never turn that text back into an older loading notice.
-        let current = self.target.label();
-        if current != run.last.as_ref().unwrap_or(&run.previous).as_str() {
+        let expected = if run.displayed {
+            &run.message
+        } else {
+            &run.previous
+        };
+        if self.target.label() != *expected {
             self.stop_timer();
             self.target.activity(None);
             running.take();
             return;
         }
-        let state = presentation(run.started, now, visible(window), theme::motion_enabled());
+        let state = presentation(
+            run.started,
+            now,
+            visible(window),
+            matches!(window, Target::Button(_)) && theme::motion_enabled(),
+        );
         match state {
             Presentation::Paused => {
                 self.stop_timer();
@@ -160,30 +168,20 @@ impl State {
                     timer.start(delay, true);
                 }
             }
-            Presentation::Static | Presentation::Dots(_) => {
-                let label = match state {
-                    Presentation::Dots(frame) if matches!(self.target, Target::Status(_)) => {
-                        let stem = run.message.trim_end_matches(['…', '.', ' ']);
-                        format!("{stem} {}", ["·  ", "·· ", "···"][frame])
-                    }
-                    _ => run.message.clone(),
-                };
-                if run.last.as_ref() != Some(&label) {
-                    self.target.set_label(&label);
+            Presentation::Static | Presentation::Activity(_) => {
+                // Keep one fixed label. Only a button's reserved indicator animates.
+                if !run.displayed {
+                    self.target.set_label(&run.message);
                     if matches!(self.target, Target::Status(_)) {
                         window.set_foreground_color(theme::theme().ink_secondary);
                     }
-                    run.last = Some(label);
+                    run.displayed = true;
                 }
-                self.target.activity(match state {
-                    Presentation::Dots(_) => Some(
-                        ((now.saturating_duration_since(run.started).as_millis()
-                            / BUTTON_MS as u128)
-                            % 32) as u8,
-                    ),
-                    Presentation::Static => Some(0),
-                    _ => None,
-                });
+                let frame = match state {
+                    Presentation::Activity(frame) => frame,
+                    _ => 0,
+                };
+                self.target.activity(Some(frame));
                 if !window.is_shown() {
                     window.show(true);
                     if let Some(parent) = window.get_parent() {
@@ -191,13 +189,9 @@ impl State {
                     }
                 }
                 if let Some(timer) = self.timer.borrow().as_ref() {
-                    if matches!(state, Presentation::Dots(_)) {
-                        let interval = match self.target {
-                            Target::Status(_) => DOT_MS as i32,
-                            Target::Button(_) => BUTTON_MS,
-                        };
-                        if !timer.is_running() || timer.get_interval() != interval {
-                            timer.start(interval, false);
+                    if matches!(state, Presentation::Activity(_)) {
+                        if !timer.is_running() || timer.get_interval() != BUTTON_MS {
+                            timer.start(BUTTON_MS, false);
                         }
                     } else {
                         timer.stop();
@@ -260,7 +254,7 @@ impl LoadingIndicator {
         Self(state)
     }
     /// Call only after the original operation actually enters its busy state.
-    /// Repeating the same pending message does not reset the delay or dots.
+    /// Repeating the same pending message does not reset the delay.
     pub fn start(&self, message: &str) {
         if self
             .0
@@ -282,7 +276,7 @@ impl LoadingIndicator {
             previous: self.0.target.label(),
             foreground: window.get_foreground_color(),
             shown: window.is_shown(),
-            last: None,
+            displayed: false,
         }));
         PENDING.with(|pending| pending.borrow_mut().push(Rc::downgrade(&self.0)));
         self.0.refresh(Instant::now());
@@ -296,8 +290,10 @@ impl LoadingIndicator {
 }
 
 fn visible(window: Target) -> bool {
-    // A hidden status line may be made visible after the delay. Its ancestors,
-    // rather than its own initial visibility, decide whether animation runs.
+    // A status line may be revealed after the delay, a hidden command may not.
+    if matches!(window, Target::Button(_)) && !window.is_shown() {
+        return false;
+    }
     let mut parent = window.get_parent();
     while let Some(window) = parent {
         if !window.is_valid() || !window.is_shown() {
@@ -318,7 +314,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loading_delay_dots_and_reduced_motion_follow_real_elapsed_time() {
+    fn loading_delay_and_reduced_motion_follow_real_elapsed_time() {
         let started = Instant::now();
         assert_eq!(
             presentation(started, started, true, true),
@@ -330,16 +326,16 @@ mod tests {
         );
         assert_eq!(
             presentation(started, started + DELAY, true, true),
-            Presentation::Dots(0)
+            Presentation::Activity(0)
         );
         assert_eq!(
             presentation(
                 started,
-                started + DELAY + Duration::from_millis(DOT_MS),
+                started + DELAY + Duration::from_millis(BUTTON_MS as u64),
                 true,
                 true
             ),
-            Presentation::Dots(1)
+            Presentation::Activity(1)
         );
         assert_eq!(
             presentation(started, started + Duration::from_secs(5), true, false),
@@ -382,7 +378,13 @@ mod tests {
             assert_eq!(button.get_label(), "刷新");
             // Model the already-rendered busy label without showing a window.
             button.set_label("读取中…");
-            button_loading.0.run.borrow_mut().as_mut().unwrap().last = Some("读取中…".into());
+            button_loading
+                .0
+                .run
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .displayed = true;
             button.set_activity_frame(Some(3));
             button_loading.finish();
             assert_eq!(button.get_label(), "刷新");

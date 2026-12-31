@@ -111,17 +111,31 @@ pub(super) fn dismiss_all() {
 }
 
 pub(super) fn success(parent: &dyn WxWidget, message: &str) {
-    notify(parent, message, false);
+    notify(parent, message, false, NoticeMode::Normal);
 }
 pub(super) fn error(parent: &dyn WxWidget, message: &str) {
-    notify(parent, message, true);
+    notify(parent, message, true, NoticeMode::Normal);
 }
 
-fn notify(parent: &dyn WxWidget, message: &str, error: bool) {
+/// The full result is available in the originating view, never in this notice.
+pub(super) fn brief_result(parent: &dyn WxWidget, message: &str, success: bool) {
+    notify(parent, message, !success, NoticeMode::Brief);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeMode {
+    Normal,
+    Brief,
+}
+
+fn notify(parent: &dyn WxWidget, message: &str, error: bool, mode: NoticeMode) {
     if message.trim().is_empty() {
         return;
     }
     let Some(owner) = owner(parent) else {
+        if mode == NoticeMode::Brief {
+            return;
+        }
         details(
             parent,
             if error {
@@ -148,32 +162,21 @@ fn notify(parent: &dyn WxWidget, message: &str, error: bool) {
         NOTICES.with(|slot| slot.borrow_mut().push(notice.clone()));
         notice
     });
-    notice.present(message, error);
+    notice.present(message, error, mode);
 }
 
 fn summary(message: &str, error: bool) -> String {
+    const LIMIT: usize = 74;
     let mut lines = message.lines().map(str::trim).filter(|s| !s.is_empty());
-    let mut body = lines
-        .next()
-        .unwrap_or("")
-        .chars()
-        .take(217)
-        .collect::<String>();
-    if error {
-        // Many clients put a generic status on line one and the actual reason on line two.
-        for line in lines {
-            if body.chars().count() > 216 {
-                break;
-            }
-            body.push_str(" · ");
-            body.extend(line.chars().take(217));
-        }
+    let first = lines.next().unwrap_or("");
+    let mut body: String = first.chars().take(LIMIT + 1).collect();
+    // Keep the action and its reason. The detail action owns the full diagnostic.
+    if error && let Some(reason) = lines.next().filter(|line| *line != first) {
+        body.push_str(" · ");
+        body.extend(reason.chars().take(LIMIT + 1));
     }
     let mut chars = body.chars();
-    let value = chars
-        .by_ref()
-        .take(if error { 216 } else { 74 })
-        .collect::<String>();
+    let value = chars.by_ref().take(LIMIT).collect::<String>();
     if chars.next().is_some() {
         format!("{value}…")
     } else {
@@ -233,7 +236,8 @@ struct Notice {
     close: Button,
     more: Button,
     full: RefCell<String>,
-    error: std::cell::Cell<bool>,
+    error: Cell<bool>,
+    mode: Cell<NoticeMode>,
     started: Cell<Option<Instant>>,
     duration: Cell<Duration>,
     paused: Cell<Option<Instant>>,
@@ -317,6 +321,7 @@ impl Notice {
             more,
             full: Default::default(),
             error: Default::default(),
+            mode: Cell::new(NoticeMode::Normal),
             started: Default::default(),
             duration: Cell::new(notice_duration(false, "")),
             paused: Default::default(),
@@ -497,7 +502,7 @@ impl Notice {
         });
         ui
     }
-    fn present(&self, message: &str, error: bool) {
+    fn present(&self, message: &str, error: bool, mode: NoticeMode) {
         if let Some(timer) = self.timer.borrow().as_ref() {
             timer.stop();
         }
@@ -506,10 +511,14 @@ impl Notice {
             self.hovered.set(false);
         }
         self.error.set(error);
+        self.mode.set(mode);
         self.duration.set(notice_duration(error, message));
         self.paused.set(None);
         self.started.set(Some(Instant::now()));
-        self.message.set_tooltip("点击查看完整信息");
+        self.message.set_tooltip(match mode {
+            NoticeMode::Normal => "点击查看完整信息",
+            NoticeMode::Brief => "",
+        });
         self.position();
         self.motion.enter(
             self.panel,
@@ -577,6 +586,9 @@ impl Notice {
         }
     }
     fn show_details(&self) {
+        if self.mode.get() == NoticeMode::Brief {
+            return;
+        }
         let message = self.full.borrow().clone();
         self.reading.set(true);
         self.pause(Instant::now(), true);
@@ -601,7 +613,9 @@ impl Notice {
         });
         let dip = |n| self.panel.from_dip(n);
         let text = summary(&self.full.borrow(), self.error.get());
-        let more = self.error.get() || text.ends_with('…') || self.full.borrow().trim() != text;
+        let expandable = self.mode.get() == NoticeMode::Normal;
+        let more = expandable
+            && (self.error.get() || text.ends_with('…') || self.full.borrow().trim() != text);
         self.more.show(more);
         let chrome = dip(if more { 105 } else { 78 });
         let avail = (size.width - 2 * dip(12)).max(1);
@@ -618,10 +632,8 @@ impl Notice {
             self.message.get_text_extent(s).width
         });
         // The keyboard-accessible detail action and clickable label keep the unabridged reason.
-        if clipped && !more {
+        let preview = if expandable && clipped && !more {
             self.more.show(true);
-        }
-        let preview = if clipped && !more {
             fitted_text(&text, (width - dip(105)).max(1), rows, |s| {
                 self.message.get_text_extent(s).width
             })
@@ -796,7 +808,30 @@ pub(super) fn confirm_with_cancel(
     action: &str,
     cancel: &str,
 ) -> bool {
+    run_confirmation(build_prompt_with_cancel(
+        parent,
+        title,
+        message,
+        Some(action),
+        cancel,
+    ))
+}
+
+pub(super) fn confirm_removal(
+    parent: &dyn WxWidget,
+    title: &str,
+    message: &str,
+    action: &str,
+    cancel: &str,
+) -> bool {
     let prompt = build_prompt_with_cancel(parent, title, message, Some(action), cancel);
+    if let Some(button) = prompt.accept {
+        button.mark_removal();
+    }
+    run_confirmation(prompt)
+}
+
+fn run_confirmation(prompt: Prompt) -> bool {
     let accepted = prompt.dialog.show_modal() == ID_OK;
     prompt.dialog.destroy();
     accepted
@@ -811,6 +846,10 @@ mod tests {
         assert_eq!(
             summary("未完成\n网络连接超时", true),
             "未完成 · 网络连接超时"
+        );
+        assert_eq!(
+            summary("保存模型失败\n名称重复\n诊断跟踪信息", true),
+            "保存模型失败 · 名称重复"
         );
         let source = "较长中文信息".repeat(60);
         let result = summary(&source, false);
@@ -853,8 +892,19 @@ mod tests {
                 frame.set_client_size(Size::new(760, 540));
                 let notice = Notice::new(Owner::Frame(frame));
                 for error in [false, true] {
+                    use crate::gui::text::{GuiLocale, GuiText};
+                    let text = GuiText::new(GuiLocale::ZhCn);
+                    let result = text.codex_enhanced_launch_result(!error);
+                    notice.present(result, error, NoticeMode::Brief);
+                    let expected = if error { "增强启动失败" } else { "增强启动成功" };
+                    assert_eq!(notice.message.get_label(), expected);
+                    assert_eq!(notice.full.borrow().as_str(), expected);
+                    assert!(!notice.more.is_shown());
+                    assert!(notice.close.is_shown());
+                    assert!(notice.timer.borrow().as_ref().unwrap().is_running());
                     let full = "合成操作结果：这段正文应正常显示。\n完整原因、处理建议和可复制的说明保留。";
-                    notice.present(full, error);
+                    notice.present(full, error, NoticeMode::Normal);
+                    assert!(notice.more.is_shown());
                     let label = notice.message.get_size();
                     assert!(label.width > 0 && label.height >= notice.message.get_char_height());
                     let point = notice.message.get_position();
@@ -899,14 +949,14 @@ mod tests {
                 );
                 install(frame, anchor);
                 let notice = Notice::new(Owner::Frame(frame));
-                notice.present("模型已保存", false);
+                notice.present("模型已保存", false, NoticeMode::Normal);
                 assert!(notice.timer.borrow().as_ref().unwrap().is_running());
                 let point = notice.panel.get_position();
                 let size = notice.panel.get_size();
                 assert!((2 * point.x + size.width - frame.get_client_size().width).abs() <= 1);
                 assert!(point.y >= frame.from_dip(44));
                 assert!(point.x + size.width <= frame.get_client_size().width);
-                notice.present("合成操作失败\n完整原因与处理建议保留在本机详情中。", true);
+                notice.present("合成操作失败\n完整原因与处理建议保留在本机详情中。", true, NoticeMode::Normal);
                 assert!(notice.timer.borrow().as_ref().unwrap().is_running());
                 assert!(notice.close.is_shown());
                 assert!(notice.more.is_shown());

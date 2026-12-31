@@ -2,6 +2,12 @@
 
 [中文说明](README.md)
 
+**V1.2.0** · [Downloads and release notes](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.2.0) · [Version record](docs/releases/v1.2.0.md)
+
+This release adds optional composer predictions for local ChatGPT / Codex conversations, including restoring a suggestion when you return. It also improves launch diagnostics, desktop settings, account loading and interrupted downloads.
+
+## Earlier versions
+
 The optional MCP tab is now **Dumpling-MCP**, with a transparent Hub line icon. Check **Help → Show Dumpling-MCP** to display it; the preference is saved and defaults to hidden. Codex connections use the saved environment name (for example `MCP196`), with protected migration of previous managed names. Button tooltips explain their actions, and the tool catalog displays returned names, descriptions and original codes from MCP `tools/list`. The user has reported one successful Codex MCP connection; the latest changes still await user acceptance. See the [v5 delivery record](docs/releases/v0.4.30-5.md).
 
 Windows shutdown/logout is allowed without triggering close-to-tray; ordinary window close still hides Hub. Successful full-UI MSI installation offers explicit Open TianCaiSpaceHub and Finish buttons, with user-level launch only when selected. Shutdown behavior and Actions MSI builds/installations await user acceptance; see the [desktop delivery guide](docs/customizations/desktop-and-packaging.md).

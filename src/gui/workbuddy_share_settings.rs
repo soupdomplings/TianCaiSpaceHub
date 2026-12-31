@@ -1,7 +1,7 @@
 //! Persistent, opt-in WorkBuddy sharing controls inside client settings.
 use super::{
     api::ApiClient,
-    controls::{Button, ButtonKind, paint_surface},
+    controls::{Button, ButtonKind, paint_surface_with_border},
     dialog_job::InlineJob,
     loading::LoadingIndicator,
     squad_dialog, theme,
@@ -82,6 +82,34 @@ pub(super) struct AccountSummary {
     pub updated: String,
     pub detail: String,
 }
+impl AccountSummary {
+    // The desktop card and the management window describe the same cached state.
+    pub(super) fn rows(&self) -> [String; 2] {
+        let unread = self.account == "尚未获取" && self.authorization == "尚未读取";
+        let no_balance = self.credits == "尚未获取" && self.updated == "尚未获取";
+        let identity = if unread && no_balance {
+            "账号、授权与积分尚未读取".to_owned()
+        } else if unread {
+            "账号与授权尚未读取".to_owned()
+        } else if self.account == "尚未获取" {
+            format!("本机授权：{}", self.authorization)
+        } else {
+            format!(
+                "账号：{}  ·  本机授权：{}",
+                self.account, self.authorization
+            )
+        };
+        let balance = if unread && no_balance {
+            "使用 WorkBuddy 原账户积分".to_owned()
+        } else if self.updated == "尚未获取" {
+            format!("剩余积分：{}", self.credits)
+        } else {
+            format!("剩余积分：{}  ·  更新于 {}", self.credits, self.updated)
+        };
+        [identity, balance]
+    }
+}
+
 pub(super) fn account_summary(view: &Value, refresh_failed: bool) -> AccountSummary {
     let account = &view["account"];
     let auth = &account["authorization"];
@@ -167,14 +195,16 @@ pub(super) fn account_summary(view: &Value, refresh_failed: bool) -> AccountSumm
                 .to_owned(),
         );
     }
-    details.push(
-        if view["hostConnected"] == true {
-            "WorkBuddy 已连接"
-        } else {
-            "WorkBuddy 未连接"
-        }
-        .into(),
-    );
+    if let Some(connected) = view["hostConnected"].as_bool() {
+        details.push(
+            if connected {
+                "WorkBuddy 已连接"
+            } else {
+                "WorkBuddy 未连接"
+            }
+            .into(),
+        );
+    }
     AccountSummary {
         account: account_name,
         authorization,
@@ -204,7 +234,8 @@ type Pending = Arc<Mutex<Option<(u64, Operation, Result<Value, String>)>>>;
 pub(super) struct ShareSettings {
     pub panel: Panel,
     visible: CheckBox,
-    labels: [StaticText; 5],
+    labels: [StaticText; 2],
+    detail: StaticText,
     manage: Button,
     refresh: Button,
     authorize: Button,
@@ -224,101 +255,101 @@ pub(super) struct ShareSettings {
 }
 impl ShareSettings {
     pub fn new(parent: &Panel, frame: Frame, api: ApiClient) -> Self {
+        use super::setting_groups::{divider, entry};
         let panel = Panel::builder(parent).build();
         panel.set_name("workbuddy-share-settings");
-        paint_surface(panel, theme::SURFACE_RADIUS);
-        let column = BoxSizer::builder(Orientation::Vertical).build();
+        panel.set_background_color(theme::theme().bg_app);
+        let outer = BoxSizer::builder(Orientation::Vertical).build();
         let visible = CheckBox::builder(&panel).with_label("内置模型分享").build();
-        visible.set_font(&theme::font(theme::TextRole::Title));
-        visible.set_foreground_color(theme::theme().ink_primary);
+        let mut heading = theme::font(theme::TextRole::Body);
+        heading.set_weight(FontWeight::SemiBold);
+        visible.set_font(&heading);
+        visible.set_foreground_color(theme::theme().ink_secondary);
         visible.set_value(true);
         visible.set_tooltip(
             "取消勾选只隐藏此入口，分享、授权和已保存模型继续保留；可在天才搭档对话中再次打开。",
         );
-        column.add(
+        outer.add(
             &visible,
             0,
-            SizerFlag::Expand | SizerFlag::Bottom,
-            panel.from_dip(14),
+            SizerFlag::Left | SizerFlag::Bottom,
+            panel.from_dip(6),
         );
-        let grid = FlexGridSizer::builder(0, 2)
-            .with_hgap(panel.from_dip(18))
-            .with_vgap(panel.from_dip(10))
+        let card = Panel::builder(&panel).build();
+        paint_surface_with_border(card, 16, || Some(theme::theme().divider));
+        let padding = BoxSizer::builder(Orientation::Vertical).build();
+        let column = BoxSizer::builder(Orientation::Vertical).build();
+        let account_row = entry(&card, &column, 58);
+        let account = StaticText::builder(&card)
+            .with_style(StaticTextStyle::EllipsizeEnd)
             .build();
-        grid.add_growable_col(1, 1);
-        let labels: [StaticText; 4] = std::array::from_fn(|index| {
-            let label = squad_dialog::note(
-                &panel,
-                ["授权账号", "本机授权", "剩余积分", "积分更新时间"][index],
-            );
-            grid.add(&label, 0, SizerFlag::AlignCenterVertical, 0);
-            let value = squad_dialog::field_label(&panel, "尚未获取");
-            value.set_min_size(Size::new(0, 0));
-            grid.add(&value, 0, SizerFlag::Expand, 0);
-            value
-        });
-        column.add_sizer(&grid, 0, SizerFlag::Expand, 0);
-        let detail = squad_dialog::note(&panel, "");
-        detail.set_min_size(Size::new(0, 0));
-        column.add(
-            &detail,
-            0,
-            SizerFlag::Expand | SizerFlag::Top,
-            panel.from_dip(8),
-        );
-        let actions = WrapSizer::builder(Orientation::Horizontal)
-            .with_flags(WrapSizerFlag::RemoveLeadingSpaces)
-            .build();
-        let manage = Button::builder(&panel)
-            .with_label("管理分享")
-            .with_kind(ButtonKind::Secondary)
-            .build();
-        let refresh = Button::builder(&panel)
-            .with_label("刷新状态与积分")
-            .with_kind(ButtonKind::Ghost)
-            .build();
-        let authorize = Button::builder(&panel)
+        account.set_min_size(Size::new(0, -1));
+        account.set_foreground_color(theme::theme().ink_primary);
+        let manage = Button::builder(&card).with_label("管理分享 ›").build();
+        let authorize = Button::builder(&card)
             .with_label("重新授权")
             .with_kind(ButtonKind::Ghost)
             .build();
-        for button in [manage, refresh, authorize] {
-            actions.add(
-                &button,
-                0,
-                SizerFlag::Right | SizerFlag::Bottom,
-                panel.from_dip(8),
-            );
-        }
-        column.add_sizer(
-            &actions,
+        account_row.add(&account, 1, SizerFlag::AlignCenterVertical, 0);
+        account_row.add(
+            &manage,
             0,
-            SizerFlag::Expand | SizerFlag::Top,
-            panel.from_dip(12),
+            SizerFlag::AlignCenterVertical | SizerFlag::Left,
+            card.from_dip(8),
         );
-        let status = squad_dialog::note(&panel, "");
+        account_row.add(
+            &authorize,
+            0,
+            SizerFlag::AlignCenterVertical | SizerFlag::Left,
+            card.from_dip(8),
+        );
+        divider(&card, &column);
+        let credits_row = entry(&card, &column, 58);
+        let credits = StaticText::builder(&card)
+            .with_style(StaticTextStyle::EllipsizeEnd)
+            .build();
+        credits.set_min_size(Size::new(0, -1));
+        credits.set_foreground_color(theme::theme().ink_primary);
+        let refresh = Button::builder(&card).with_label("刷新状态与积分").build();
+        credits_row.add(&credits, 1, SizerFlag::AlignCenterVertical, 0);
+        credits_row.add(
+            &refresh,
+            0,
+            SizerFlag::AlignCenterVertical | SizerFlag::Left,
+            card.from_dip(8),
+        );
+        let detail = squad_dialog::note(&card, "");
+        detail.set_min_size(Size::new(0, -1));
+        column.add(
+            &detail,
+            0,
+            SizerFlag::Expand | SizerFlag::Bottom,
+            card.from_dip(12),
+        );
+        let status = squad_dialog::note(&card, "");
         status.hide();
         column.add(&status, 0, SizerFlag::Expand, 0);
-        let padding = BoxSizer::builder(Orientation::Vertical).build();
         padding.add_sizer(
             &column,
             0,
-            SizerFlag::Expand | SizerFlag::All,
-            panel.from_dip(theme::PANEL_INSET),
+            SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right,
+            card.from_dip(20),
         );
-        panel.set_sizer(padding, false);
+        card.set_sizer(padding, false);
+        outer.add(&card, 0, SizerFlag::Expand, 0);
+        panel.set_sizer(outer, false);
         panel.hide();
-        if let Some(column) = parent.get_sizer() {
-            column.add(
-                &panel,
-                0,
-                SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
-                parent.from_dip(18),
-            );
-        }
+        parent.get_sizer().unwrap().add(
+            &panel,
+            0,
+            SizerFlag::Expand | SizerFlag::Bottom,
+            parent.from_dip(16),
+        );
         let ui = Self {
             panel,
             visible,
-            labels: [labels[0], labels[1], labels[2], labels[3], detail],
+            labels: [account, credits],
+            detail,
             manage,
             refresh,
             authorize,
@@ -481,15 +512,11 @@ impl ShareSettings {
     fn render(&self) {
         let view = self.view.borrow();
         let summary = account_summary(&view, self.refresh_failed.get());
-        for (label, text) in self.labels.iter().zip([
-            summary.account,
-            summary.authorization,
-            summary.credits,
-            summary.updated,
-            summary.detail,
-        ]) {
-            label.set_label(&text);
+        for (label, text) in self.labels.iter().zip(summary.rows()) {
+            label.set_label(&text.replace('&', "&&"));
+            label.set_tooltip(&text);
         }
+        self.detail.show(!summary.detail.is_empty());
         let shown = view["featureVisible"] == true;
         self.visible.set_value(shown);
         self.panel.show(shown);
@@ -518,25 +545,39 @@ impl ShareSettings {
             } else {
                 "启用分享"
             });
-        self.authorize
-            .enable(idle && view["builtinShareAllowed"] == true);
+        let allowed = idle && view["builtinShareAllowed"] == true;
+        self.authorize.enable(allowed);
+        self.authorize.set_kind(
+            if allowed
+                && needs_auth
+                && view["featureVisible"] == true
+                && view["revision"].is_string()
+            {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Ghost
+            },
+        );
     }
     fn reflow(&self) {
-        let width = (self.panel.get_client_size().width
-            - self.panel.from_dip(theme::PANEL_INSET * 2 + 108))
-        .max(self.panel.from_dip(180));
-        let summary = account_summary(&self.view.borrow(), self.refresh_failed.get());
-        for (label, text) in self.labels.iter().zip([
-            summary.account,
-            summary.authorization,
-            summary.credits,
-            summary.updated,
-            summary.detail,
-        ]) {
-            label.set_label(&text);
-            label.wrap(width);
+        if self.detail.is_shown() {
+            let width = (self.panel.get_client_size().width - self.panel.from_dip(40))
+                .max(self.panel.from_dip(180));
+            let summary = account_summary(&self.view.borrow(), self.refresh_failed.get());
+            self.detail.set_label(&summary.detail);
+            self.detail.wrap(width);
         }
         self.panel.layout();
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn review_ready(&self) {
+        self.apply(json!({"revision":"fixture","featureVisible":true,"enabled":true,"ready":true,"builtinShareAllowed":true,
+            "account":{"accountName":"合成账号","authorization":{"status":"available"},
+                "credits":{"status":"ready","remaining":125.5,"updatedAt":1794355200000_u64}}}));
+        assert!(self.panel.is_shown());
+        assert!(self.labels[0].get_label().contains("已授权"));
+        assert!(self.labels[1].get_label().contains("125.5"));
     }
 }
 
@@ -634,13 +675,19 @@ mod tests {
                 assert!(ui.panel.is_shown());
                 assert!(ui.visible.is_checked());
                 assert!(ui.manage.is_enabled());
-                assert_eq!(ui.labels[2].get_label(), "125.5");
+                assert_eq!(ui.labels[1].get_label(), "剩余积分：125.5");
                 assert!(!ui.authorize.is_shown());
                 assert_eq!(ui.manage.handle_ptr(), manage_handle);
                 ui.refresh_failed.set(true);
                 ui.render();
-                assert_eq!(ui.labels[2].get_label(), "125.5（未更新）");
+                assert_eq!(ui.labels[1].get_label(), "剩余积分：125.5（未更新）");
                 let mut hidden = view;
+                hidden["reauthorizationRequired"] = true.into();
+                ui.apply(hidden.clone());
+                assert!(!ui.authorize.is_primary());
+                hidden["builtinShareAllowed"] = true.into();
+                ui.apply(hidden.clone());
+                assert!(ui.authorize.is_primary());
                 hidden["featureVisible"] = false.into();
                 ui.apply(hidden);
                 assert!(!ui.panel.is_shown());

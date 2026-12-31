@@ -9,15 +9,13 @@ use std::{
 use wxdragon::{prelude::*, timer::Timer, widgets::SimpleBook};
 
 const TICK_MS: i32 = 16;
-pub(super) const PAGE_MS: u64 = 145;
+const DIALOG_MS: u64 = 120;
 pub(super) const POPUP_MS: u64 = 130;
 
 #[derive(Clone, Copy)]
 pub(super) enum Target {
     Panel(Panel),
     Dialog(Dialog),
-    Page(SimpleBook, usize),
-    NotebookPage(Notebook, usize),
 }
 impl From<Panel> for Target {
     fn from(panel: Panel) -> Self {
@@ -34,19 +32,6 @@ impl WxWidget for Target {
         match self {
             Self::Panel(panel) => panel.handle_ptr(),
             Self::Dialog(dialog) => dialog.handle_ptr(),
-            Self::Page(book, index) if book.is_valid() && *index < book.get_page_count() => book
-                .get_page(*index)
-                .map(|page| page.handle_ptr())
-                .unwrap_or(std::ptr::null_mut()),
-            Self::Page(_, _) => std::ptr::null_mut(),
-            Self::NotebookPage(book, index)
-                if book.is_valid() && *index < book.get_page_count() =>
-            {
-                book.get_page(*index)
-                    .map(|page| page.handle_ptr())
-                    .unwrap_or(std::ptr::null_mut())
-            }
-            Self::NotebookPage(_, _) => std::ptr::null_mut(),
         }
     }
 }
@@ -269,11 +254,7 @@ fn parents_visible(window: &dyn WxWidget) -> bool {
     true
 }
 
-thread_local! {
-    static BOOKS: RefCell<Vec<(usize, SimpleBook, PositionMotion)>> = const { RefCell::new(Vec::new()) };
-}
-/// Commit selection immediately, then move the incoming page by only 2 DIP.
-/// Repeated background selection of the same page does not restart anything.
+/// Switch in place; do not move a page while its controls receive focus.
 pub(super) fn change_page(book: SimpleBook, index: usize) {
     let previous = book.selection();
     if previous == index as i32 {
@@ -282,49 +263,7 @@ pub(super) fn change_page(book: SimpleBook, index: usize) {
     book.freeze();
     book.change_selection(index);
     book.layout();
-    page_changed(book, previous);
     book.thaw();
-}
-
-/// Call after a page's existing synchronous layout when its caller needs to
-/// populate native controls before the entrance begins.
-pub(super) fn page_changed(book: SimpleBook, previous: i32) {
-    if previous == book.selection() {
-        return;
-    }
-    let motion = BOOKS.with(|books| {
-        let mut books = books.borrow_mut();
-        books.retain(|(_, book, _)| book.is_valid());
-        books
-            .iter()
-            .find(|(_, existing, _)| existing.handle_ptr() == book.handle_ptr())
-            .map(|(_, _, motion)| motion.clone())
-    });
-    if let Some(motion) = &motion {
-        motion.finish();
-    }
-    if visible(&book) && theme::motion_enabled() {
-        if let Some(page) = book.get_page(book.selection() as usize) {
-            let motion = motion.unwrap_or_else(|| {
-                let motion = PositionMotion::new(&book);
-                let id = book.handle_ptr() as usize;
-                BOOKS.with(|books| books.borrow_mut().push((id, book, motion.clone())));
-                book.on_destroy(move |event| {
-                    if own_destroy(&event, id) {
-                        BOOKS.with(|books| books.borrow_mut().retain(|(book, _, _)| *book != id));
-                    }
-                    event.skip(true);
-                });
-                motion
-            });
-            motion.enter(
-                Target::Page(book, book.selection() as usize),
-                page.get_position(),
-                Point::new(0, book.from_dip(2)),
-                PAGE_MS,
-            );
-        }
-    }
 }
 
 /// Shared form/confirmation entrance. No close is delayed and no modal loop
@@ -340,36 +279,11 @@ pub(super) fn install_dialog(dialog: Dialog) {
             motion.enter(
                 dialog,
                 dialog.get_position(),
-                Point::new(0, dialog.from_dip(8)),
-                PAGE_MS,
+                Point::new(0, dialog.from_dip(4)),
+                DIALOG_MS,
             );
         }
         event.skip(true);
-    });
-}
-
-/// Native request-detail tabs use the same entrance without replacing their
-/// platform notebook or delaying its page selection.
-pub(super) fn install_notebook(book: Notebook) {
-    let motion = PositionMotion::new(&book);
-    book.on_page_changed(move |event| {
-        if event.get_selection() != event.get_old_selection() {
-            motion.finish();
-            book.layout();
-            if visible(&book) && theme::motion_enabled() {
-                if let Some(index) = event.get_selection().filter(|index| *index >= 0) {
-                    if let Some(page) = book.get_page(index as usize) {
-                        motion.enter(
-                            Target::NotebookPage(book, index as usize),
-                            page.get_position(),
-                            Point::new(0, book.from_dip(2)),
-                            PAGE_MS,
-                        );
-                    }
-                }
-            }
-        }
-        event.base.skip(true);
     });
 }
 
@@ -384,7 +298,7 @@ mod tests {
             from: Point::new(8, 0),
             to: Point::new(0, 0),
             started: now,
-            duration: Duration::from_millis(PAGE_MS),
+            duration: Duration::from_millis(DIALOG_MS),
         };
         let middle = now + Duration::from_millis(60);
         let point = first.point(middle);
@@ -415,7 +329,7 @@ mod tests {
             assert_ne!(motion.0._timer_owner.handle_ptr(), panel.handle_ptr());
             assert!(!motion.0._timer_owner.is_shown());
             let target = Panel::builder(&panel).build();
-            motion.enter(target, Point::new(10, 20), Point::new(8, 0), PAGE_MS);
+            motion.enter(target, Point::new(10, 20), Point::new(8, 0), DIALOG_MS);
             assert_eq!(target.get_position(), Point::new(10, 20));
             assert!(motion.0.run.borrow().is_none());
             assert!(!motion.0.timer.borrow().as_ref().unwrap().is_running());
@@ -471,14 +385,6 @@ mod tests {
                 change_page(book, index);
                 assert_eq!(book.selection(), index as i32);
             }
-            BOOKS.with(|books| {
-                assert!(
-                    books
-                        .borrow()
-                        .iter()
-                        .all(|(_, existing, _)| existing.handle_ptr() != book.handle_ptr())
-                )
-            });
 
             let notice = Panel::builder(&frame).build();
             let motion = PositionMotion::new(&notice);

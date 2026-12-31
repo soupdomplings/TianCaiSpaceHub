@@ -16,6 +16,8 @@ pub(super) struct RequestView {
     pub channel: TextCtrl,
     pub start: TextCtrl,
     pub end: TextCtrl,
+    pub more: Panel,
+    pub date_error: StaticText,
     pub table: ListCtrl,
     pub status: StaticText,
     pub previous: Button,
@@ -117,6 +119,15 @@ impl RequestView {
             SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
             12,
         );
+        let date_error = StaticText::builder(&page).build();
+        date_error.set_foreground_color(theme::theme().error);
+        date_error.hide();
+        column.add(
+            &date_error,
+            0,
+            SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
+            page.from_dip(10),
+        );
         advanced.on_click(move |_| {
             more.show(!more.is_shown());
             page.layout();
@@ -190,6 +201,8 @@ impl RequestView {
             channel,
             start,
             end,
+            more,
+            date_error,
             table,
             status,
             previous,

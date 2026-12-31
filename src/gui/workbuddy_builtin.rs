@@ -219,7 +219,7 @@ struct SharePanel {
     body: ScrolledWindow,
     job_owner: Panel,
     account: StaticText,
-    account_status: StaticText,
+    credit_detail: StaticText,
     credits: StaticText,
     detail: StaticText,
     models: Choice,
@@ -258,8 +258,12 @@ impl SharePanel {
         } else {
             "启用分享"
         });
+        let can_authorize = idle && allowed && read && (view["enabled"] != true || reauthorize);
+        self.enable.show(view["enabled"] != true || reauthorize);
+        self.disable.show(view["enabled"] == true);
+        self.enable.enable(can_authorize);
         self.enable
-            .enable(idle && allowed && read && (view["enabled"] != true || reauthorize));
+            .set_primary(can_authorize && view["featureVisible"] == true);
         self.disable
             .enable(idle && allowed && view["enabled"] == true);
         self.models
@@ -270,6 +274,8 @@ impl SharePanel {
                 && self.selected_model().is_some()
                 && !self.selected.borrow().is_empty(),
         );
+        self.share
+            .set_primary(!can_authorize && self.share.is_enabled());
         for (_, checkbox) in self.choices.borrow().iter() {
             checkbox.enable(idle && ready);
         }
@@ -356,21 +362,22 @@ impl SharePanel {
         .max(1);
         // Reapply raw labels so widening removes line breaks from an earlier wrap.
         let view = self.view.borrow();
-        let detail = view["detail"]
-            .as_str()
-            .unwrap_or("首次启用时获取 WorkBuddy 授权，独立分享就绪后即可彻底退出客户端。");
+        let mut detail = view["detail"].as_str().unwrap_or_default().to_owned();
+        if view["builtinShareAllowed"] == false {
+            detail.push_str("\n切换到「软萌猫娘」后才能启停分享、重新授权或保存模型。");
+        } else if view["enabled"] == false
+            && view["needsRestart"] != true
+            && view["reauthorizationRequired"] != true
+            && view["account"]["authorization"]["status"] == "missing"
+        {
+            detail.insert_str(0, "首次启用前，请先退出已打开的 WorkBuddy。\n");
+        }
         let description = self.model_description();
         let account =
             super::workbuddy_share_settings::account_summary(&view, self.refresh_failed.get());
-        let account_name = format!("授权账号：{}", account.account);
-        let account_status = format!("本机授权：{}", account.authorization);
-        let mut credits = format!(
-            "剩余积分：{}\n积分更新时间：{}",
-            account.credits, account.updated
-        );
-        if !account.detail.is_empty() {
-            credits.push_str(&format!("\n{}", account.detail));
-        }
+        let [identity, balance] = account.rows();
+        let status_width =
+            (width - self.enable.get_min_size().width - self.dialog.from_dip(16)).max(1);
         let has_failure = view["outcomes"]
             .as_array()
             .is_some_and(|rows| rows.iter().any(|row| row["ok"] != true));
@@ -379,18 +386,20 @@ impl SharePanel {
         } else {
             String::new()
         };
-        for (label, text) in [
-            (self.account, account_name.as_str()),
-            (self.account_status, account_status.as_str()),
-            (self.credits, credits.as_str()),
-            (self.detail, detail),
-            (self.model_detail, description.as_str()),
-            (self.targets_empty, "未发现可保存的客户端。"),
-            (self.outcome, summary.as_str()),
+        for (label, text, wrap) in [
+            (self.account, identity.as_str(), status_width),
+            (self.detail, detail.trim(), status_width),
+            (self.credits, balance.as_str(), status_width),
+            (self.credit_detail, account.detail.as_str(), status_width),
+            (self.model_detail, description.as_str(), width),
+            (self.targets_empty, "未发现可保存的客户端。", width),
+            (self.outcome, summary.as_str(), width),
         ] {
-            label.set_label(text);
-            label.wrap(width);
+            label.set_label(&text.replace('&', "&&"));
+            label.wrap(wrap);
         }
+        self.detail.show(!detail.trim().is_empty());
+        self.credit_detail.show(!account.detail.is_empty());
         self.model_detail.show(!description.is_empty());
         self.outcome.show(!summary.is_empty());
         drop(view);
@@ -496,49 +505,58 @@ fn panel(parent: &Frame) -> (SquadDialog, SharePanel) {
     let chrome = SquadDialog::new(
         parent,
         "WorkBuddy 内置模型分享",
-        "首次授权后由 Hub 独立调用，可退出 WorkBuddy；使用原账户积分，模型倍率随目录显示。",
-        Size::new(680, 620),
+        "使用 WorkBuddy 原账户积分，倍率随模型显示。独立分享就绪后可退出客户端。",
+        Size::new(680, 650),
     );
     let (state_card, state_column) = chrome.section("分享状态");
-    let account = squad_dialog::field_label(&state_card, "正在读取 WorkBuddy 状态…");
-    state_column.add(&account, 0, SizerFlag::Expand, 0);
-    let account_status = squad_dialog::note(&state_card, "本机授权：尚未读取");
-    state_column.add(
-        &account_status,
-        0,
-        SizerFlag::Expand | SizerFlag::Top,
-        state_card.from_dip(8),
-    );
-    let credits = squad_dialog::note(&state_card, "剩余积分：尚未获取");
-    state_column.add(
-        &credits,
-        0,
-        SizerFlag::Expand | SizerFlag::Top,
-        state_card.from_dip(8),
-    );
-    let detail = squad_dialog::note(
-        &state_card,
-        "首次启用时获取 WorkBuddy 授权，独立分享就绪后即可彻底退出客户端。",
-    );
-    state_column.add(
-        &detail,
-        0,
-        SizerFlag::Expand | SizerFlag::Top,
-        state_card.from_dip(8),
-    );
-    let switches = BoxSizer::builder(Orientation::Horizontal).build();
-    let enable = Button::builder(&state_card)
-        .with_label("启用分享")
-        .with_kind(ButtonKind::Secondary)
-        .build();
+    let row = |label: &str| {
+        let row = super::setting_groups::entry(&state_card, &state_column, 62);
+        let info = BoxSizer::builder(Orientation::Vertical).build();
+        let headline = squad_dialog::field_label(&state_card, label);
+        let note = squad_dialog::note(&state_card, "");
+        for field in [headline, note] {
+            field.set_min_size(Size::new(0, -1));
+            info.add(&field, 0, SizerFlag::Expand, 0);
+        }
+        row.add_sizer(
+            &info,
+            1,
+            SizerFlag::AlignCenterVertical | SizerFlag::Top | SizerFlag::Bottom,
+            state_card.from_dip(8),
+        );
+        (row, headline, note)
+    };
+    let (identity, account, detail) = row("正在读取 WorkBuddy 状态…");
+    let actions = BoxSizer::builder(Orientation::Vertical).build();
+    let enable = Button::builder(&state_card).with_label("启用分享").build();
     let disable = Button::builder(&state_card)
         .with_label("停用分享")
         .with_kind(ButtonKind::Ghost)
         .build();
-    switches.add(&enable, 0, SizerFlag::Right, state_card.from_dip(8));
-    switches.add(&disable, 0, SizerFlag::default(), 0);
-    state_column.add_sizer(&switches, 0, SizerFlag::Top, state_card.from_dip(12));
-    let (model_card, model_column) = chrome.section("选择内置模型");
+    actions.add(&enable, 0, SizerFlag::default(), 0);
+    actions.add(&disable, 0, SizerFlag::default(), 0);
+    identity.add_sizer(
+        &actions,
+        0,
+        SizerFlag::AlignCenterVertical | SizerFlag::Left,
+        state_card.from_dip(12),
+    );
+    super::setting_groups::divider(&state_card, &state_column);
+    let (balance, credits, credit_detail) = row("使用 WorkBuddy 原账户积分");
+    let read = Button::builder(&state_card)
+        .with_label("刷新")
+        .with_size(Size::new(88, theme::CONTROL_HEIGHT))
+        .build();
+    read.set_name("刷新分享状态与积分");
+    balance.add(
+        &read,
+        0,
+        SizerFlag::AlignCenterVertical | SizerFlag::Left,
+        state_card.from_dip(12),
+    );
+    let (model_card, model_column) = chrome.section("分享目标");
+    let model_label = squad_dialog::field_label(&model_card, "内置模型");
+    model_column.add(&model_label, 0, SizerFlag::Bottom, model_card.from_dip(6));
     let models = Choice::builder(&model_card).build();
     model_column.add(&models, 0, SizerFlag::Expand, 0);
     let model_detail = squad_dialog::note(&model_card, "");
@@ -548,26 +566,27 @@ fn panel(parent: &Frame) -> (SquadDialog, SharePanel) {
         SizerFlag::Expand | SizerFlag::Top,
         model_card.from_dip(8),
     );
-    let (targets_host, targets_column) = chrome.section("保存到客户端（可多选）");
-    let targets_empty = squad_dialog::note(&targets_host, "未发现可保存的客户端。");
-    targets_column.add(&targets_empty, 0, SizerFlag::Expand, 0);
-    // The existing section owns the destination controls and their native labels.
-    let target_choices = Panel::builder(&targets_host).build();
-    target_choices.set_background_color(targets_host.get_background_color());
+    let destinations = squad_dialog::field_label(&model_card, "目标客户端（可多选）");
+    model_column.add(
+        &destinations,
+        0,
+        SizerFlag::Top | SizerFlag::Bottom,
+        model_card.from_dip(10),
+    );
+    let targets_empty = squad_dialog::note(&model_card, "未发现可保存的客户端。");
+    model_column.add(&targets_empty, 0, SizerFlag::Expand, 0);
+    let target_choices = Panel::builder(&model_card).build();
+    target_choices.set_background_color(model_card.get_background_color());
     target_choices.set_sizer(BoxSizer::builder(Orientation::Vertical).build(), false);
-    targets_column.add(&target_choices, 0, SizerFlag::Expand, 0);
-    let outcome = squad_dialog::note(&targets_host, "");
+    model_column.add(&target_choices, 0, SizerFlag::Expand, 0);
+    let outcome = squad_dialog::note(&model_card, "");
     outcome.hide();
-    targets_column.add(
+    model_column.add(
         &outcome,
         0,
         SizerFlag::Expand | SizerFlag::Top,
-        targets_host.from_dip(8),
+        model_card.from_dip(8),
     );
-    let read = Button::builder(&chrome.dialog)
-        .with_label("刷新状态与积分")
-        .with_kind(ButtonKind::Ghost)
-        .build();
     let close = Button::builder(&chrome.dialog)
         .with_id(ID_CANCEL)
         .with_label("关闭")
@@ -576,7 +595,7 @@ fn panel(parent: &Frame) -> (SquadDialog, SharePanel) {
         .with_label("保存到所选客户端")
         .with_kind(ButtonKind::Primary)
         .build();
-    for button in [read, close, share] {
+    for button in [close, share] {
         chrome
             .actions
             .add(&button, 0, SizerFlag::Left, chrome.dialog.from_dip(8));
@@ -586,7 +605,7 @@ fn panel(parent: &Frame) -> (SquadDialog, SharePanel) {
         body: chrome.body,
         job_owner: state_card,
         account,
-        account_status,
+        credit_detail,
         credits,
         detail,
         models,
@@ -792,6 +811,7 @@ mod tests {
                     .with_title("hidden WorkBuddy sharing parent")
                     .with_size(Size::new(640, 520))
                     .build();
+                parent.set_client_size(crate::gui::visual::dip_size(&parent, 900, 780));
                 let (chrome, panel) = panel(&parent);
                 assert!(!panel.enable.is_enabled());
                 assert!(!panel.share.is_enabled());
@@ -800,14 +820,30 @@ mod tests {
                     "needsRestart":true,"detail":"请先退出 WorkBuddy，再点击启用分享；现有任务不会自动关闭",
                     "models":[],"targets":[]});
                 panel.apply(view.clone());
-                assert!(panel.enable.is_enabled());
+                assert!(!panel.enable.is_primary());
+                view["featureVisible"] = true.into();
+                panel.apply(view.clone());
+                assert!(panel.enable.is_enabled() && panel.enable.is_primary());
+                assert!(!panel.share.is_primary());
                 assert!(!panel.disable.is_enabled());
                 assert!(!panel.share.is_enabled());
+                panel.dialog.layout();
+                super::super::native_model_review::capture(&panel.dialog, if mode == theme::ThemeMode::Light {
+                    "workbuddy-authorize-light"
+                } else {
+                    "workbuddy-authorize-dark"
+                });
                 assert!(panel.detail.get_label().contains("先退出 WorkBuddy"));
+                assert_eq!(panel.account.get_label(), "账号、授权与积分尚未读取");
+                assert!(!panel.credits.get_label().contains("尚未"));
+                assert!(!panel.disable.is_shown());
                 view["enabled"] = json!(true);
                 view["ready"] = json!(true);
                 view["loggedIn"] = json!(true);
-                view["accountName"] = json!("合成测试账号");
+                view["needsRestart"] = false.into();
+                view["detail"] = "独立分享已就绪，可以退出 WorkBuddy。".into();
+                view["account"] = json!({"accountName":"合成测试账号","authorization":{"status":"available"},
+                    "credits":{"status":"ready","remaining":125.5,"updatedAt":1794355200000_u64}});
                 view["models"] = json!([
                     {"id":"one","name":"模型一","contextWindow":128000},
                     {"id":"two","name":"模型二","supportsThinking":true,"defaultThinkingLevel":"high"}
@@ -824,9 +860,18 @@ mod tests {
                 assert_eq!(panel.selected_model().unwrap()["id"], "two");
                 assert_eq!(panel.choices.borrow().len(), 2);
                 assert!(panel.choices.borrow()[1].1.is_checked());
-                assert!(panel.share.is_enabled());
-                assert!(!panel.enable.is_enabled());
-                assert!(panel.disable.is_enabled());
+                assert!(panel.share.is_enabled() && panel.share.is_primary());
+                assert!(!panel.enable.is_enabled() && !panel.enable.is_primary());
+                assert!(panel.disable.is_enabled() && panel.disable.is_shown());
+                assert!(!panel.enable.is_shown());
+                assert!(panel.account.get_label().contains("已授权"));
+                assert!(panel.credits.get_label().contains("125.5"));
+                assert!(panel.credits.get_label().contains("更新于"));
+                super::super::native_model_review::capture(&panel.dialog, if mode == theme::ThemeMode::Light {
+                    "workbuddy-ready-light"
+                } else {
+                    "workbuddy-ready-dark"
+                });
                 let enabled_view = view.clone();
                 view["builtinShareAllowed"] = false.into();
                 panel.apply(view.clone());

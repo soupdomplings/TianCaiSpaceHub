@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>ChatGPT / Codex · 增强启动设计稿</title>
+<style>
+:root {
+  color-scheme:light; --page:#f5f6f8; --card:#fff; --edge:#d7dce3; --rule:#e4e7ec;
+  --ink:#19212c; --sub:#455264; --mute:#536376; --accent:#145fb4; --tint:#e6effb;
+  --on:#fff; --ok:#1a7753; --warn:#965a12; --bad:#c03a3a; --desk:#e9edf2; --warn-bg:#fcf5e6; --bad-bg:#fceeee;
+}
+:root.dark {
+  color-scheme:dark; --page:#191b20; --card:#25282e; --edge:#3d434d; --rule:#353b45;
+  --ink:#e7edf3; --sub:#afbecb; --mute:#94a5b5; --accent:#8bbcf4; --tint:#28394f;
+  --on:#10141c; --ok:#48c494; --warn:#e1b05c; --bad:#ee7070; --desk:#111418; --warn-bg:#362f1e; --bad-bg:#3a2626;
+}
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0; color:var(--ink); background:var(--desk);
+  font:15px/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif; font-variant-numeric:tabular-nums }
+button,select { color:inherit; font:inherit; border:0; border-radius:8px; background:none;
+  padding:6px 12px; min-height:34px; cursor:pointer }
+button:hover { background:var(--tint) }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linejoin:round; stroke-linecap:round }
+.review,header,nav,.tools,.heading,.meta,.details,.chat,.notice,.foot { display:flex; align-items:center }
+.review,.window { max-width:1024px; margin:auto }
+.review { padding:18px 4px 14px; justify-content:space-between; color:var(--sub); gap:8px; font-size:14px }
+.review strong { display:block; font-size:16px; color:var(--ink) }
+.tools,.review,nav,.heading,.meta,header { flex-wrap:wrap }
+.tools { gap:8px }
+.tools>* { background:var(--card); border:1px solid var(--edge) }
+.tools [aria-pressed=true] { color:var(--accent); border-color:currentColor }
+#stage { margin:0 auto; padding:0 20px 24px }
+#stage.narrow .window { max-width:664px }
+.window { position:relative; border:1px solid var(--edge); border-radius:14px; background:var(--page);
+  box-shadow:0 8px 30px #172a4210; container-type:inline-size }
+.bar { padding:13px 22px; background:var(--card); border-radius:14px 14px 0 0; color:var(--mute);
+  font-size:14px; border-bottom:1px solid var(--rule) }
+.bar b { color:var(--ink); font-weight:600 }
+.bar span { margin:0 10px; color:var(--mute) }
+main { padding:16px 22px 26px; max-width:1200px; margin:auto }
+header,.heading,.foot { justify-content:space-between; gap:10px }
+header { padding-bottom:10px }
+nav { gap:4px; color:var(--sub); font-size:14px }
+nav span { padding:8px 13px }
+nav [aria-current] { color:var(--accent); background:var(--tint); font-weight:600; border-radius:8px }
+.primary { color:var(--on); background:var(--accent); min-width:102px; font-weight:600; height:36px }
+.primary:hover { background:var(--accent); filter:brightness(.92) }
+:disabled { opacity:.65; cursor:default }
+.map { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); position:relative;
+  text-align:center; padding:12px 0 15px; margin:0 6px; border-bottom:1px solid var(--edge) }
+.map::before { content:""; position:absolute; top:35px; left:16.667%; right:16.667%; height:2px; background:var(--edge) }
+.node { position:relative; display:flex; align-items:center; flex-direction:column; gap:3px; font-size:14px; color:var(--sub) }
+.symbol { display:grid; place-items:center; width:48px; height:48px; background:var(--card);
+  border:1px solid var(--edge); border-radius:17px; color:var(--accent); margin-bottom:6px; position:relative }
+.symbol svg { width:28px; height:28px; stroke-width:1.4 }
+.hub .symbol { font:bold 30px "Segoe UI",sans-serif; background:var(--accent); color:var(--on); border:0 }
+.node b,.chat b { color:var(--ink); font-weight:600; font-size:16px }
+.node small { color:var(--mute); font-size:13px }
+#route { color:var(--accent) }
+.symbol::after,.status::before { content:""; display:inline-block; width:8px; height:8px;
+  background:var(--ok); border-radius:50% }
+.symbol::after { position:absolute; bottom:-2px; right:-2px; border:3px solid var(--page) }
+.disconnected::after { background:var(--mute) }
+.chat { grid-column:2; justify-self:center; justify-content:center; text-align:left; gap:12px; position:relative;
+  margin-top:12px; color:var(--sub); font-size:13px }
+.hub::after { content:""; flex:1; border-left:2px solid var(--edge); margin:6px 0 -7px }
+.chat b { display:block; font-size:15px }
+.chat .symbol { width:37px; height:37px; border-radius:12px; margin:0 }
+.chat .symbol svg { width:21px; height:21px; stroke-width:1.8 }
+.record { margin:13px 6px 0 }
+.heading { margin-bottom:10px; gap:4px 14px }
+h1 { display:flex; align-items:center; gap:10px; font-size:18px; font-weight:600; margin:0 }
+.status { display:inline-flex; align-items:center; gap:6px; font-size:14px; font-weight:500; color:var(--ok) }
+.status::before { width:7px; height:7px; background:currentColor }
+.counts { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; margin-right:auto;
+  color:var(--sub); font-size:13px }
+.counts span { white-space:nowrap }
+.counts b { font-size:15px; margin-left:4px; font-weight:600 }
+.meta { gap:14px; color:var(--mute); font-size:13px }
+.details { color:var(--accent); font-size:14px; padding:4px 3px 4px 9px; gap:2px }
+.details svg { width:15px; height:15px }
+.results { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:16px 0 12px;
+  background:var(--card); border:1px solid var(--rule); border-radius:12px }
+.group { padding:0 clamp(12px,1.65cqw,20px) }
+.group+.group { border-left:1px solid var(--rule) }
+.group h2 { display:flex; gap:8px; align-items:center; margin:0 7px 8px; font-size:15px; font-weight:600 }
+.group h2 svg { color:var(--accent); width:18px; height:18px }
+.item { display:flex; width:100%; align-items:center; justify-content:space-between; gap:8px;
+  padding:5px 7px; font-size:14px; border-radius:6px; color:var(--sub); text-align:left }
+.item:hover,.item:focus-visible { color:var(--accent) }
+.item .value { display:inline-flex; align-items:center; gap:6px; text-align:right; color:var(--ink); font-size:13px }
+.item .value svg { width:15px; height:15px; stroke-width:2; color:var(--ok); flex:none }
+.warn,.item.warn .value,.item.warn .value svg { color:var(--warn) }
+.item.warn { background:var(--warn-bg) }
+.bad,.item.bad .value,.item.bad .value svg { color:var(--bad) }
+.item.bad { background:var(--bad-bg) }
+.item.warn:hover,.item.bad:hover { background:var(--tint) }
+.item:is(.pending,.off,.skip) .value,.item:is(.pending,.off,.skip) .value svg { color:var(--mute) }
+.item:is(.off,.skip) svg { opacity:.7 }
+.empty { padding:21px; text-align:center; font-size:14px; color:var(--mute);
+  border-radius:12px; border:1px dashed var(--edge) }
+.notice { position:absolute; top:3px; left:50%; transform:translateX(-50%); z-index:2;
+  background:#252a30; color:#f9fafb; width:max-content; max-width:min(508px,95%); padding:7px 8px 8px 13px;
+  border-radius:12px; overflow:hidden; font-size:14px; gap:4px; box-shadow:0 6px 16px #0e162720; --mark:#82e8af }
+.dark .notice { background:#30363d }
+.notice.error { --mark:#ffaaa6 }
+.notice svg { width:17px; height:17px; flex:none; color:var(--mark); margin-right:4px }
+.notice span { margin-right:6px }
+.notice button { color:#d5dde5; padding:0; width:28px; min-height:28px; flex:none; font-size:18px }
+.notice button:hover { background:#ffffff18 }
+.notice button:focus-visible { outline-color:white }
+.notice i { position:absolute; bottom:0; left:0; width:100%; height:2px; background:var(--mark); transform-origin:left }
+@container (max-width:860px) {
+  .window:has(.notice:not([hidden])) .bar { color:transparent }
+  .window:has(.notice:not([hidden])) .bar * { color:inherit }
+}
+dialog { width:min(600px,95vw); max-height:94vh; padding:20px; color:var(--ink); background:var(--page);
+  border:1px solid var(--edge); border-radius:13px; box-shadow:0 12px 64px #16233430 }
+dialog::backdrop { background:#16233445 }
+h2 { font-size:19px; margin:0 }
+textarea { display:block; box-sizing:border-box; width:100%; height:min(294px,58vh); padding:14px;
+  background:var(--card); color:var(--ink); border-radius:8px; border:1px solid var(--edge);
+  font:14px/1.65 "Segoe UI","Microsoft YaHei UI",sans-serif; margin:16px 0; resize:none }
+#copy { color:var(--accent) }
+#done { padding:6px 20px; border:1px solid var(--edge) }
+@container (max-width:805px) {
+  .results { grid-template-columns:1fr; gap:13px; padding:13px 15px }
+  .group { padding:0 }
+  .group+.group { padding-top:13px; border-left:0; border-top:1px solid var(--rule) }
+  .items { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 24px }
+  .chat { grid-column:1/-1 }
+  .meta { gap:6px; margin-left:auto }
+  .counts { order:3; flex-basis:100% }
+  .heading { gap:6px }
+}
+@container (max-width:530px) {
+  main { padding:12px 9px 16px }
+  nav span { padding:6px }
+  header { gap:4px }
+  .primary { margin-left:auto }
+  .node b,.node small,.node { font-size:12px; overflow-wrap:anywhere }
+  h1 { font-size:16px }
+  .meta { width:100%; justify-content:space-between }
+  .items { grid-template-columns:1fr }
+  .counts { gap:4px 8px }
+}
+@media (max-width:600px) { #stage { padding:0 6px 14px } .review { padding:8px } .tools { gap:4px } }
+</style>
+</head>
+<body>
+<div id="stage">
+  <aside class="review" aria-label="样稿控制">
+    <div><strong>状态概览 · 设计预览</strong>模拟数据，按钮仅演示本页效果</div>
+    <div class="tools">
+      <select id="scene" aria-label="预览场景">
+        <option value="ready">启动完成</option><option value="mixed">多项需处理</option>
+        <option value="gate">浏览器兼容未生效</option><option value="native">浏览器原生可用</option>
+        <option value="disabled">部分功能已关闭</option><option value="unknown">缺少检查结果</option>
+        <option value="failed">启动未完成</option><option value="empty">暂无记录</option>
+      </select>
+      <button id="error">模拟读取失败</button>
+      <button id="size" aria-pressed="false">窄窗</button>
+      <button id="theme" aria-pressed="false">深色</button>
+    </div>
+  </aside>
+  <div class="window">
+    <div class="bar">客户端<span>/</span><b>ChatGPT / Codex</b></div>
+    <main>
+      <header>
+        <nav aria-label="客户端页签示意"><span aria-current="page">状态概览</span><span>模型</span><span>接入设置</span><span>客户端管理</span></nav>
+        <button id="launch" class="primary">增强启动</button>
+      </header>
+      <section class="map" aria-label="当前连接">
+        <div class="node">
+          <div class="symbol" id="appIcon">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="18" cy="12" r="5"/><circle cx="15" cy="17.2" r="5"/><circle cx="9" cy="17.2" r="5"/>
+              <circle cx="6" cy="12" r="5"/><circle cx="9" cy="6.8" r="5"/><circle cx="15" cy="6.8" r="5"/>
+            </svg>
+          </div>
+          <b>ChatGPT / Codex</b><span id="opened">已打开</span><small>执行就绪</small>
+        </div>
+        <div class="node hub"><div class="symbol" aria-hidden="true">T</div><b>天才 Hub</b><span>本机服务运行中</span></div>
+        <div class="node">
+          <div class="symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 22 12 12 22 2 12Z M12 2v20"/></svg></div>
+          <b>模型</b><span>使用中</span><small id="route">查看模型渠道</small>
+        </div>
+        <div class="chat">
+          <div class="symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h18v14h-9l-5 5v-5H3Z"/></svg></div>
+          <div><b>聊天与执行</b>2 个账号在线</div>
+        </div>
+      </section>
+      <section class="record" aria-labelledby="latest" aria-live="polite">
+        <div class="heading">
+          <h1 id="latest">增强启动<span id="status" class="status"></span></h1>
+          <div class="counts" id="counts"></div>
+          <div class="meta" id="meta"><span id="time"></span><button class="details" id="details">全部详情
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg></button></div>
+        </div>
+        <div class="empty" id="empty" hidden>暂无记录。点击右上角「增强启动」后，可在这里查看结果。</div>
+        <div class="results" id="results"></div>
+      </section>
+    </main>
+    <div class="notice" id="notice" hidden>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path id="mark"/></svg>
+      <span role="status" id="summary"></span>
+      <button id="more" aria-label="查看完整信息" title="查看并复制完整信息">⋯</button>
+      <button id="close" aria-label="关闭提示" title="关闭提示">×</button><i id="progress"></i>
+    </div>
+  </div>
+</div>
+<dialog id="dialog" aria-labelledby="title">
+  <h2 id="title"></h2><textarea readonly id="body" aria-label="详细信息"></textarea>
+  <div class="foot"><button id="copy">复制详情</button><button id="done" autofocus>关闭</button></div>
+</dialog>
+<script>
+const $=id=>document.getElementById(id);
+// 演示数据按用户关心的项目分组。每项只计一次，展开可查看子项。
+const groups=[
+  {name:'启动与配置',icon:'M4 3h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1 M12 17v4 M7 21h10 M8 10l3 3 5-6',items:[
+    ['connection','客户端连接','已连接','已启动 ChatGPT 桌面版，已连接本机窗口。\n启动阶段已完成挂载，窗口已加载。'],
+    ['sync','本机配置','已同步','配置恢复点已准备，本机地址已设置。\n启动脚本已生效，使用已缓存的配置完成初始化。'],
+    ['mode','对话模式','命令模式','已核对客户端的命令模式配置，本次无需修改。'],
+    ['lang','界面语言','已启用','客户端已启用多语言设置。实际显示语言沿用客户端选择。'],
+    ['gates','基础开关','5 / 5','已确认 5 项基础开关。开关状态不代表对应工具已完成实际操作。'],
+    ['remote','远程控制','已配置','客户端远程控制偏好已配置。设备配对和连接状态另行确认。'],
+  ]},
+  {name:'模型与会话',icon:'M12 2 2 7l10 5 10-5-10-5Z M2 12l10 5 10-5 M2 17l10 5 10-5',items:[
+    ['models','模型列表','6 个模型','6 个模型与已选列表一致。模型设置入口已适配。\n未发起实际模型请求。'],
+    ['fast','Fast 加速','已适配','速度菜单、请求参数和按模型恢复速度的逻辑已适配。实际速度取决于所选模型和渠道。'],
+    ['ultra','Ultra 推理','已适配','模型筛选和本机能力查询已适配。保留客户端的偏好设置。实际档位以模型支持为准。'],
+    ['power','Power 滑杆','已适配','模型选择器的滑杆入口已适配。是否显示取决于可用的模型组合。'],
+    ['persistent','持续模式','已配置','已选思考档位包含 Persistent。实际可用性取决于所选模型和渠道。'],
+    ['history','历史会话','已就绪','恢复等待和分页重试逻辑已就绪。\n只在打开会话时按需处理，没有读取或改写历史消息。'],
+  ]},
+  {name:'工具与入口',icon:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 17.5h7 M17.5 14v7',items:[
+    ['inapp','内置浏览器','Agent 可用','浏览器面板：已开启\n浏览器功能：已启用\nStatsig 兼容：已生效\n客户端已报告允许 Agent 操作，未实际打开网页。'],
+    ['external','外部浏览器','入口已适配','已适配外部浏览器的客户端入口。未检查浏览器扩展或实际连接。'],
+    ['computer','电脑操控','入口已适配','客户端入口已适配。操作授权和系统权限仍由客户端与操作系统管理。'],
+    ['catalog','插件目录','已连接','已连接工具目录，目录请求转发已就绪，缓存已刷新。'],
+    ['plugins','插件安装','入口已适配','已适配安装入口。本次没有安装、启用或修改插件。'],
+    ['goal','Goal 目标','已适配','已适配目标功能入口，保留客户端功能设置和主机要求。'],
+  ]},
+];
+const levels={ok:'已确认',warn:'需处理',pending:'待确认',off:'已跳过',bad:'失败',skip:'未检查'};
+const glyphs={ok:'M5 12l4 4 10-10',warn:'M12 8v5m0 3v.2',bad:'M8.5 8.5l7 7m0-7-7 7',pending:'M12 6v6l4 2',off:'M6 12h12',skip:'M6 12h12'};
+const gate=['warn','暂不可用','浏览器面板：已开启\n浏览器功能：已启用\nStatsig 兼容：未生效\n客户端仍报告 statsig-disabled。请完全退出 ChatGPT 后重新增强启动，若仍出现，请导出连接诊断。'];
+const missing=['pending','待确认','本次未收到该项目的检查结果。'];
+const scenes={
+  ready:{},
+  native:{inapp:['ok','原生可用','浏览器面板：已开启\n浏览器功能：已启用\nStatsig 兼容：无需处理\n客户端已原生报告可用，未实际打开网页。']},
+  gate:{inapp:gate},
+  mixed:{
+    inapp:gate, power:['pending','待确认','启动时模型选择器尚未加载。'],
+    history:['pending','待确认','恢复等待已安装，尚未收到分页重试适配结果。'],
+    catalog:['warn','刷新未完成','工具目录已连接，但未能完成缓存刷新。请重新打开插件页查看。'],
+    persistent:['off','未勾选','已保留用户的思考档位选择。']
+  },
+  disabled:{
+    inapp:['warn','暂不可用','浏览器面板：已开启\n浏览器功能：已关闭\nStatsig 兼容：无需处理\n请检查客户端设置，受组织管理时请联系管理员。'],
+    external:['off','未启用','外部浏览器功能已关闭。'],
+    persistent:['off','未勾选','已保留用户的思考档位选择。']
+  },
+  unknown:Object.fromEntries(['remote','fast','ultra','power','persistent','history','inapp','external','computer','plugins','goal'].map(id=>[id,missing])),
+  failed:Object.fromEntries(groups.flatMap(g=>g.items).map(([id])=>[id,
+    id==='connection'?['bad','连接超时','未能及时连接客户端窗口。请确认客户端已完全退出，再重新增强启动。']:
+    id==='mode'?['ok','命令模式','已核对命令模式。']:
+    id==='sync'?['pending','部分完成','已准备配置恢复点及本机地址。客户端连接超时，尚未确认同步。']:
+    ['skip','未检查','启动提前结束，未取得该项结果。']])),
+  empty:{}
+};
+let current='', launching=false, lastDetails='', noticeDetail='', timer, noticeFrom;
+const dialog=$('dialog'), notice=$('notice');
+function showDetails(title,message) {
+  $('title').textContent=title;
+  $('body').value=message;
+  $('copy').textContent='复制详情';
+  dialog.showModal();
+}
+$('done').onclick=()=>dialog.close();
+$('copy').onclick=async()=>{
+  try { await navigator.clipboard.writeText($('body').value); $('copy').textContent='已复制' }
+  catch { $('body').focus(); $('body').select(); $('copy').textContent='已选中，请手动复制' }
+};
+function dismiss(){
+  timer?.cancel();
+  if(notice.contains(document.activeElement)) noticeFrom?.focus();
+  notice.hidden=true;
+}
+function pause(){
+  if(!timer||notice.hidden)return;
+  if(notice.matches(':hover,:focus-within')||dialog.open)timer.pause();
+  else timer.play();
+}
+function toast(text,detail='',error=false){
+  dismiss();
+  noticeFrom=document.activeElement;
+  noticeDetail=detail;
+  $('summary').textContent=text;
+  $('mark').setAttribute('d',error?'M10 6v5m0 2v.1':'m6 10 3 3 5-6');
+  $('more').hidden=!detail;
+  notice.classList.toggle('error',error);
+  notice.hidden=false;
+  timer=$('progress').animate([{transform:'scaleX(1)'},{transform:'scaleX(0)'}],{
+    duration:error?Math.max(8200,Math.min(24000,3500+140*detail.length)):3000,fill:'forwards'
+  });
+  timer.onfinish=dismiss;
+  pause();
+}
+for(const event of ['pointerenter','pointerleave','focusin','focusout'])notice.addEventListener(event,()=>queueMicrotask(pause));
+dialog.onclose=pause;
+$('more').onclick=()=>showDetails('操作详情',noticeDetail);
+$('close').onclick=dismiss;
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&!dialog.open&&!notice.hidden)dismiss() });
+$('details').onclick=()=>showDetails('增强启动详情',lastDetails);
+function icon(path,circle=false){
+  return '<svg viewBox="0 0 24 24" aria-hidden="true">'+(circle?'<circle cx="12" cy="12" r="9"/>':'')+'<path d="'+path+'"/></svg>';
+}
+function render(scene,announce=false){
+  current=scene;
+  const empty=scene==='empty', failed=scene==='failed';
+  $('appIcon').classList.toggle('disconnected',empty||failed);
+  $('opened').textContent=empty?'未打开':failed?'状态未知':'已打开';
+  $('meta').hidden=$('status').hidden=$('results').hidden=$('counts').hidden=empty;
+  $('empty').hidden=!empty;
+  $('results').replaceChildren();
+  $('counts').replaceChildren();
+  if(empty){lastDetails='';return}
+  $('status').textContent=failed?'未完成':'已完成';
+  $('status').className=failed?'status bad':'status';
+  $('time').textContent='12 月 30 日  10:28:36  ·  用时 '+(failed?'8.1':'3.2')+' 秒';
+
+  const count={},report=[];
+  for(const group of groups){
+    const block=document.createElement('section');
+    block.className='group';
+    block.innerHTML='<h2>'+icon(group.icon)+group.name+'</h2><div class="items"></div>';
+    report.push('【'+group.name+'】');
+    for(const [id,title,defaultValue,defaultDetail] of group.items){
+      const [level,value,detail]=scenes[scene][id]??['ok',defaultValue,defaultDetail];
+      count[level]=(count[level]||0)+1;
+      const item=document.createElement('button');
+      item.className='item '+level;
+      item.setAttribute('aria-haspopup','dialog');
+      item.setAttribute('aria-label',title+'，'+value+'，查看详情');
+      item.innerHTML='<span>'+title+'</span><span class="value">'+value+
+        icon(glyphs[level],level!=='ok'&&level!=='skip'&&level!=='off')+'</span>';
+      item.onclick=()=>showDetails(title+' · '+value,detail);
+      block.lastElementChild.append(item);
+      report.push(title+'：'+value+'\n'+detail);
+    }
+    $('results').append(block);
+  }
+  const totals=[];
+  for(const [key,name] of Object.entries(levels)){
+    if(!count[key]) continue;
+    const label=document.createElement('span');
+    label.className=key;
+    label.innerHTML=name+'<b>'+count[key]+'</b> 项';
+    $('counts').append(label);
+    totals.push(label.textContent);
+  }
+  lastDetails=['增强启动 · '+$('status').textContent+'　'+$('time').textContent,totals.join('　'),...report].join('\n\n');
+  if(announce)toast(failed?'增强启动失败':'增强启动成功','',failed);
+}
+$('error').onclick=()=>toast('未能读取 ChatGPT 模型配置，请稍后重试。',
+  '未能读取 ChatGPT 模型配置。\n本机服务未及时响应，请稍后重试。\n\n已保留上一次读取的结果。',true);
+$('launch').onclick=()=>{
+  if(launching)return;
+  launching=true;
+  dismiss();
+  $('launch').textContent='启动中…';
+  $('launch').disabled=$('scene').disabled=$('error').disabled=true;
+  setTimeout(()=>{
+    if(current==='empty')$('scene').value='ready';
+    $('launch').textContent='增强启动';
+    $('launch').disabled=$('scene').disabled=$('error').disabled=false;
+    launching=false;
+    render($('scene').value,true);
+  },850);
+};
+$('scene').onchange=()=>{
+  dismiss();
+  render($('scene').value,['mixed','gate','disabled','failed'].includes($('scene').value));
+};
+function toggle(id,element,cls,active){
+  const apply=value=>{
+    $(id).setAttribute('aria-pressed',String(value));
+    element.classList.toggle(cls,value);
+  };
+  apply(active);
+  $(id).onclick=()=>apply(!element.classList.contains(cls));
+}
+const params=new URLSearchParams(location.search);
+toggle('size',$('stage'),'narrow',params.has('narrow'));
+toggle('theme',document.documentElement,'dark',params.has('dark')||matchMedia('(prefers-color-scheme: dark)').matches);
+if(Object.hasOwn(scenes,params.get('scene')))$('scene').value=params.get('scene');
+$('scene').onchange();
+</script>
+</body>
+</html>

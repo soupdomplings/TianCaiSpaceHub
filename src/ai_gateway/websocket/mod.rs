@@ -143,6 +143,7 @@ impl Session {
                 .to_string();
             let activity = state.desktop_activity.begin("/v1/responses");
             let mut turn_headers = request_headers(headers, &request);
+            let sample = super::predictions::take_stamp(&mut request, &mut turn_headers)?;
             turn_headers.insert(
                 crate::desktop::activity::INTERNAL_HEADER,
                 axum::http::HeaderValue::from_str(&activity.id).expect("UUID header"),
@@ -155,6 +156,12 @@ impl Session {
                 return Err(GatewayError::bad_request("AI Gateway is disabled"));
             }
             let media = MediaInput::from_request(&request);
+            let sampled = if let Some(stamp) = &sample {
+                let routing = state.ai_gateway_routing.lock().await;
+                Some(super::predictions::route(stamp, &mut request, &config, &routing, media)?)
+            } else {
+                None
+            };
             let previous = request.get("previous_response_id").filter(|v| !v.is_null());
             let (provider, route_id) = if let Some(previous) = previous {
                 let expected = self.last_native_response.as_deref();
@@ -174,8 +181,13 @@ impl Session {
                             && p.matches_model(&model)
                     })
                     .ok_or_else(previous_response_error)?;
+                if sampled.as_ref().is_some_and(|(_, expected)| expected != route_id) {
+                    return Err(previous_response_error());
+                }
                 media.check(current, &model)?;
                 (current.clone(), route_id.clone())
+            } else if let Some((provider, route_id)) = sampled {
+                (provider.clone(), route_id)
             } else {
                 let mut routing = state.ai_gateway_routing.lock().await;
                 let now = Instant::now();
@@ -188,6 +200,11 @@ impl Session {
                     now,
                     media,
                 )?;
+                if config.codex_predictions.enabled {
+                    super::predictions::remember_parent(
+                        &mut routing, &context, &request, &route_id, now,
+                    );
+                }
                 (provider.clone(), route_id)
             };
             if self.selected.as_ref().is_some_and(|(old_provider, old)| {

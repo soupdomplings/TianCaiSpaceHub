@@ -1,5 +1,4 @@
-use super::controls::Button;
-use crate::gui::controls::{Choice, TextCtrl};
+use super::controls::{Button, ButtonKind, Choice, TextCtrl};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -51,6 +50,18 @@ struct SelectionState {
     reasoning_efforts: Vec<&'static str>,
     fresh: bool,
 }
+
+impl SelectionState {
+    fn editable(&self) -> Option<&GmClawConfigStatus> {
+        self.status.as_ref().filter(|status| {
+            self.fresh
+                && status.exists
+                && status.schema_supported
+                && !status.revision.trim().is_empty()
+        })
+    }
+}
+
 #[derive(Clone)]
 struct ModelDraft {
     revision: String,
@@ -67,7 +78,6 @@ pub(super) struct GmClawTab {
     section: Panel,
     editor_scroll: ScrolledWindow,
     entry: super::model_list::ModelList,
-    delete_button: Button,
     provider: Choice,
     model: Choice,
     source_protocol: StaticText,
@@ -77,7 +87,8 @@ pub(super) struct GmClawTab {
     temperature: TextCtrl,
     status: StaticText,
     loading: super::loading::LoadingIndicator,
-    display_status: StaticText,
+    display_status: Button,
+    assistance: Button,
     selection_hint: StaticText,
     parameter_hint: StaticText,
     reload_button: Button,
@@ -303,9 +314,14 @@ pub(super) fn create_with_settings(
         20,
     );
     let actions = BoxSizer::builder(Orientation::Horizontal).build();
-    let maintenance: &dyn WxWidget = settings.map(|p| p as &dyn WxWidget).unwrap_or(&page);
+    let host = settings.copied().unwrap_or_else(|| {
+        let host = Panel::builder(&page).build();
+        host.set_sizer(BoxSizer::builder(Orientation::Vertical).build(), false);
+        root.add(&host, 0, SizerFlag::Expand, 0);
+        host
+    });
     let start_button = header_actions.map(|a| a.0).unwrap_or_else(|| {
-        Button::builder(maintenance)
+        Button::builder(&host)
             .with_label(tr(text, "启动天工 Work", "Start TianGong Work"))
             .build()
     });
@@ -315,52 +331,152 @@ pub(super) fn create_with_settings(
         "使用已保存的外部模型直接进入本地工作区；首次请先退出正在运行的天工。",
         "Enter the local workspace with saved external models. Close a normally running TianGong first.",
     ));
-    let normal_start_button = Button::builder(maintenance)
-        .with_label(tr(text, "普通启动天工 Work", "Start TianGong normally"))
-        .build();
-    let history_button = Button::builder(maintenance)
-        .with_label(tr(text, "会话历史管理", "Manage session history"))
-        .with_kind(super::controls::ButtonKind::Secondary)
-        .build();
     let reload_button = header_actions.map(|a| a.1).unwrap_or_else(|| {
-        Button::builder(maintenance)
+        Button::builder(&host)
             .with_label(tr(text, "重新读取", "Reload"))
             .build()
     });
-    let restore_button = Button::builder(maintenance)
+    if header_actions.is_none() {
+        let buttons = BoxSizer::builder(Orientation::Horizontal).build();
+        buttons.add(&start_button, 0, SizerFlag::Right, host.from_dip(8));
+        buttons.add(&reload_button, 0, SizerFlag::default(), 0);
+        host.get_sizer()
+            .unwrap()
+            .add_sizer(&buttons, 0, SizerFlag::Bottom, host.from_dip(8));
+    }
+
+    use super::setting_groups::{divider, entry as settings_row, setting_help, settings_group};
+    use super::visual::Icon;
+    let chat = Panel::builder(&host).build();
+    let options = settings_group(
+        &host,
+        chat,
+        tr(text, "对话与协助", "Conversations and assistance"),
+    );
+    let display_status = Button::builder(&chat)
+        .with_kind(ButtonKind::Disclosure)
+        .with_icon(Icon::Chevron)
+        .with_label(tr(
+            text,
+            "桌面对话同步\t等待本地服务状态",
+            "Desktop message sync\tWaiting for local service status",
+        ))
+        .with_size(Size::new(1, 50))
+        .build();
+    options.add(&display_status, 0, SizerFlag::Expand, 0);
+    let first_time = StaticText::builder(&chat)
+        .with_label(tr(
+            text,
+            "首次同步，请先退出天工 Work，再从 Hub 启动。",
+            "For the first sync, quit TianGong Work and reopen it from Hub.",
+        ))
+        .build();
+    first_time.set_foreground_color(theme::theme().ink_secondary);
+    options.add(
+        &first_time,
+        0,
+        SizerFlag::Expand | SizerFlag::Bottom,
+        chat.from_dip(12),
+    );
+    display_status.on_click(move |_| {
+        let status = display_status.get_label();
+        let detail = status.split_once('\t').map_or(status.as_str(), |(_, value)| value);
+        let guidance = tr(text,
+            "在已接入的飞书、微信或企业微信中发送 /tg，\n再选择项目和模型。发送 /gpt 返回 ChatGPT / Codex。",
+            "Send /tg in connected Feishu, WeChat or WeCom, then select a project and model. Send /gpt to return to ChatGPT / Codex.",
+        );
+        let dialog = setting_help(&chat, text, tr(text, "桌面对话同步", "Desktop message sync"),
+            &format!("{detail}\n\n{}\n\n{guidance}", first_time.get_label()));
+        dialog.show_modal();
+        dialog.destroy();
+    });
+    divider(&chat, &options);
+    let assistance = Button::builder(&chat)
+        .with_kind(ButtonKind::Disclosure)
+        .with_label(tr(text, "本机协助\t设置", "Local assistance\tSettings"))
+        .with_icon(Icon::Chevron)
+        .with_size(Size::new(1, 58))
+        .build();
+    assistance.set_name("tiangong-local-assistance");
+    options.add(&assistance, 0, SizerFlag::Expand, 0);
+
+    let maintenance = Panel::builder(&host).build();
+    let tools = settings_group(&host, maintenance, tr(text, "维护", "Maintenance"));
+    let row = settings_row(&maintenance, &tools, 58);
+    let normal_start_button = Button::builder(&maintenance)
+        .with_label(tr(text, "普通启动", "Start normally"))
+        .build();
+    let history_button = Button::builder(&maintenance)
+        .with_label(tr(text, "会话历史管理", "Manage session history"))
+        .build();
+    let more = Button::builder(&maintenance)
+        .with_label(tr(text, "更多 ›", "More ›"))
+        .with_kind(ButtonKind::Ghost)
+        .with_size(Size::new(80, 36))
+        .build();
+    more.set_foreground_color(theme::theme().accent);
+    more.set_name("tiangong-maintenance-more");
+    row.add(
+        &normal_start_button,
+        0,
+        SizerFlag::AlignCenterVertical | SizerFlag::Right,
+        host.from_dip(16),
+    );
+    row.add(&history_button, 0, SizerFlag::AlignCenterVertical, 0);
+    row.add_stretch_spacer(1);
+    row.add(&more, 0, SizerFlag::AlignCenterVertical, 0);
+    let note = StaticText::builder(&maintenance)
+        .with_label(tr(
+            text,
+            "普通启动使用天工原有工作区；增强启动使用已保存的外部模型。",
+            "Normal start uses TianGong's workspace. Enhanced start uses saved external models.",
+        ))
+        .build();
+    note.set_foreground_color(theme::theme().ink_secondary);
+    tools.add(
+        &note,
+        0,
+        SizerFlag::Expand | SizerFlag::Bottom,
+        host.from_dip(12),
+    );
+    let extra = Panel::builder(&maintenance).build();
+    extra.set_background_color(theme::theme().bg_card);
+    let undo = BoxSizer::builder(Orientation::Vertical).build();
+    divider(&extra, &undo);
+    let row = settings_row(&extra, &undo, 58);
+    let condition = StaticText::builder(&extra)
+        .with_label(tr(
+            text,
+            "仅可撤销有备份的上一次模型配置操作。",
+            "Undo requires a backup of the last model change.",
+        ))
+        .build();
+    condition.set_foreground_color(theme::theme().ink_secondary);
+    let restore_button = Button::builder(&extra)
         .with_label(tr(text, "撤销上次操作", "Undo last operation"))
         .build();
+    restore_button.set_name("tiangong-restore");
+    restore_button.hide();
+    row.add(&condition, 1, SizerFlag::AlignCenterVertical, 0);
+    row.add(&restore_button, 0, SizerFlag::AlignCenterVertical, 0);
+    extra.set_sizer(undo, false);
+    extra.hide();
+    tools.add(&extra, 0, SizerFlag::Expand, 0);
+    more.on_click(move |_| {
+        let open = !extra.is_shown();
+        extra.show(open);
+        more.set_label(if open {
+            tr(text, "收起 ⌃", "Less ⌃")
+        } else {
+            tr(text, "更多 ›", "More ›")
+        });
+        super::client_header::relayout_settings(maintenance);
+    });
     let save_button = Button::builder(&page)
         .with_label(tr(text, "保存模型", "Save model"))
+        .with_kind(ButtonKind::Primary)
         .build();
-    let delete_button = Button::builder(&page)
-        .with_label(tr(text, "移除模型", "Remove model"))
-        .with_kind(super::controls::ButtonKind::Ghost)
-        .build();
-    let utilities = BoxSizer::builder(Orientation::Vertical).build();
-    let maintenance_buttons = if header_actions.is_some() {
-        vec![&normal_start_button, &history_button, &restore_button]
-    } else {
-        vec![
-            &start_button,
-            &normal_start_button,
-            &history_button,
-            &reload_button,
-            &restore_button,
-        ]
-    };
-    for button in maintenance_buttons {
-        utilities.add(button, 0, SizerFlag::Left | SizerFlag::Top, 18);
-    }
-    if let Some(host) = settings {
-        if let Some(s) = host.get_sizer() {
-            s.add_sizer(&utilities, 0, SizerFlag::Expand, 0);
-        }
-    } else {
-        root.add_sizer(&utilities, 0, SizerFlag::Expand, 0);
-    }
     actions.add_stretch_spacer(1);
-    actions.add(&delete_button, 0, SizerFlag::Right, 8);
     actions.add(&save_button, 0, SizerFlag::Right, 0);
     root.add_sizer(
         &actions,
@@ -368,46 +484,6 @@ pub(super) fn create_with_settings(
         SizerFlag::Expand | SizerFlag::Top | SizerFlag::Bottom,
         page.from_dip(8),
     );
-    let display_status = settings
-        .map(StaticText::builder)
-        .unwrap_or_else(|| StaticText::builder(&page))
-        .with_label(tr(
-            text,
-            "桌面对话同步：等待本地服务状态",
-            "Desktop message sync: waiting for local service status",
-        ))
-        .build();
-    display_status.set_foreground_color(theme::theme().ink_secondary);
-    display_status.wrap(920);
-    let sync_layout = BoxSizer::builder(Orientation::Vertical).build();
-    sync_layout.add(
-        &display_status,
-        0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
-        20,
-    );
-    let im_hint = settings.map(StaticText::builder).unwrap_or_else(||StaticText::builder(&page))
-        .with_label(tr(
-            text,
-            "IM 接入：在飞书、微信或企业微信发送 /tg。首次同步桌面对话，请退出天工后从此页启动。",
-            "Start TianGong Work here to enable desktop message sync. In connected Feishu, WeChat, or WeCom, send /tg and select a project and model. Send /gpt to return to ChatGPT (Codex).",
-        ))
-        .build();
-    im_hint.set_foreground_color(theme::theme().ink_muted);
-    im_hint.wrap(920);
-    sync_layout.add(
-        &im_hint,
-        0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
-        20,
-    );
-    if let Some(host) = settings {
-        if let Some(s) = host.get_sizer() {
-            s.add_sizer(&sync_layout, 0, SizerFlag::Expand, 0);
-        }
-    } else {
-        root.add_sizer(&sync_layout, 0, SizerFlag::Expand, 0);
-    }
     page.set_sizer(root, true);
     page.set_min_size(Size::new(0, 0));
     page.layout();
@@ -420,7 +496,6 @@ pub(super) fn create_with_settings(
         section,
         editor_scroll,
         entry,
-        delete_button,
         provider,
         model,
         source_protocol,
@@ -431,6 +506,7 @@ pub(super) fn create_with_settings(
         status,
         loading: super::loading::LoadingIndicator::new(&page, status),
         display_status,
+        assistance,
         selection_hint,
         parameter_hint,
         reload_button,
@@ -465,15 +541,11 @@ pub(super) fn refresh_display(
         .map(|overview| &overview.gmclaw.bridge)
         .map(|bridge| {
             if !bridge.enabled {
-                tr(
-                    text,
-                    "尚未启用；启动天工或在聊天中发送 /tg 后准备同步",
-                    "Not enabled; start TianGong Work or send /tg to prepare sync",
-                )
+                tr(text, "尚未启用", "Not enabled")
             } else {
                 bridge
                     .detail
-                    .split_once("；桌面对话同步：")
+                    .split_once("桌面对话同步：")
                     .map(|(_, detail)| detail)
                     .unwrap_or_else(|| {
                         tr(text, "尚未取得窗口更新结果", "No window update result yet")
@@ -482,15 +554,12 @@ pub(super) fn refresh_display(
         })
         .unwrap_or_else(|| tr(text, "等待本地服务状态", "Waiting for local service status"));
     let label = format!(
-        "{}{}",
-        tr(text, "桌面对话同步：", "Desktop message sync: "),
-        detail
+        "{}\t{detail}",
+        tr(text, "桌面对话同步", "Desktop message sync")
     );
     if tab.display_status.get_label() != label {
         tab.display_status.set_label(&label);
-        tab.display_status.wrap(920);
-        tab.page.layout();
-        tab.editor_scroll.fit_inside();
+        tab.display_status.set_tooltip(detail);
     }
 }
 
@@ -505,22 +574,8 @@ fn bind_editor_events(tab: &GmClawTab, text: GuiText) {
             Some(status) => status,
             None => return,
         };
-        let entry = entry_tab
-            .entry
-            .get_selection()
-            .and_then(|index| status.entries.get(index as usize))
-            .cloned();
-        status.selected_entry_id = entry.as_ref().map(|entry| entry.entry_id.clone());
-        status.model = entry.as_ref().map(|entry| entry.model.clone());
-        status.source_provider = entry
-            .as_ref()
-            .and_then(|entry| entry.source_provider.clone());
-        status.parameters = entry
-            .as_ref()
-            .map(|entry| entry.parameters.clone())
-            .unwrap_or_default();
-        status.active = entry.as_ref().is_some_and(|entry| entry.active);
-        status.configured = entry.as_ref().is_some_and(|entry| entry.configured);
+        let index = entry_tab.entry.get_selection().unwrap_or(u32::MAX);
+        select_entry(&mut status, index as usize);
         apply_status(&entry_tab, text, status, true);
         update_controls(&entry_tab);
     });
@@ -553,6 +608,9 @@ pub(super) fn bind_actions(
     {
         let frame = *frame;
         let api = api.clone();
+        let local_api = api.clone();
+        tab.assistance
+            .on_click(move |_| super::local_assistance::show(&frame, local_api.clone()));
         tab.history_button
             .on_click(move |_| super::tiangong_history::show(&frame, &api));
     }
@@ -603,40 +661,24 @@ pub(super) fn bind_actions(
         let action_api = api.clone();
         let action_tx = gui_tx.clone();
         let action_frame = *frame;
-        tab.delete_button.on_click(move |_| {
-            if is_draft(&action_tab) {
-                action_tab.draft.borrow_mut().take();
-                let current = action_tab.state.borrow().status.clone();
-                if let Some(mut status) = current {
-                    select_entry(&mut status, 0);
-                    apply_status(&action_tab, text, status, true);
-                    update_controls(&action_tab);
-                }
-                return;
-            }
-            let Some(entry_id) = action_tab
-                .state
-                .borrow()
-                .status
-                .as_ref()
-                .and_then(|status| status.selected_entry_id.clone())
-            else {
+        tab.entry.on_remove(move |index| {
+            let Some(request) = remove_row(&action_tab, text, index, |name, source| {
+                super::model_list::confirm_model_removal(
+                    &action_frame,
+                    text,
+                    tr(text, "天工 Work", "TianGong Work"),
+                    name,
+                    source,
+                )
+            }) else {
                 return;
             };
-            let revision = match current_revision(&action_tab, text) {
-                Ok(revision) => revision,
-                Err(error) => {
-                    show_error(&action_frame, &error);
-                    return;
-                }
-            };
-            if !begin_action(&action_tab, tr(text, "正在更新模型…", "Updating model…")) {
+            if !begin_action(&action_tab, tr(text, "正在移除模型…", "Removing model…")) {
                 return;
             }
             let api = action_api.clone();
             let tx = action_tx.clone();
             thread::spawn(move || {
-                let request = GmClawEntryRequest { entry_id, revision };
                 let result = GmClawActionResult::Delete(api.delete_gmclaw_config(&request));
                 let _ = tx.send(super::GuiMessage::GmClaw(result));
                 wxdragon::wake_up_idle();
@@ -756,27 +798,11 @@ pub(super) fn refresh(
             result = api.get_app_config().and_then(|config| {
                 api.get_gmclaw_config(None).map(|mut status| {
                     if let Some(selected) = &entry_id {
-                        let entry = status
+                        let index = status
                             .entries
                             .iter()
-                            .find(|entry| &entry.entry_id == selected)
-                            .cloned();
-                        status.selected_entry_id =
-                            entry.as_ref().map(|entry| entry.entry_id.clone());
-                        status.model = entry.as_ref().map(|entry| entry.model.clone());
-                        status.source_provider = entry
-                            .as_ref()
-                            .and_then(|entry| entry.source_provider.clone());
-                        status.parameters = entry
-                            .as_ref()
-                            .map(|entry| entry.parameters.clone())
-                            .unwrap_or_default();
-                        status.active = entry.as_ref().is_some_and(|entry| entry.active);
-                        status.configured = entry.as_ref().is_some_and(|entry| entry.configured);
-                        status.local_url = entry
-                            .as_ref()
-                            .map(|entry| entry.local_url.clone())
-                            .unwrap_or_default();
+                            .position(|entry| &entry.entry_id == selected);
+                        select_entry(&mut status, index.unwrap_or(usize::MAX));
                     }
                     (
                         provider_options_with_copies(&config),
@@ -908,13 +934,13 @@ pub(super) fn apply_result(
             );
         }
         GmClawActionResult::Delete(Ok(status)) => {
-            apply_status(tab, text, status, true);
+            apply_removal(tab, text, status);
             show_info(
                 frame,
                 tr(
                     text,
-                    "所选模型已删除，可撤销上次操作。",
-                    "Selected model deleted. You can undo this operation.",
+                    "模型已移除，可撤销上次操作。",
+                    "Model removed. You can undo this operation.",
                 ),
             );
         }
@@ -1027,12 +1053,7 @@ fn selected_provider(tab: &GmClawTab) -> Option<GmClawProviderOption> {
     tab.state.borrow().providers.get(index).cloned()
 }
 
-fn apply_status(
-    tab: &GmClawTab,
-    text: GuiText,
-    status: GmClawConfigStatus,
-    use_saved_selection: bool,
-) {
+fn update_rows(tab: &GmClawTab, text: GuiText, status: &GmClawConfigStatus) {
     let mut labels = status
         .entries
         .iter()
@@ -1052,6 +1073,14 @@ fn apply_status(
         labels.push("新建模型".into());
     }
     tab.entry.replace(&labels);
+    for index in 0..labels.len() {
+        let action = if index == status.entries.len() {
+            tr(text, "放弃新建", "Discard draft")
+        } else {
+            tr(text, "移除模型", "Remove model")
+        };
+        tab.entry.set_remove_action(index as u32, Some(action));
+    }
     let selected = status.selected_entry_id.as_ref().and_then(|id| {
         status
             .entries
@@ -1062,6 +1091,15 @@ fn apply_status(
         selected.unwrap_or(status.entries.len()) as u32,
         selected.is_some() || tab.draft.borrow().is_some(),
     );
+}
+
+fn apply_status(
+    tab: &GmClawTab,
+    text: GuiText,
+    status: GmClawConfigStatus,
+    use_saved_selection: bool,
+) {
+    update_rows(tab, text, &status);
     let saved_effort = status.parameters.reasoning_effort.clone();
     tab.temperature_mode
         .set_selection(match &status.parameters.temperature_mode {
@@ -1482,13 +1520,8 @@ fn update_controls(tab: &GmClawTab) {
     let busy = tab.in_flight.load(Ordering::SeqCst);
     tab.section.show(true);
     tab.save_button.show(true);
-    tab.delete_button.show(true);
     let state = tab.state.borrow();
-    let ready = !busy
-        && state.fresh
-        && state.status.as_ref().is_some_and(|status| {
-            status.exists && status.schema_supported && !status.revision.trim().is_empty()
-        });
+    let ready = !busy && state.editable().is_some();
     let has_model = selected_provider(tab).is_some_and(|provider| {
         provider
             .models
@@ -1505,25 +1538,15 @@ fn update_controls(tab: &GmClawTab) {
     tab.normal_start_button.enable(!busy);
     tab.history_button.enable(!busy);
     tab.entry.enable(ready);
-    let selected = state
-        .status
-        .as_ref()
-        .is_some_and(|status| status.selected_entry_id.is_some());
-    tab.delete_button
-        .enable(ready && (selected || tab.draft.borrow().is_some()));
-    tab.delete_button.set_label(if is_draft(tab) {
-        "放弃新建"
-    } else {
-        "移除模型"
-    });
     tab.save_button.enable(ready && has_model);
-    tab.restore_button.enable(
-        ready
-            && state
-                .status
-                .as_ref()
-                .is_some_and(|status| status.backup_exists),
-    );
+    let backed_up = state.status.as_ref().is_some_and(|s| s.backup_exists);
+    if tab.restore_button.is_shown() != backed_up {
+        tab.restore_button.show(backed_up);
+        if let Some(parent) = tab.restore_button.get_parent() {
+            parent.layout();
+        }
+    }
+    tab.restore_button.enable(ready && backed_up);
     tab.provider.enable(ready);
     tab.model.enable(ready && selected_provider(tab).is_some());
     tab.max_tokens.enable(ready);
@@ -1544,17 +1567,95 @@ fn update_controls(tab: &GmClawTab) {
 }
 
 fn select_entry(status: &mut GmClawConfigStatus, index: usize) {
-    let entry = status.entries.get(index).cloned();
-    status.selected_entry_id = entry.as_ref().map(|e| e.entry_id.clone());
-    status.model = entry.as_ref().map(|e| e.model.clone());
-    status.source_provider = entry.as_ref().and_then(|e| e.source_provider.clone());
-    status.parameters = entry
-        .as_ref()
-        .map(|e| e.parameters.clone())
-        .unwrap_or_default();
-    status.active = entry.as_ref().is_some_and(|e| e.active);
-    status.configured = entry.as_ref().is_some_and(|e| e.configured);
+    let entry = status.entries.get(index);
+    status.selected_entry_id = entry.map(|e| e.entry_id.clone());
+    status.model = entry.map(|e| e.model.clone());
+    status.source_provider = entry.and_then(|e| e.source_provider.clone());
+    status.parameters = entry.map(|e| e.parameters.clone()).unwrap_or_default();
+    status.active = entry.is_some_and(|e| e.active);
+    status.configured = entry.is_some_and(|e| e.configured);
+    status.local_url = entry.map(|e| e.local_url.clone()).unwrap_or_default();
 }
+
+fn remove_row(
+    tab: &GmClawTab,
+    text: GuiText,
+    index: u32,
+    confirm: impl FnOnce(&str, Option<&str>) -> bool,
+) -> Option<GmClawEntryRequest> {
+    if tab.in_flight.load(Ordering::SeqCst) {
+        return None;
+    }
+    let state = tab.state.borrow();
+    let status = state.editable()?;
+    let index = index as usize;
+    let Some(entry) = status.entries.get(index) else {
+        if index != status.entries.len() || tab.draft.borrow_mut().take().is_none() {
+            return None;
+        }
+        if status.selected_entry_id.is_some() {
+            update_rows(tab, text, status);
+        } else {
+            let mut status = status.clone();
+            drop(state);
+            select_entry(&mut status, 0);
+            apply_status(tab, text, status, true);
+            update_controls(tab);
+        }
+        return None;
+    };
+    let request = GmClawEntryRequest {
+        entry_id: entry.entry_id.clone(),
+        revision: status.revision.clone(),
+    };
+    let name = entry.model.model_name.clone();
+    let source = entry.source_provider.clone();
+    drop(state);
+    // A refresh can finish inside the modal confirmation. Never retarget by index.
+    if !confirm(&name, source.as_deref()) || tab.in_flight.load(Ordering::SeqCst) {
+        return None;
+    }
+    let state = tab.state.borrow();
+    let current = state.editable()?;
+    (current.revision == request.revision
+        && current.entries.get(index)?.entry_id == request.entry_id)
+        .then_some(request)
+}
+
+fn apply_removal(tab: &GmClawTab, text: GuiText, mut status: GmClawConfigStatus) {
+    let state = tab.state.borrow();
+    let Some(previous) = &state.status else {
+        drop(state);
+        return apply_status(tab, text, status, true);
+    };
+    if let Some(draft) = tab.draft.borrow_mut().as_mut()
+        && draft.revision == previous.revision
+    {
+        draft.revision = status.revision.clone();
+    }
+    let selected = status
+        .entries
+        .iter()
+        .position(|entry| previous.selected_entry_id.as_ref() == Some(&entry.entry_id));
+    if previous.selected_entry_id.is_some() && selected.is_none() {
+        let index = tab.entry.get_selection().unwrap_or(0) as usize;
+        let index = index.min(status.entries.len().saturating_sub(1));
+        select_entry(&mut status, index);
+        drop(state);
+        return apply_status(tab, text, status, true);
+    }
+    // Keep unsaved parameters in their native editors when a different row goes away.
+    select_entry(&mut status, selected.unwrap_or(usize::MAX));
+    if let Some((_, revision)) = tab.editor_base.borrow_mut().as_mut()
+        && *revision == previous.revision
+    {
+        *revision = status.revision.clone();
+    }
+    drop(state);
+    update_rows(tab, text, &status);
+    tab.state.borrow_mut().status = Some(status);
+}
+
 fn is_draft(tab: &GmClawTab) -> bool {
     tab.draft.borrow().is_some()
         && tab
@@ -1682,6 +1783,51 @@ pub(super) fn review_inline_draft(
         context_window: 128000,
     };
     let status: GmClawConfigStatus = serde_json::from_value(serde_json::json!({"path":"C:/Synthetic/tiangong/config.db","exists":true,"schemaSupported":true,"backupPath":"","backupExists":false,"model":saved,"sourceProvider":"synthetic-source","configured":true,"active":false,"localUrl":"http://127.0.0.1:3210/synthetic","activeModelId":null,"restartRequired":false,"revision":"original-revision","error":null,"entries":[{"entryId":"saved-entry","modelId":"synthetic-model-id","model":saved,"sourceProvider":"synthetic-source","parameters":{},"configured":true,"active":false,"localUrl":"http://127.0.0.1:3210/synthetic"}],"selectedEntryId":"saved-entry"})).unwrap();
+    // Same displayed name, different entry IDs: remove the hovered first row,
+    // keeping the edited second row and its unsaved parameters.
+    let removed = Rc::new(RefCell::new(None));
+    let target = removed.clone();
+    let row_tab = tab.clone();
+    tab.entry.on_remove(move |index| {
+        *target.borrow_mut() = remove_row(&row_tab, text, index, |name, source| {
+            assert_eq!(name, "gpt-6");
+            assert_eq!(source, Some("synthetic-source"));
+            true
+        });
+    });
+    let mut before = status.clone();
+    let mut first = before.entries[0].clone();
+    first.entry_id = "other-id".into();
+    first.model_id = "other-model".into();
+    before.entries.insert(0, first);
+    apply_status(&tab, text, before, true);
+    update_controls(&tab);
+    begin_model_draft(&tab, text);
+    super::native_model_review::click(&tab.entry.find_window_by_name("client-model-1").unwrap());
+    tab.draft.borrow_mut().as_mut().unwrap().revision = "older-draft".into();
+    tab.max_tokens.change_value("32768");
+    tab.temperature.change_value("0.");
+    let editing = editor_values(&tab);
+    super::native_model_review::click(&tab.entry.review_remove(0));
+    let request = removed.borrow_mut().take().unwrap();
+    assert_eq!(request.entry_id, "other-id");
+    assert_eq!(request.revision, status.revision);
+    assert_eq!(tab.entry.get_selection(), Some(1));
+    let mut after = status.clone();
+    after.revision = "after-removal".into();
+    apply_removal(&tab, text, after);
+    assert_eq!(tab.entry.get_selection(), Some(0));
+    assert_eq!(editor_values(&tab), editing);
+    assert_eq!(
+        preserved_editor(&tab, false).unwrap().base.1,
+        "after-removal"
+    );
+    assert_eq!(tab.draft.borrow().as_ref().unwrap().revision, "older-draft");
+    super::native_model_review::click(&tab.entry.review_remove(1));
+    assert!(removed.borrow().is_none());
+    assert!(tab.draft.borrow().is_none());
+    assert_eq!(tab.entry.get_selection(), Some(0));
+    assert_eq!(editor_values(&tab), editing);
     apply_status(&tab, text, status.clone(), true);
     update_controls(&tab);
     let original_providers = tab.state.borrow().providers.clone();

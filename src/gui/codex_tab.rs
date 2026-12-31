@@ -1,11 +1,15 @@
 mod context_settings;
 mod image_model;
+mod predictions;
 #[cfg(test)]
 mod remote_models_tests;
 #[cfg(windows)]
 mod client_restart;
 
-use super::controls::Button;
+use super::controls::{Button, ButtonKind};
+use super::setting_groups::{settings_group, setting_name, divider, entry};
+#[cfg(all(test, windows))]
+use super::setting_groups::setting_help;
 use crate::gui::controls::Choice;
 use std::{
     cell::{Cell, RefCell},
@@ -43,16 +47,21 @@ type CodexServiceEnabled = Rc<Cell<bool>>;
 pub(super) struct CodexTab {
     pub(super) page: Panel,
     text: GuiText,
+    config_group: Panel,
+    config_status: StaticText,
     inject_button: Button,
     clear_button: Button,
+    #[cfg(all(test, windows))]
+    more: Button,
     session_history_button: Button,
     enhanced_launch_button: Button,
     launch_pending: Rc<Cell<bool>>,
     startup_repair_button: Button,
-    websocket_checkbox: CheckBox,
+    websocket_switch: Button,
     websocket_enabled: Rc<Cell<bool>>,
     websocket_saving: Rc<Cell<bool>>,
     image_model: image_model::Picker,
+    predictions: Option<predictions::Picker>,
     context_settings: context_settings::Editor,
     save_models_button: Button,
     fetch_models_button: Button,
@@ -60,7 +69,6 @@ pub(super) struct CodexTab {
     model_provider_names: Rc<RefCell<Vec<String>>>,
     models_updated: Panel,
     discovered_models: Rc<RefCell<Discoveries>>,
-    base_models: Rc<RefCell<Option<Vec<String>>>>,
     latest_models: Rc<RefCell<Option<Vec<String>>>>,
     list_saved: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
     model_picker: super::codex_models::ChannelModels,
@@ -73,159 +81,179 @@ pub(super) struct CodexTab {
     local_connection_mode: Rc<Cell<LocalConnectionMode>>,
 }
 
-pub(super) fn create(parent: &dyn WxWidget, text: GuiText) -> CodexTab {
-    create_with_settings(parent, text, None, None)
+fn tr(text: GuiText, zh: &'static str, en: &'static str) -> &'static str {
+    match text.locale {
+        super::text::GuiLocale::ZhCn => zh,
+        super::text::GuiLocale::EnUs => en,
+    }
 }
-pub(super) fn create_with_settings(
-    parent: &dyn WxWidget,
-    text: GuiText,
-    settings: Option<&Panel>,
-    header_actions: Option<(Button, Button)>,
-) -> CodexTab {
-    let page = Panel::builder(parent).build();
+
+fn effect(parent: &Panel, row: &BoxSizer, label: &str) {
+    let text = StaticText::builder(parent).with_label(label).build();
+    text.set_foreground_color(theme::theme().ink_muted);
+    row.add_stretch_spacer(1);
+    row.add(
+        &text,
+        0,
+        SizerFlag::AlignCenterVertical | SizerFlag::Right,
+        parent.from_dip(9),
+    );
+}
+
+fn setting_switch(parent: &Panel, row: &BoxSizer, title: &str) -> Button {
+    let toggle = Button::switch(parent, title, "", Size::new(46, 34));
+    toggle.enable(false);
+    row.add(&toggle, 0, SizerFlag::AlignCenterVertical, 0);
+    toggle
+}
+
+pub(super) fn create(client: &super::clients::ClientPage, text: GuiText) -> CodexTab {
+    let page = Panel::builder(&client.model_host).build();
     page.set_background_color(theme::theme().bg_card_alt);
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
-
-    let (local_config_box, local_config_section) = if let Some(parent) = settings {
-        card_section(parent, text.codex_local_config())
-    } else {
-        card_section(&page, text.codex_local_config())
-    };
-    local_config_box.set_tooltip(text.codex_local_config_help());
-    let local_config_hint = StaticText::builder(&local_config_box)
-        .with_label(text.codex_local_config_help())
+    let host = &client.settings_host;
+    let column = host.get_sizer().expect("client settings layout");
+    divider(host, &column);
+    column.add_spacer(host.from_dip(14));
+    let access = Panel::builder(host).build();
+    let connection = settings_group(host, access, tr(text, "接入", "Connection"));
+    let row = entry(&access, &connection, 64);
+    let title = StaticText::builder(&access)
+        .with_label(text.codex_local_config())
         .build();
-    local_config_hint.set_foreground_color(theme::theme().ink_muted);
-    local_config_hint.wrap(760);
-    let inject_button = Button::builder(&local_config_box)
+    let mut strong = theme::font(theme::TextRole::Body);
+    strong.set_weight(FontWeight::SemiBold);
+    title.set_font(&strong);
+    title.set_foreground_color(theme::theme().ink_primary);
+    title.set_tooltip(text.codex_local_config_help());
+    let config_status = StaticText::builder(&access)
+        .with_label(tr(text, "尚未接入", "Not set up"))
+        .build();
+    config_status.set_foreground_color(theme::theme().ink_muted);
+    let inject_button = Button::builder(&access)
         .with_label(text.inject_codex_access())
+        .with_kind(ButtonKind::Primary)
         .build();
     inject_button.set_tooltip(text.inject_codex_access_help());
     inject_button.enable(false);
-    let enhanced_launch_button = header_actions.map(|a| a.0).unwrap_or_else(|| {
-        Button::builder(&local_config_box)
-            .with_label(text.codex_enhanced_launch())
-            .build()
-    });
-    enhanced_launch_button.set_tooltip(text.codex_enhanced_launch_help());
-    enhanced_launch_button.enable(false);
-    let clear_button = Button::builder(&local_config_box)
-        .with_label(text.clear_codex_access())
-        .build();
-    clear_button.set_tooltip(text.clear_codex_access_help());
-    clear_button.enable(false);
-    local_config_section.add(
-        &local_config_hint,
-        0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top,
-        10,
-    );
-    let websocket_checkbox = CheckBox::builder(&local_config_box)
-        .with_label(text.provider_websocket())
-        .with_value(false)
-        .build();
-    websocket_checkbox.set_tooltip(text.provider_websocket_help());
-    websocket_checkbox.set_foreground_color(theme::theme().ink_primary);
-    websocket_checkbox.enable(false);
-    local_config_section.add(
-        &websocket_checkbox,
-        0,
-        SizerFlag::Left | SizerFlag::Right | SizerFlag::Top,
-        10,
-    );
-    let image_model = image_model::Picker::new(&local_config_box, &local_config_section, text);
-    let context_settings =
-        context_settings::Editor::new(&local_config_box, &local_config_section, text);
-    let local_config_actions = BoxSizer::builder(Orientation::Horizontal).build();
-    local_config_actions.add_stretch_spacer(1);
-    if header_actions.is_none() {
-        local_config_actions.add(
-            &enhanced_launch_button,
-            0,
-            SizerFlag::AlignCenterVertical | SizerFlag::Right,
-            12,
-        );
-    }
-    local_config_actions.add(
-        &inject_button,
+    row.add(
+        &title,
         0,
         SizerFlag::AlignCenterVertical | SizerFlag::Right,
-        8,
+        host.from_dip(10),
     );
-    local_config_actions.add(&clear_button, 0, SizerFlag::AlignCenterVertical, 0);
-    local_config_section.add_sizer(
-        &local_config_actions,
-        0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top,
-        10,
+    row.add(&config_status, 0, SizerFlag::AlignCenterVertical, 0);
+    row.add_stretch_spacer(1);
+    row.add(&inject_button, 0, SizerFlag::AlignCenterVertical, 0);
+    divider(&access, &connection);
+    let protocol = entry(&access, &connection, 58);
+    setting_name(
+        &access,
+        &protocol,
+        text,
+        text.provider_websocket(),
+        text.provider_websocket_help(),
     );
+    effect(
+        &access,
+        &protocol,
+        tr(text, "重启客户端后生效", "Restart the client to apply"),
+    );
+    let websocket_switch = setting_switch(&access, &protocol, text.provider_websocket());
+    websocket_switch.set_tooltip(text.provider_websocket_help());
 
-    let startup_repair_button = Button::builder(&local_config_box)
+    let requests = Panel::builder(host).build();
+    let options = settings_group(
+        host,
+        requests,
+        tr(text, "模型与请求", "Models and requests"),
+    );
+    let image_model = image_model::Picker::new(&requests, &options, text);
+    let predictions = cfg!(any(windows, target_os = "macos")).then(|| {
+        divider(&requests, &options);
+        predictions::Picker::new(&requests, &options, text)
+    });
+    divider(&requests, &options);
+    let context_settings = context_settings::Editor::new(&requests, &options, text, inject_button);
+
+    let maintenance = client.settings.panel;
+    let tools = settings_group(host, maintenance, tr(text, "维护", "Maintenance"));
+    let actions = entry(&maintenance, &tools, 58);
+    let startup_repair_button = Button::builder(&maintenance)
         .with_label(text.codex_startup_repair())
         .build();
     startup_repair_button.set_tooltip(text.codex_startup_repair_help());
     startup_repair_button.enable(cfg!(any(windows, target_os = "macos")));
-    local_config_section.add(
-        &startup_repair_button,
-        0,
-        SizerFlag::AlignRight | SizerFlag::Right | SizerFlag::Top,
-        10,
-    );
-
-    let session_hint = StaticText::builder(&local_config_box)
-        .with_label(text.codex_session_history_help())
-        .build();
-    session_hint.set_foreground_color(theme::theme().ink_muted);
-    session_hint.wrap(760);
-    let session_history_button = Button::builder(&local_config_box)
+    let session_history_button = Button::builder(&maintenance)
         .with_label(text.open_codex_session_history())
         .build();
+    session_history_button.set_tooltip(text.codex_session_history_help());
     session_history_button.enable(false);
     if cfg!(target_os = "linux") {
         startup_repair_button.hide();
-        session_hint.hide();
         session_history_button.hide();
-        enhanced_launch_button.hide();
     }
-    local_config_section.add(
-        &session_hint,
+    let more = Button::builder(&maintenance)
+        .with_label(tr(text, "更多 ›", "More ›"))
+        .with_kind(ButtonKind::Ghost)
+        .with_size(Size::new(72, 36))
+        .build();
+    more.set_foreground_color(theme::theme().accent);
+    actions.add(
+        &startup_repair_button,
         0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top,
-        10,
+        SizerFlag::AlignCenterVertical | SizerFlag::Right,
+        host.from_dip(16),
     );
-    let session_actions = BoxSizer::builder(Orientation::Horizontal).build();
-    session_actions.add_stretch_spacer(1);
-    session_actions.add(
+    actions.add(
         &session_history_button,
         0,
         SizerFlag::AlignCenterVertical,
         0,
     );
-    local_config_section.add_sizer(
-        &session_actions,
+    actions.add_stretch_spacer(1);
+    actions.add(&more, 0, SizerFlag::AlignCenterVertical, 0);
+    let files = client.settings.files;
+    let clear_button = Button::builder(&files)
+        .with_label(text.clear_codex_access())
+        .build();
+    clear_button.mark_removal();
+    clear_button.set_tooltip(text.clear_codex_access_help());
+    clear_button.enable(false);
+    let extra = files.get_sizer().expect("client file controls");
+    divider(&files, &extra);
+    let restore = entry(&files, &extra, 58);
+    let connection_label = StaticText::builder(&files)
+        .with_label(tr(
+            text,
+            "恢复接入前的连接",
+            "Restore the previous connection",
+        ))
+        .build();
+    connection_label.set_foreground_color(theme::theme().ink_secondary);
+    restore.add(&connection_label, 0, SizerFlag::AlignCenterVertical, 0);
+    restore.add_stretch_spacer(1);
+    restore.add(&clear_button, 0, SizerFlag::AlignCenterVertical, 0);
+    tools.add(
+        &files,
         0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top | SizerFlag::Bottom,
-        10,
+        SizerFlag::Expand | SizerFlag::Bottom,
+        host.from_dip(1),
     );
-    if let Some(settings) = settings {
-        if let Some(settings_sizer) = settings.get_sizer() {
-            settings_sizer.add(&local_config_box, 0, SizerFlag::Expand | SizerFlag::All, 12);
-        }
-    } else {
-        sizer.add(
-            &local_config_box,
-            0,
-            SizerFlag::Expand
-                | SizerFlag::Left
-                | SizerFlag::Right
-                | SizerFlag::Top
-                | SizerFlag::Bottom,
-            12,
-        );
-    }
+    more.on_click(move |_| {
+        let open = !files.is_shown();
+        files.show(open);
+        more.set_label(if open {
+            tr(text, "收起 ⌃", "Less ⌃")
+        } else {
+            tr(text, "更多 ›", "More ›")
+        });
+        super::client_header::relayout_settings(maintenance);
+    });
+    let enhanced_launch_button = client.launch;
+    enhanced_launch_button.set_tooltip(text.codex_enhanced_launch_help());
+    enhanced_launch_button.enable(false);
 
-    local_config_hint.hide();
-    session_hint.hide();
     let (models_box, models_section) = card_section(&page, text.codex_visible_models());
     models_box.set_tooltip(text.codex_visible_models_help());
     let models_hint = StaticText::builder(&models_box)
@@ -331,16 +359,21 @@ pub(super) fn create_with_settings(
     let tab = CodexTab {
         page,
         text,
+        config_group: access,
+        config_status,
         inject_button,
         clear_button,
+        #[cfg(all(test, windows))]
+        more,
         session_history_button,
         enhanced_launch_button,
         launch_pending: Default::default(),
         startup_repair_button,
-        websocket_checkbox,
+        websocket_switch,
         websocket_enabled: Rc::new(Cell::new(false)),
         websocket_saving: Rc::new(Cell::new(false)),
         image_model,
+        predictions,
         context_settings,
         save_models_button,
         fetch_models_button,
@@ -348,7 +381,6 @@ pub(super) fn create_with_settings(
         model_provider_names: Rc::new(RefCell::new(Vec::new())),
         models_updated,
         discovered_models: Default::default(),
-        base_models: Default::default(),
         latest_models: Default::default(),
         list_saved: Default::default(),
         model_picker,
@@ -372,7 +404,6 @@ pub(super) fn reload_visible_models(tab: &CodexTab) {
     tab.models_initialized.set(false);
     tab.discovered_models.borrow_mut().clear();
     if let Some(models) = tab.latest_models.borrow().clone() {
-        *tab.base_models.borrow_mut() = Some(models.clone());
         tab.model_picker.replace_selected_models(&models);
         tab.models_initialized.set(true);
     }
@@ -387,12 +418,10 @@ pub(super) fn focus_model(tab: &CodexTab, model: &str) {
 }
 pub(super) fn bind_model_list(tab: &CodexTab, page: &super::clients::ClientPage) {
     let view = page.clone();
-    let current = tab.clone();
-    tab.model_picker.on_changed(move |models| {
-        view.set_codex_selection(
-            models,
-            current.base_models.borrow().clone().unwrap_or_default(),
-        );
+    let save = tab.save_models_button;
+    tab.model_picker.on_changed(move |models, dirty| {
+        save.set_primary(dirty);
+        view.set_codex_selection(models, dirty);
     });
     let picker = tab.model_picker.clone();
     page.on_model_remove(move |model| picker.remove_model(model));
@@ -403,6 +432,107 @@ pub(super) fn bind_model_list(tab: &CodexTab, page: &super::clients::ClientPage)
 pub(super) fn review_picker(tab: &CodexTab) -> super::codex_models::ChannelModels {
     tab.model_picker.clone()
 }
+#[cfg(all(test, windows))]
+pub(super) fn review_access(
+    ui: &super::clients::ClientPage,
+    tab: &CodexTab,
+    snap: impl Fn(&str, i32, i32),
+) {
+    use crate::codex_app_config::{ContextSettings, ContextSettingsStatus};
+    use crate::gui::native_model_review::click;
+
+    set_actions_enabled(tab, true);
+    refresh_context_settings(
+        tab,
+        Some(&ContextSettingsStatus {
+            config_path: "synthetic/config.toml".into(),
+            settings: Some(ContextSettings::default()),
+            error: None,
+        }),
+    );
+    refresh_configured(tab, false, false);
+    assert!(tab.inject_button.is_enabled() && tab.inject_button.is_primary());
+    assert!(tab.inject_button.get_label().contains("初始化"));
+    assert!(!tab.websocket_switch.is_enabled() && !tab.clear_button.is_enabled());
+    assert!(!ui.settings.files.is_shown() && !tab.session_history_button.is_enabled());
+    snap("initial", 1420, 830);
+
+    refresh_remote_ready(tab, true);
+    refresh_configured(tab, true, true);
+    assert!(!tab.inject_button.is_shown() && tab.config_status.get_label() == "已初始化");
+    assert!(tab.session_history_button.is_enabled() && tab.websocket_switch.is_enabled());
+    snap("ready", 1169, 735);
+    let help = setting_help(
+        &tab.config_group,
+        tab.text,
+        tab.text.provider_websocket(),
+        tab.text.provider_websocket_help(),
+    );
+    assert!(help.get_client_size().width <= help.from_dip(472));
+    super::native_model_review::capture(
+        &help,
+        if theme::theme().is_dark {
+            "codex-access-help-dark"
+        } else {
+            "codex-access-help-light"
+        },
+    );
+    help.destroy();
+    // A stock Windows button can report the right state but lose its painted thumb.
+    let switch_ends = || {
+        let bitmap = tab.websocket_switch.capture_bitmap().unwrap();
+        let pixels = bitmap.get_rgba_data().unwrap();
+        let width = bitmap.get_width() as usize;
+        let mid = (bitmap.get_height() as usize / 2) * width;
+        [width / 4, 3 * width / 4].map(|x| {
+            let i = 4 * (mid + x);
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        })
+    };
+    let off = switch_ends();
+    snap("ready-narrow", 900, 735);
+    assert!(ui.settings_host.get_size().width <= ui.settings_host.from_dip(700));
+    refresh_websocket(tab, true);
+    tab.context_settings.sync_large_requests(false);
+    snap("switches", 1169, 735);
+    let on = switch_ends();
+    assert_ne!(off[0], off[1], "missing off-state thumb");
+    assert_ne!(on[0], on[1], "missing on-state thumb");
+    assert_ne!(off[0], on[0], "thumb did not move");
+    refresh_websocket(tab, false);
+    tab.context_settings.sync_large_requests(true);
+    assert_eq!(
+        tab.startup_repair_button.get_position().y,
+        tab.session_history_button.get_position().y
+    );
+    click(&tab.more);
+    assert!(ui.settings.files.is_shown() && tab.clear_button.is_enabled());
+    snap("more", 1169, 810);
+    click(&ui.settings.view_files);
+    assert_eq!(
+        ui.settings.directory().unwrap(),
+        std::path::Path::new("C:/Example")
+    );
+    snap("maintenance", 1169, 900);
+    click(&tab.more);
+    assert!(!ui.settings.files.is_shown());
+
+    refresh_configured(tab, true, false);
+    snap("stale-narrow", 940, 640);
+    assert!(
+        tab.inject_button.is_shown()
+            && tab.inject_button.is_primary()
+            && tab.inject_button.is_enabled()
+    );
+    assert!(tab.inject_button.get_label().contains("更新"));
+    assert!(
+        tab.inject_button.get_position().x + tab.inject_button.get_size().width
+            <= ui.settings_host.get_client_size().width
+    );
+    refresh_configured(tab, true, true);
+    tab.context_settings.review_access(&snap);
+}
+
 #[cfg(all(test, windows))]
 pub(super) fn review_remote_model_updates(tab: &CodexTab, config: &mut AiGatewayConfig) {
     let original = config.codex_visible_models.clone();
@@ -428,6 +558,33 @@ pub(super) fn review_remote_model_updates(tab: &CodexTab, config: &mut AiGateway
     );
     assert!(!tab.models_updated.is_shown());
 
+    // Saving compares ordered IDs. An external reorder must advance a clean
+    // baseline or expose the load action if unsaved choices would be lost.
+    config.codex_visible_models = vec!["first".into(), "second".into()];
+    initialize_visible_model_checks(tab, config);
+    config.codex_visible_models.reverse();
+    initialize_visible_model_checks(tab, config);
+    let selected = tab.model_picker.selected_models();
+    assert_eq!(selected, ["second", "first"]);
+    assert!(!tab.models_updated.is_shown());
+    let mut saving = config.clone();
+    prepare_visible_models(
+        &mut saving,
+        selected,
+        tab.model_picker.base.borrow().clone(),
+    )
+    .unwrap();
+    tab.model_picker.select_models(&["local".into()]);
+    config.codex_visible_models.reverse();
+    initialize_visible_model_checks(tab, config);
+    assert!(tab.models_updated.is_shown());
+    assert_eq!(
+        tab.model_picker.selected_models(),
+        ["second", "first", "local"]
+    );
+    reload_visible_models(tab);
+    assert_eq!(tab.model_picker.selected_models(), ["first", "second"]);
+
     config.codex_visible_models = original;
     initialize_visible_model_checks(tab, config);
 }
@@ -436,6 +593,7 @@ pub(super) fn bind_actions(
     api: &ApiClient,
     frame: &Frame,
     tab: &CodexTab,
+    client_page: &super::clients::ClientPage,
     refresh: &DashboardRefresh,
     gui_tx: &UnboundedSender<super::GuiMessage>,
     in_flight: &Arc<AtomicBool>,
@@ -444,9 +602,10 @@ pub(super) fn bind_actions(
     bind_inject_action(api, frame, tab, refresh, gui_tx, in_flight);
     bind_websocket_action(api, frame, tab, refresh, gui_tx, in_flight);
     image_model::bind(api, frame, tab, refresh, gui_tx, in_flight);
+    predictions::bind(api, frame, tab, refresh, gui_tx, in_flight);
     context_settings::bind(api, frame, tab, refresh, gui_tx, in_flight);
-    bind_enhanced_launch_action(api, frame, tab, refresh, gui_tx, in_flight);
-    bind_save_models_action(api, frame, tab, refresh, gui_tx, in_flight);
+    bind_enhanced_launch_action(api, frame, tab, client_page, refresh, gui_tx, in_flight);
+    bind_save_models_action(api, frame, tab, client_page, refresh, gui_tx, in_flight);
     bind_fetch_models_action(api, frame, tab, refresh, gui_tx, in_flight);
     bind_clear_action(api, frame, tab, refresh, gui_tx, in_flight);
     bind_session_history_action(api, frame, tab, refresh);
@@ -477,7 +636,7 @@ pub(super) fn refresh_configured(tab: &CodexTab, configured: bool, config_up_to_
 pub(super) fn refresh_websocket(tab: &CodexTab, enabled: bool) {
     if !tab.websocket_saving.get() {
         tab.websocket_enabled.set(enabled);
-        tab.websocket_checkbox.set_value(enabled);
+        tab.websocket_switch.set_selected(enabled);
     }
 }
 
@@ -496,6 +655,9 @@ pub(super) fn initialize_visible_model_checks(tab: &CodexTab, gateway_config: &A
         .sync_large_requests(gateway_config.codex_auto_compact_large_requests);
     tab.image_model
         .sync(gateway_config, tab.service_enabled.get());
+    if let Some(picker) = &tab.predictions {
+        picker.sync(gateway_config, tab.service_enabled.get());
+    }
     *tab.latest_models.borrow_mut() = Some(gateway_config.codex_visible_models.clone());
     let (names, mut groups) = super::codex_model_catalog::channel_groups(gateway_config);
     if *tab.model_provider_names.borrow() != names {
@@ -525,17 +687,15 @@ pub(super) fn initialize_visible_model_checks(tab: &CodexTab, gateway_config: &A
             }
         }
     }
-    let base = tab.base_models.borrow().clone();
-    let has_draft = tab.model_picker.has_pending_checks()
-        || base.as_ref()
-            .is_some_and(|base| !same_model_set(&tab.model_picker.selected_models(), base));
-    let remote_changed = base
+    let has_draft = tab.model_picker.has_draft();
+    // Use the same ordered baseline as prepare_visible_models on save.
+    let remote_changed = tab
+        .model_picker
+        .base
+        .borrow()
         .as_ref()
-        .is_some_and(|base| !same_model_set(base, &gateway_config.codex_visible_models));
+        .is_some_and(|base| base != &gateway_config.codex_visible_models);
     let reload = !tab.models_initialized.get() || (remote_changed && !has_draft);
-    if reload || !remote_changed {
-        *tab.base_models.borrow_mut() = Some(gateway_config.codex_visible_models.clone());
-    }
     let show_update = remote_changed && has_draft && !reload;
     if tab.models_updated.is_shown() != show_update {
         tab.models_updated.show(show_update);
@@ -556,7 +716,7 @@ pub(super) fn same_model_set(left: &[String], right: &[String]) -> bool {
 pub(super) fn apply_pending_action(
     api: &ApiClient,
     tab: &CodexTab,
-    #[cfg(windows)] action_status: &StaticText,
+    client_page: &super::clients::ClientPage,
     text: GuiText,
     frame: &Frame,
     refresh: &DashboardRefresh,
@@ -570,7 +730,9 @@ pub(super) fn apply_pending_action(
     ) {
         tab.config_saving.set(false);
     }
-    tab.inject_button.set_label(text.inject_codex_access());
+    if matches!(&result, CodexActionResult::SaveModels(_)) {
+        client_page.enable_model_editor(true);
+    }
     tab.clear_button.set_label(text.clear_codex_access());
     tab.save_models_button.set_label(text.save_codex_models());
     tab.fetch_models_button.set_label(text.ai_gw_fetch_models());
@@ -592,6 +754,12 @@ pub(super) fn apply_pending_action(
             tab.image_model.finish(result, frame, service_enabled);
             force_dashboard_refresh(api, refresh);
         }
+        CodexActionResult::Predictions(result) => {
+            if let Some(picker) = &tab.predictions {
+                picker.finish(result, frame, service_enabled);
+            }
+            force_dashboard_refresh(api, refresh);
+        }
         CodexActionResult::WebSocket(result) => {
             tab.websocket_saving.set(false);
             match result {
@@ -600,8 +768,8 @@ pub(super) fn apply_pending_action(
                     show_info(frame, text.provider_websocket_saved());
                 }
                 Err(error) => {
-                    tab.websocket_checkbox
-                        .set_value(tab.websocket_enabled.get());
+                    tab.websocket_switch
+                        .set_selected(tab.websocket_enabled.get());
                     show_error(frame, &error);
                 }
             }
@@ -669,7 +837,8 @@ pub(super) fn apply_pending_action(
             force_dashboard_refresh(api, refresh);
         }
         CodexActionResult::SaveModels(Ok(saved_models)) => {
-            *tab.base_models.borrow_mut() = Some(saved_models.confirmed);
+            tab.model_picker
+                .replace_selected_models(&saved_models.confirmed);
             tab.models_initialized.set(false);
             tab.discovered_models.borrow_mut().clear();
             if let Some(saved) = tab.list_saved.borrow().clone() {
@@ -730,16 +899,20 @@ pub(super) fn apply_pending_action(
         CodexActionResult::FetchModels(_, Err(err)) => {
             show_error(frame, &err);
         }
-        CodexActionResult::EnhancedLaunch(Ok(_)) => {
-            finish_launch_action(tab, in_flight);
-            show_info(frame, text.codex_enhanced_launch_ready());
-            force_dashboard_refresh(api, refresh);
-        }
-        CodexActionResult::EnhancedLaunch(Err(EnhancedLaunchError::CdpStartTimeout(detail))) => {
+        CodexActionResult::EnhancedLaunch(result) => {
+            let success = result.is_ok();
+            let report = match &result {
+                Ok(report) => report.as_ref(),
+                Err(error) => error.report.as_ref(),
+            };
+            client_page.record_enhanced_launch(success, report);
+            super::feedback::brief_result(frame, text.codex_enhanced_launch_result(success), success);
             #[cfg(windows)]
+            if let Err(error) = &result
+                && error.cdp_start_timeout
             {
                 let attempt = observe_quit_prompt("cdp_start_timeout");
-                let message = format!("{detail}\n\n{}", text.codex_quit_warning());
+                let message = format!("{}\n\n{}", error.detail, text.codex_quit_warning());
                 let title = format!("{} · {:08x}", text.codex_quit_timeout_title(), attempt.id.as_fields().0);
                 let confirmed = super::feedback::confirm(
                     frame, &title, &message, text.codex_quit_action()
@@ -751,14 +924,7 @@ pub(super) fn apply_pending_action(
                     return;
                 }
             }
-            #[cfg(not(windows))]
-            show_error(frame, &detail);
             finish_launch_action(tab, in_flight);
-            force_dashboard_refresh(api, refresh);
-        }
-        CodexActionResult::EnhancedLaunch(Err(EnhancedLaunchError::Other(err))) => {
-            finish_launch_action(tab, in_flight);
-            show_error(frame, &err);
             force_dashboard_refresh(api, refresh);
         }
         #[cfg(windows)]
@@ -766,19 +932,10 @@ pub(super) fn apply_pending_action(
             finish_launch_action(tab, in_flight);
             let failed = result.is_err();
             let message = quit_feedback(text, attempt, result);
-            if let Some(owner) = action_status.get_parent() {
-                action_status.set_label(&message);
-                action_status.set_foreground_color(if failed {
-                    theme::theme().error
-                } else {
-                    theme::theme().ink_secondary
-                });
-                action_status.wrap((owner.get_client_size().width - owner.from_dip(20)).max(owner.from_dip(240)));
-                action_status.show(true);
-                owner.layout();
-            }
             if failed {
                 show_error(frame, &message);
+            } else {
+                show_info(frame, &message);
             }
             force_dashboard_refresh(api, refresh);
         }
@@ -788,13 +945,26 @@ pub(super) fn apply_pending_action(
 fn refresh_config_buttons(tab: &CodexTab, service_enabled: bool) {
     let configured = tab.configured.get();
     if !tab.config_saving.get() {
-        tab.inject_button.set_label(if tab.config_up_to_date.get() {
-            tab.text.codex_config_up_to_date()
+        let ready = tab.config_up_to_date.get();
+        let t = theme::theme();
+        let (status, color) = if ready {
+            (tab.text.codex_config_up_to_date(), t.ok)
         } else if configured {
+            (tr(tab.text, "需要更新", "Update needed"), t.warn)
+        } else {
+            (tr(tab.text, "尚未接入", "Not set up"), t.ink_muted)
+        };
+        tab.inject_button.set_label(if configured {
             tab.text.update_codex_access()
         } else {
             tab.text.inject_codex_access()
         });
+        if tab.config_status.get_label() != status {
+            tab.config_status.set_label(status);
+            tab.config_status.set_foreground_color(color);
+            tab.inject_button.show(!ready);
+            super::client_header::relayout_settings(tab.config_group);
+        }
     }
     tab.inject_button.enable(config_update_enabled(
         service_enabled,
@@ -803,10 +973,14 @@ fn refresh_config_buttons(tab: &CodexTab, service_enabled: bool) {
     ));
     tab.enhanced_launch_button
         .enable(service_enabled && configured && !tab.launch_pending.get());
-    tab.clear_button.enable(service_enabled && configured);
-    tab.websocket_checkbox
+    tab.clear_button
+        .enable(service_enabled && configured && !tab.config_saving.get());
+    tab.websocket_switch
         .enable(service_enabled && configured && !tab.websocket_saving.get());
     tab.image_model.enable(service_enabled);
+    if let Some(picker) = &tab.predictions {
+        picker.enable(service_enabled);
+    }
 }
 
 fn config_update_enabled(service_enabled: bool, up_to_date: bool, saving: bool) -> bool {
@@ -817,12 +991,13 @@ pub(super) enum CodexActionResult {
     LargeRequestCompaction(Result<bool, String>),
     ContextSettings(Result<crate::codex_app_config::ContextSettings, String>),
     ImageModel(Result<Option<String>, String>),
+    Predictions(Result<predictions::Selection, String>),
     WebSocket(Result<bool, String>),
     Inject(Result<serde_json::Value, String>),
     Clear(Result<serde_json::Value, String>),
     SaveModels(Result<SavedModels, String>),
     FetchModels(String, Result<Discovery, String>),
-    EnhancedLaunch(Result<serde_json::Value, EnhancedLaunchError>),
+    EnhancedLaunch(Result<Option<serde_json::Value>, EnhancedLaunchError>),
     #[cfg(windows)]
     ClientQuit(uuid::Uuid, Result<(), String>),
 }
@@ -899,23 +1074,23 @@ fn bind_websocket_action(
     let refresh = refresh.clone();
     let gui_tx = gui_tx.clone();
     let in_flight = in_flight.clone();
-    let checkbox = tab.websocket_checkbox;
-    checkbox.on_toggled(move |_| {
-        let enabled = checkbox.get_value();
+    let switch = tab.websocket_switch;
+    switch.on_click(move |_| {
+        let enabled = switch.selected();
         if !tab.configured.get()
             || tab.websocket_saving.get()
             || in_flight.swap(true, Ordering::SeqCst)
         {
-            checkbox.set_value(tab.websocket_enabled.get());
+            switch.set_selected(tab.websocket_enabled.get());
             return;
         }
         if !ensure_service_ready_for_action(&api, &frame, &refresh) {
-            checkbox.set_value(tab.websocket_enabled.get());
+            switch.set_selected(tab.websocket_enabled.get());
             in_flight.store(false, Ordering::SeqCst);
             return;
         }
         tab.websocket_saving.set(true);
-        checkbox.enable(false);
+        switch.enable(false);
         let api = api.clone();
         let gui_tx = gui_tx.clone();
         let in_flight = in_flight.clone();
@@ -934,6 +1109,7 @@ fn bind_enhanced_launch_action(
     api: &ApiClient,
     frame: &Frame,
     tab: &CodexTab,
+    client_page: &super::clients::ClientPage,
     refresh: &DashboardRefresh,
     gui_tx: &UnboundedSender<super::GuiMessage>,
     in_flight: &Arc<AtomicBool>,
@@ -945,6 +1121,7 @@ fn bind_enhanced_launch_action(
     let gui_tx = gui_tx.clone();
     let in_flight = in_flight.clone();
     let button = tab.enhanced_launch_button;
+    let client_page = client_page.clone();
     button.on_click(move |_| {
         if in_flight.swap(true, Ordering::SeqCst) {
             return;
@@ -967,6 +1144,7 @@ fn bind_enhanced_launch_action(
                     CloseChoice::Launch => {}
                     #[cfg(windows)]
                     CloseChoice::Quit => {
+                        client_page.invalidate_enhanced_checks();
                         start_client_quit(&tab, &gui_tx, attempt);
                         return;
                     }
@@ -986,6 +1164,7 @@ fn bind_enhanced_launch_action(
                 return;
             }
         }
+        client_page.invalidate_enhanced_checks();
         tab.launch_pending.set(true);
         button.set_label(tab.text.codex_enhanced_launching());
         button.enable(false);
@@ -1228,6 +1407,7 @@ fn bind_save_models_action(
     api: &ApiClient,
     frame: &Frame,
     tab: &CodexTab,
+    client_page: &super::clients::ClientPage,
     refresh: &DashboardRefresh,
     gui_tx: &UnboundedSender<super::GuiMessage>,
     in_flight: &Arc<AtomicBool>,
@@ -1239,6 +1419,7 @@ fn bind_save_models_action(
     let gui_tx = gui_tx.clone();
     let in_flight = in_flight.clone();
     let save_models_button = tab.save_models_button;
+    let client_page = client_page.clone();
     save_models_button.on_click(move |_| {
         if in_flight.swap(true, Ordering::SeqCst) {
             return;
@@ -1250,8 +1431,10 @@ fn bind_save_models_action(
         tab.save_models_button
             .set_label(tab.text.saving_codex_models());
         tab.save_models_button.enable(false);
+        // The left-hand remove action and the checkboxes edit the same draft.
+        client_page.enable_model_editor(false);
         let selected_models = tab.model_picker.selected_models();
-        let expected_models = tab.base_models.borrow().clone();
+        let expected_models = tab.model_picker.base.borrow().clone();
         let discoveries = tab.discovered_models.borrow().clone();
         let origins = tab.model_picker.selected_origins();
         let thread_api = api.clone();
@@ -1717,7 +1900,15 @@ mod tests {
             theme::init(theme::ThemeMode::Light);
             let frame = Frame::builder().with_title("synthetic launch action").build();
             let text = GuiText::new(crate::gui::text::GuiLocale::ZhCn);
-            let tab = create(&frame, text);
+            let host = Panel::builder(&frame).build();
+            let shell = crate::gui::shell::Shell::new(&host, &frame);
+            let client = crate::gui::clients::ClientPage::new(
+                &shell,
+                crate::desktop::clients::ClientId::Codex,
+                frame,
+                ApiClient::new(String::new(), text),
+            );
+            let tab = create(&client, text);
             tab.configured.set(true);
             tab.service_enabled.set(true);
             tab.launch_pending.set(true);

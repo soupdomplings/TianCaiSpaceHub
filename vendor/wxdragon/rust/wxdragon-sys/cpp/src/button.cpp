@@ -21,6 +21,9 @@ class WxdActionButton : public wxControl {
     double selectionFrom = 0, selectionTo = 0;
 public:
     uint32_t presentation = 0;
+    // Matches ButtonKind::Switch in src/gui/controls.rs.
+    bool IsSwitch() const { return (presentation & 0xff) == 15; }
+    bool IsChecked() const { return (presentation & 0x10000) != 0; }
     bool hover = false, pressed = false, keyboard = false;
     WxdActionButton(wxWindow* parent, wxWindowID id, const wxString& label)
         : wxControl(parent, id, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE), selectionTimer(this) {
@@ -55,7 +58,11 @@ public:
     bool AcceptsFocus() const override { return true; }
     bool AcceptsFocusFromKeyboard() const override { return true; }
     wxSize DoGetBestSize() const override { return FromDIP(wxSize(96, 36)); }
-    void SetLabel(const wxString& label) override { wxControl::SetLabel(label); SetName(label); Refresh(false); }
+    void SetLabel(const wxString& label) override {
+        wxControl::SetLabel(label);
+        if (!IsSwitch()) SetName(label);
+        Refresh(false);
+    }
     double SelectionProgress() const {
         if (!selectionTimer.IsRunning()) return selectionTo;
         const double elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - selectionStart).count();
@@ -79,9 +86,15 @@ public:
             }
         }
         Refresh(false);
+#if wxUSE_ACCESSIBILITY && defined(__WXMSW__)
+        if (changed && IsSwitch())
+            wxAccessible::NotifyEvent(wxACC_EVENT_OBJECT_STATECHANGE, this, wxOBJID_CLIENT, wxACC_SELF);
+#endif
     }
     void Click() {
         if (!IsEnabled()) return;
+        // Mouse, keyboard and accessibility invoke the same single transition.
+        if (IsSwitch()) SetPresentation(presentation ^ 0x10000);
         wxCommandEvent event(wxEVT_BUTTON, GetId()); event.SetEventObject(this); event.SetString(GetLabel());
         GetEventHandler()->ProcessEvent(event);
     }
@@ -91,14 +104,32 @@ public:
         explicit Accessible(WxdActionButton* window) : wxWindowAccessible(window) {}
         wxAccStatus GetRole(int child, wxAccRole* role) override {
             if (child != wxACC_SELF) return wxACC_NOT_IMPLEMENTED;
-            *role = (static_cast<WxdActionButton*>(GetWindow())->presentation & 0xff) == 6 ? wxROLE_SYSTEM_COMBOBOX : wxROLE_SYSTEM_PUSHBUTTON;
+            auto* button = static_cast<WxdActionButton*>(GetWindow());
+            if (button->IsSwitch()) *role = wxROLE_SYSTEM_CHECKBUTTON;
+            else *role = (button->presentation & 0xff) == 6 ? wxROLE_SYSTEM_COMBOBOX : wxROLE_SYSTEM_PUSHBUTTON;
+            return wxACC_OK;
+        }
+        wxAccStatus GetState(int child, long* state) override {
+            auto* button = static_cast<WxdActionButton*>(GetWindow());
+            if (child != wxACC_SELF || !button->IsSwitch())
+                return wxWindowAccessible::GetState(child, state);
+            *state = wxACC_STATE_SYSTEM_FOCUSABLE;
+            if (button->IsChecked()) *state |= wxACC_STATE_SYSTEM_CHECKED;
+            if (!button->IsEnabled()) *state |= wxACC_STATE_SYSTEM_UNAVAILABLE;
+            if (button->HasFocus()) *state |= wxACC_STATE_SYSTEM_FOCUSED;
+            if (!button->IsShownOnScreen()) *state |= wxACC_STATE_SYSTEM_INVISIBLE;
             return wxACC_OK;
         }
         wxAccStatus GetName(int child, wxString* name) override {
-            if (child != wxACC_SELF) return wxACC_NOT_IMPLEMENTED; *name = GetWindow()->GetLabel(); return wxACC_OK;
+            if (child != wxACC_SELF) return wxACC_NOT_IMPLEMENTED;
+            auto* button = static_cast<WxdActionButton*>(GetWindow());
+            *name = button->IsSwitch() ? button->GetName() : button->GetLabel();
+            return wxACC_OK;
         }
         wxAccStatus GetDefaultAction(int child, wxString* action) override {
-            if (child != wxACC_SELF) return wxACC_NOT_IMPLEMENTED; *action = "Press"; return wxACC_OK;
+            if (child != wxACC_SELF) return wxACC_NOT_IMPLEMENTED;
+            *action = static_cast<WxdActionButton*>(GetWindow())->IsSwitch() ? "Toggle" : "Press";
+            return wxACC_OK;
         }
         wxAccStatus DoDefaultAction(int child) override {
             if (child != wxACC_SELF) return wxACC_NOT_IMPLEMENTED;

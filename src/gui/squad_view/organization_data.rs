@@ -9,6 +9,83 @@ pub(crate) struct Section {
     pub rows: &'static str,
     pub columns: &'static [&'static str],
 }
+
+pub(crate) fn column_label(key: &str) -> &str {
+    match key {
+        "departments" => "所属部门",
+        "total_cost" => "扣费合计（元）",
+        "actual_cost" => "实际扣费（元）",
+        "value" => "数值",
+        // Settlement cells already carry ¥. Keep short headers so dates
+        // and the department still fit beside the three amounts.
+        "due_cents" => "应清金额",
+        "paid_cents" => "已清金额",
+        "outstanding_cents" => "挂账余额",
+        _ => match super::super::squad_form::label(key) {
+            label if label == key => "其他",
+            label => label,
+        },
+    }
+}
+
+pub(crate) fn amount_column(key: &str) -> bool {
+    key.ends_with("_cents") || crate::desktop::squad_money::ledger_field(key)
+}
+
+fn departments(value: &Value) -> String {
+    let mut names = Vec::new();
+    let parts = value
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(value));
+    for part in parts {
+        let name = part
+            .as_str()
+            .or_else(|| part["department_name"].as_str())
+            .or_else(|| part["name"].as_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        if let Some(name) = name {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        "—".into()
+    } else {
+        names.join("、")
+    }
+}
+
+pub(crate) fn cell(key: &str, row: &Value, money: Money) -> String {
+    match key {
+        "departments" => departments(&row[key]),
+        "starts_at" | "ends_at" => row[key]
+            .as_str()
+            .map(|s| s.chars().take(10).collect())
+            .unwrap_or_else(|| "—".into()),
+        _ => super::detail::formatted(key, &row[key], money),
+    }
+}
+
+pub(crate) const PAGE_SIZE: usize = 50;
+
+pub(crate) fn page_info(data: &Value, page: usize, count: usize) -> (String, bool, bool) {
+    let start = page.saturating_mul(PAGE_SIZE);
+    let total = data["total"]
+        .as_u64()
+        .or_else(|| data["pagination"]["total"].as_u64())
+        .filter(|n| *n >= start.saturating_add(count) as u64);
+    let has_next = total.map_or(count == PAGE_SIZE, |n| {
+        n > start.saturating_add(PAGE_SIZE) as u64
+    });
+    let label = format!(
+        "第 {} 页{}",
+        page + 1,
+        total.map(|n| format!(" · 共 {n} 条")).unwrap_or_default()
+    );
+    (label, page > 0, has_next)
+}
+
 pub(crate) fn sections(menu: &str) -> Vec<Section> {
     let entries = [
         (
@@ -269,6 +346,46 @@ pub(crate) fn allocation_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn organization_usage_formats_department_collections_and_preserves_yuan() {
+        let row = json!({"departments":["研发",{"name":"设计"},{"department_name":"测试"}],"total_cost":0,"actual_cost":0.0025});
+        let money = Money::default();
+        assert_eq!(cell("departments", &row, money), "研发、设计、测试");
+        assert_eq!(departments(&json!("研发")), "研发");
+        assert_eq!(departments(&json!([])), "—");
+        assert_eq!(departments(&json!([{"id":7}])), "—");
+        assert_eq!(cell("total_cost", &row, money), "¥0.00");
+        assert_eq!(cell("actual_cost", &row, money), "¥0.002500");
+        assert_eq!(
+            cell("paid_cents", &json!({"paid_cents":175}), money),
+            "¥1.75"
+        );
+        for section in sections("organization-admin") {
+            for key in section.columns {
+                assert_ne!(column_label(key), "其他", "{key}");
+            }
+        }
+    }
+    #[test]
+    fn organization_paging_never_invents_a_total_for_an_unknown_page() {
+        assert_eq!(
+            page_info(&json!({}), 0, 50),
+            ("第 1 页".into(), false, true)
+        );
+        assert_eq!(page_info(&json!({}), 1, 1), ("第 2 页".into(), true, false));
+        assert_eq!(
+            page_info(&json!({"total":0}), 1, 5),
+            ("第 2 页".into(), true, false)
+        );
+        assert_eq!(
+            page_info(&json!({"pagination":{"total":100}}), 1, 50),
+            ("第 2 页 · 共 100 条".into(), true, false)
+        );
+        assert_eq!(
+            page_info(&json!({"total":1}), 0, 1),
+            ("第 1 页 · 共 1 条".into(), false, false)
+        );
+    }
     #[test]
     fn organization_navigation_excludes_distribution_and_settlement_rules() {
         for menu in ["organization-admin", "organization-usage"] {

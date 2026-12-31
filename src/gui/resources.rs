@@ -44,9 +44,6 @@ struct Tab {
     issues_button: Button,
     issue_list: IssueList,
     gallery: Gallery,
-    used: Button,
-    available: Button,
-    browsing: Rc<Cell<bool>>,
     status: StaticText,
     loading: super::loading::LoadingIndicator,
     add: Button,
@@ -54,7 +51,6 @@ struct Tab {
     scan: Button,
     resolve: Button,
     kind: ResourceKind,
-    client_filter: Option<ClientId>,
     shown: Rc<RefCell<Vec<ResourceView>>>,
     selected: Rc<RefCell<Option<String>>>,
 }
@@ -64,7 +60,6 @@ pub(super) struct ResourceUi {
     market: super::skill_market::SkillMarket,
     market_visible: Rc<Cell<bool>>,
     mcp: Tab,
-    client_tabs: Rc<RefCell<Vec<Tab>>>,
     view: Rc<RefCell<Option<LibraryView>>>,
     busy: Arc<AtomicBool>,
     loaded: Rc<Cell<bool>>,
@@ -143,7 +138,6 @@ impl ResourceUi {
             market,
             market_visible,
             mcp,
-            client_tabs: Default::default(),
             view: Default::default(),
             busy: Default::default(),
             loaded: Default::default(),
@@ -168,15 +162,6 @@ impl ResourceUi {
     fn wire(&self, tab: &Tab) {
         let ui = self;
         let (ui, tab) = (ui.clone(), tab.clone());
-        for (button, browse) in [(tab.used, false), (tab.available, true)] {
-            let (c, t) = (ui.clone(), tab.clone());
-            button.on_click(move |_| {
-                t.browsing.set(browse);
-                t.used.set_selected(!browse);
-                t.available.set_selected(browse);
-                c.rebuild();
-            });
-        }
         let c = ui.clone();
         let t = tab.clone();
         tab.retry.on_click(move |_| {
@@ -304,23 +289,6 @@ impl ResourceUi {
             c.post("/api/desktop/resource/restore", json!({"undo":undo}), &t);
         }
     }
-    fn all_tabs(&self) -> Vec<Tab> {
-        let mut tabs = vec![self.skills.clone(), self.mcp.clone()];
-        tabs.extend(self.client_tabs.borrow().iter().cloned());
-        tabs
-    }
-    pub fn mount_client(&self, parent: &Panel, client: ClientId, kind: ResourceKind) {
-        let mut tab = Tab::new(parent, kind);
-        tab.client_filter = Some(client);
-        tab.used.show(true);
-        tab.available.show(true);
-        tab.used.set_selected(true);
-        if let Some(sizer) = parent.get_sizer() {
-            sizer.add(&tab.page, 1, SizerFlag::Expand, 0);
-        }
-        self.wire(&tab);
-        self.client_tabs.borrow_mut().push(tab);
-    }
     pub fn enter(&self, id: PageId) {
         // Hidden managers must not trigger background discovery just because
         // the user opens a client or Settings. Existing writers stay intact.
@@ -330,19 +298,14 @@ impl ResourceUi {
         }
         self.market
             .enter(id == PageId::Skills && self.market_visible.get());
-        if matches!(
-            id,
-            PageId::Skills | PageId::Mcp | PageId::Client(_) | PageId::Settings
-        ) {
-            self.refresh(
-                false,
-                if id == PageId::Skills {
-                    &self.skills
-                } else {
-                    &self.mcp
-                },
-            );
-        }
+        self.refresh(
+            false,
+            if id == PageId::Skills {
+                &self.skills
+            } else {
+                &self.mcp
+            },
+        );
     }
     fn refresh(&self, force: bool, tab: &Tab) {
         if !force
@@ -390,9 +353,6 @@ impl ResourceUi {
         self.busy.store(false, Ordering::SeqCst);
         self.skills.loading.finish();
         self.mcp.loading.finish();
-        for tab in self.client_tabs.borrow().iter() {
-            tab.loading.finish();
-        }
         self.set_enabled(true);
         let result = match event {
             ResourceEvent::Result(result) => result,
@@ -514,7 +474,7 @@ impl ResourceUi {
                         {
                             super::feedback::success(&self.frame, "配置已更新");
                         }
-                        for tab in &self.all_tabs() {
+                        for tab in [&self.skills, &self.mcp] {
                             tab.status.set_label("");
                             tab.status.hide();
                             if value.get("outcomes").is_some() && tab.picker.page.is_shown() {
@@ -547,7 +507,7 @@ impl ResourceUi {
                             &self.frame,
                             "管理数据格式不匹配，请更新后台服务后重新读取。",
                         );
-                        for tab in &self.all_tabs() {
+                        for tab in [&self.skills, &self.mcp] {
                             tab.status.set_label("");
                             tab.status.hide();
                             tab.retry.show(true);
@@ -558,7 +518,7 @@ impl ResourceUi {
             }
             Err(error) => {
                 super::feedback::error(&self.frame, &error);
-                for tab in &self.all_tabs() {
+                for tab in [&self.skills, &self.mcp] {
                     tab.status.set_label("");
                     tab.status.hide();
                     tab.retry.show(true);
@@ -588,7 +548,7 @@ impl ResourceUi {
                         .is_some_and(|v| !v.recoveries.is_empty()),
             );
         }
-        for tab in &self.all_tabs() {
+        for tab in [&self.skills, &self.mcp] {
             for b in [tab.add, tab.retry, tab.scan, tab.resolve] {
                 b.enable(enabled);
             }
@@ -606,22 +566,16 @@ impl ResourceUi {
         let Some(view) = view.as_ref() else {
             return;
         };
-        for tab in &self.all_tabs() {
+        for tab in [&self.skills, &self.mcp] {
             let mut rows: Vec<_> = view
                 .resources
                 .iter()
                 .filter(|r| r.resource.kind == tab.kind)
-                .filter(|r| {
-                    tab.client_filter
-                        .is_none_or(|client| r.visible_for_client(client, tab.browsing.get()))
-                })
                 .cloned()
                 .collect();
             rows.sort_by_key(|r| {
                 (
-                    !r.targets.iter().any(|t| {
-                        t.using == Some(true) && tab.client_filter.is_none_or(|id| t.client == id)
-                    }),
+                    !r.targets.iter().any(|t| t.using == Some(true)),
                     r.resource.name.to_lowercase(),
                 )
             });
@@ -647,39 +601,28 @@ impl ResourceUi {
             let mut targets = row
                 .targets
                 .iter()
-                .filter(|t| tab.client_filter.is_none_or(|id| id == t.client))
                 .filter(|t| t.compatible || t.managed || t.using == Some(true))
-                .filter(|t| {
-                    tab.client_filter.is_none()
-                        || if tab.browsing.get() {
-                            t.compatible && t.using != Some(true) && !t.managed
-                        } else {
-                            t.using == Some(true) || t.managed
-                        }
-                })
                 .cloned()
                 .collect::<Vec<_>>();
             targets.sort_by_key(|t| t.using != Some(true));
-            if tab.client_filter.is_none() {
-                let mut seen = HashSet::new();
-                targets.retain(|t| {
-                    seen.insert((
-                        t.client,
-                        if t.client == ClientId::WebStorm {
-                            t.label.clone()
-                        } else {
-                            String::new()
-                        },
-                    ))
-                });
-            }
+            let mut seen = HashSet::new();
+            targets.retain(|t| {
+                seen.insert((
+                    t.client,
+                    if t.client == ClientId::WebStorm {
+                        t.label.clone()
+                    } else {
+                        String::new()
+                    },
+                ))
+            });
             let labels = targets
                 .iter()
                 .take(12)
                 .map(|t| {
                     (
                         t.client,
-                        if tab.client_filter.is_some() || t.client == ClientId::WebStorm {
+                        if t.client == ClientId::WebStorm {
                             t.label.clone()
                         } else {
                             super::visual::client_short(t.client).into()
@@ -694,13 +637,7 @@ impl ResourceUi {
                 &row.resource.description,
                 tab.kind == ResourceKind::Skill,
                 &labels,
-                tab.client_filter.is_some(),
-            );
-            card.delete.show(
-                tab.client_filter.is_none()
-                    || row.targets.iter().any(|t| {
-                        tab.client_filter == Some(t.client) && (t.managed || t.using == Some(true))
-                    }),
+                false,
             );
             let (c, t, id) = (self.clone(), tab.clone(), row.resource.id.clone());
             card.edit.on_click(move |_| {
@@ -720,13 +657,7 @@ impl ResourceUi {
             card.enable(!self.busy.load(Ordering::SeqCst));
             tab.gallery.push(card);
         }
-        tab.gallery.finish(if tab.client_filter.is_none() {
-            "还没有添加内容"
-        } else if tab.browsing.get() {
-            "没有可添加的兼容内容，可导入或新建"
-        } else {
-            "当前客户端尚未使用内容，可从“可添加”中选择"
-        });
+        tab.gallery.finish("还没有添加内容");
         tab.page.layout();
     }
     fn populate_issues(&self, tab: &Tab) {
@@ -734,7 +665,7 @@ impl ResourceUi {
             .issues
             .borrow()
             .iter()
-            .filter(|i| i.kind == tab.kind && tab.client_filter.is_none_or(|id| i.client == id))
+            .filter(|i| i.kind == tab.kind)
             .map(|i| IssueItem {
                 title: format!("{} · {}", i.client.name(), i.name),
                 reason: i.reason.clone(),
@@ -758,7 +689,6 @@ impl ResourceUi {
         let mut targets = row
             .targets
             .iter()
-            .filter(|t| tab.client_filter.is_none_or(|id| id == t.client))
             .filter_map(|t| {
                 let native = view.targets.iter().find(|n| n.id == t.target_id)?;
                 let location = if tab.kind == ResourceKind::Skill {
@@ -816,13 +746,10 @@ impl ResourceUi {
     fn add(&self, tab: &Tab) {
         *self.last_request.borrow_mut() = None;
         let view = self.view.borrow().clone();
-        let Some(mut view) = view else {
+        let Some(view) = view else {
             self.refresh(true, tab);
             return;
         };
-        if let Some(client) = tab.client_filter {
-            view.targets.retain(|t| t.client == client);
-        }
         let value = if tab.kind == ResourceKind::Mcp {
             mcp_editor::show(&self.frame, self.api.clone(), &view, None)
         } else {
@@ -862,56 +789,12 @@ impl ResourceUi {
             .as_ref()
             .map(|v| v.revision.clone())
             .unwrap_or_default();
-        if let Some(client) = tab.client_filter {
-            let targets = row
-                .targets
-                .iter()
-                .filter(|t| t.client == client && (t.managed || t.using != Some(false)))
-                .collect::<Vec<_>>();
-            if targets.is_empty() {
-                return;
-            }
-            if targets.iter().any(|t| t.using.is_none()) {
-                self.choose_target(tab);
-                tab.picker
-                    .summary
-                    .set_label("此项已被客户端修改或暂时无法读取。请先核对状态，再决定是否移除。");
-                return;
-            }
-            let shared = targets
-                .iter()
-                .flat_map(|t| t.shared_with.iter().cloned())
-                .collect::<BTreeSet<_>>();
-            let sharing = if shared.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "\n共用同一文件夹的客户端也会受影响：{}。",
-                    shared.into_iter().collect::<Vec<_>>().join("、")
-                )
-            };
-            if !super::feedback::confirm(
-                &self.frame,
-                "移除客户端配置",
-                &format!(
-                    "从 {} 移除 {}？Hub 中的内容及其他独立客户端配置会保留。{}",
-                    client.name(),
-                    row.resource.name,
-                    sharing
-                ),
-                "移除",
-            ) {
-                return;
-            }
-            self.post("/api/desktop/resource/use",json!({"resourceId":row.resource.id,
-                "targets":targets.iter().map(|t|t.target_id.clone()).collect::<Vec<_>>(),"using":false}),tab);
-            return;
-        }
-        if !super::feedback::confirm(
+        if !super::feedback::confirm_removal(
             &self.frame,
             "删除",
             &format!("删除 {}？", row.resource.name),
             "删除",
+            "取消",
         ) {
             return;
         }
@@ -954,20 +837,6 @@ impl Tab {
             .with_size(Size::new(34, 34))
             .build();
         scan.set_tooltip("刷新，自动读取客户端已有配置");
-        let used = Button::builder(&page)
-            .with_label("使用中")
-            .with_kind(ButtonKind::Tab)
-            .with_size(Size::new(82, 34))
-            .build();
-        let available = Button::builder(&page)
-            .with_label("可添加")
-            .with_kind(ButtonKind::Tab)
-            .with_size(Size::new(82, 34))
-            .build();
-        used.hide();
-        available.hide();
-        toolbar.add(&used, 0, SizerFlag::Right, page.from_dip(8));
-        toolbar.add(&available, 0, SizerFlag::Right, page.from_dip(12));
         scan.set_kind(ButtonKind::Ghost);
         toolbar.add(&add, 0, SizerFlag::Right, 10);
         toolbar.add(&scan, 0, SizerFlag::Right, 8);
@@ -1022,9 +891,6 @@ impl Tab {
             issues_button,
             issue_list,
             gallery,
-            used,
-            available,
-            browsing: Default::default(),
             status,
             loading: super::loading::LoadingIndicator::new(&page, status),
             add,
@@ -1032,7 +898,6 @@ impl Tab {
             scan,
             resolve,
             kind,
-            client_filter: None,
             shown: Default::default(),
             selected: Default::default(),
         }
@@ -1068,7 +933,10 @@ fn skill_dialog(parent: &Frame, api: ApiClient, view: &LibraryView) -> Option<Va
     let row = BoxSizer::builder(Orientation::Horizontal).build();
     row.add_stretch_spacer(1);
     let cancel = Button::builder(&dialog).with_label("取消").build();
-    let save = Button::builder(&dialog).with_label("导入并使用").build();
+    let save = Button::builder(&dialog)
+        .with_label("导入并使用")
+        .with_kind(ButtonKind::Primary)
+        .build();
     row.add(&cancel, 0, SizerFlag::Right, 10);
     row.add(&save, 0, SizerFlag::default(), 0);
     column.add_sizer(&row, 0, SizerFlag::Expand | SizerFlag::All, 16);

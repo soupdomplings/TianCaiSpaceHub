@@ -21,8 +21,13 @@ impl DateField {
             .with_label("不限日期")
             .with_icon(Icon::Calendar)
             .with_kind(ButtonKind::Secondary)
-            .with_size(Size::new(152, theme::CONTROL_HEIGHT))
+            .with_size(Size::new(146, 36))
             .build();
+        let date_width = button.get_text_extent("8888-88-88").width + button.from_dip(58);
+        button.set_min_size(Size::new(
+            date_width.max(button.from_dip(138)),
+            button.from_dip(36),
+        ));
         button.set_name(label);
         let value = wxdragon::widgets::textctrl::TextCtrl::builder(&button).build();
         value.hide();

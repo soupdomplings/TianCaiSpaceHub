@@ -245,6 +245,26 @@ fn identity_fields(parent: &Frame, view: &Value) -> IdentityFields {
         .with_kind(ButtonKind::Ghost)
         .build();
     let send = Button::builder(&dialog).with_label("发送测试请求").build();
+    let enabled: Vec<_> = view["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| item["enabled"] == true && item["id"].is_string())
+        .collect();
+    let logged_in = view["loggedIn"] == true;
+    let has_revision = view["revision"].is_string();
+    let update = move || {
+        let ready = model
+            .get_selection()
+            .is_some_and(|i| enabled.get(i as usize) == Some(&true));
+        let identity_ready = mode.get_selection().is_some_and(|i| i != 1 || logged_in);
+        send.set_primary(has_revision && ready && identity_ready);
+    };
+    update();
+    for control in [model, mode] {
+        let update = update.clone();
+        control.on_selection_changed(move |_| update());
+    }
     row.add(&close, 0, SizerFlag::Right, dialog.from_dip(8));
     row.add(&send, 0, SizerFlag::default(), 0);
     col.add_sizer(
@@ -474,6 +494,40 @@ struct ShareFields {
     tiles: Vec<(String, Button)>,
 }
 
+impl ShareFields {
+    fn apply_outcomes(&self, result: &Value) -> (usize, Vec<String>) {
+        let mut messages = Vec::new();
+        let mut success = 0;
+        let mut selected = self.selected.borrow_mut();
+        for outcome in result["outcomes"].as_array().into_iter().flatten() {
+            let Some((key, tile)) = self
+                .tiles
+                .iter()
+                .find(|(id, _)| outcome["targetId"] == id.as_str())
+            else {
+                continue;
+            };
+            if outcome["ok"] == true {
+                tile.set_selected(true);
+                tile.enable(false);
+                tile.set_tooltip("已使用此模型，参数沿用天工来源");
+                selected.remove(key);
+                success += 1;
+            } else {
+                // A failed target stays visibly checked while it remains in the retry request.
+                tile.set_selected(selected.contains(key));
+                messages.push(format!(
+                    "{}：{}",
+                    tile.get_label(),
+                    outcome["message"].as_str().unwrap_or("请重新读取")
+                ));
+            }
+        }
+        self.save.enable(!selected.is_empty());
+        (success, messages)
+    }
+}
+
 #[derive(Clone)]
 struct BuiltinSharePanel {
     dialog: Dialog,
@@ -489,6 +543,15 @@ impl BuiltinSharePanel {
     fn selected(&self) -> Option<Value> {
         let index = self.models.get_selection()? as usize;
         self.view.borrow()["models"].as_array()?.get(index).cloned()
+    }
+    fn update_actions(&self) {
+        let allowed = self.view.borrow()["builtinShareAllowed"] == true;
+        let model = self.selected();
+        let configured = allowed && model.as_ref().is_some_and(|m| m["configured"] == true);
+        self.prepare.enable(allowed && model.is_some());
+        self.prepare
+            .set_primary(allowed && model.is_some() && !configured);
+        self.share.enable(configured);
     }
     fn apply(&self, view: Value) {
         let selected = self
@@ -508,13 +571,6 @@ impl BuiltinSharePanel {
             self.models.set_selection(index as u32);
         }
         let allowed = view["builtinShareAllowed"] == true;
-        self.prepare.enable(allowed && !rows.is_empty());
-        self.share.enable(
-            allowed && self.models
-                .get_selection()
-                .and_then(|index| rows.get(index as usize))
-                .is_some_and(|model| model["configured"] == true),
-        );
         self.status.set_label(if !allowed {
             "内置模型分享仅向软萌猫娘开放，请先切换对话性格。"
         } else if rows.is_empty() {
@@ -526,6 +582,7 @@ impl BuiltinSharePanel {
         });
         self.status.wrap(self.dialog.from_dip(520));
         *self.view.borrow_mut() = view;
+        self.update_actions();
         self.dialog.layout();
     }
 }
@@ -580,6 +637,7 @@ fn builtin_share_panel(parent: &Frame, view: Value) -> BuiltinSharePanel {
         .build();
     let share = Button::builder(&dialog)
         .with_label("选择客户端并分享")
+        .with_kind(ButtonKind::Primary)
         .build();
     row.add(&read, 0, SizerFlag::Right, dialog.from_dip(8));
     row.add(&prepare, 0, SizerFlag::Right, dialog.from_dip(8));
@@ -623,13 +681,9 @@ pub(super) fn show_builtin_share(parent: &Frame, api: &ApiClient) -> bool {
     }
     let panel = builtin_share_panel(parent, view);
     let selection = panel.clone();
-    panel.models.on_selection_changed(move |_| {
-        selection.share.enable(
-            selection.view.borrow()["builtinShareAllowed"] == true && selection
-                .selected()
-                .is_some_and(|model| model["configured"] == true),
-        )
-    });
+    panel
+        .models
+        .on_selection_changed(move |_| selection.update_actions());
     // The existing job owns all reads/preparation on this dialog, so repeated
     // clicks cannot start overlapping writes or competing owner timers.
     let prepare_requested = Rc::new(std::cell::Cell::new(false));
@@ -696,6 +750,10 @@ fn hidden_builtin_share_panel_reads_state_without_preparing_or_changing_existing
         let panel=builtin_share_panel(&parent,view.clone());
         assert_eq!(*panel.view.borrow(),view);
         assert!(panel.prepare.is_enabled()); assert!(!panel.share.is_enabled());
+        let mut configured = view.clone();
+        configured["models"][0]["configured"] = true.into();
+        panel.apply(configured);
+        assert!(panel.prepare.is_enabled() && panel.share.is_enabled());
         let mut other_style = view.clone();
         other_style["builtinShareAllowed"] = false.into();
         panel.apply(other_style.clone());
@@ -775,15 +833,6 @@ fn share_fields(
             button.enable(false);
             button.set_tooltip("已使用此模型，参数沿用天工来源");
         }
-        let choices = selected.clone();
-        let target_id = key.clone();
-        button.on_click(move |_| {
-            let mut choices = choices.borrow_mut();
-            if !choices.remove(&target_id) {
-                choices.insert(target_id.clone());
-            }
-            button.set_selected(choices.contains(&target_id));
-        });
         grid.add(&button, 0, SizerFlag::Expand, 0);
         tiles.push((key, button));
     }
@@ -812,8 +861,27 @@ fn share_fields(
         .with_id(ID_CANCEL)
         .with_label("关闭")
         .build();
-    let save = Button::builder(&dialog).with_label("确认分享").build();
-    save.enable(!tiles.is_empty());
+    let save = Button::builder(&dialog)
+        .with_label("确认分享")
+        .with_kind(ButtonKind::Primary)
+        .build();
+    save.enable(false);
+    for (key, button) in &tiles {
+        let button = *button;
+        if !button.is_enabled() {
+            continue;
+        }
+        let choices = selected.clone();
+        let target_id = key.clone();
+        button.on_click(move |_| {
+            let mut choices = choices.borrow_mut();
+            if !choices.remove(&target_id) {
+                choices.insert(target_id.clone());
+            }
+            button.set_selected(choices.contains(&target_id));
+            save.enable(!choices.is_empty());
+        });
+    }
     row.add(&close, 0, SizerFlag::Right, dialog.from_dip(10));
     row.add(&save, 0, SizerFlag::default(), 0);
     col.add_sizer(
@@ -850,17 +918,12 @@ pub(super) fn share(parent: &Frame, api: &ApiClient, model: &Value) -> bool {
         }
     };
     let targets = library["targets"].as_array().cloned().unwrap_or_default();
-    let ShareFields {
-        dialog,
-        status,
-        save,
-        selected,
-        tiles,
-    } = share_fields(parent, model, &view, targets);
+    let fields = share_fields(parent, model, &view, targets);
+    let (dialog, status, save) = (fields.dialog, fields.status, fields.save);
     let revision = Rc::new(RefCell::new(view["revision"].clone()));
     let expected = revision.clone();
     let model_id = model["id"].clone();
-    let choices = selected.clone();
+    let choices = fields.selected.clone();
     let changed = Rc::new(std::cell::Cell::new(false));
     let committed = changed.clone();
     let job = dialog_job::bind_open(
@@ -880,31 +943,9 @@ pub(super) fn share(parent: &Frame, api: &ApiClient, model: &Value) -> bool {
         },
         move |result| {
             *revision.borrow_mut() = result["revision"].clone();
-            let mut messages = Vec::new();
-            let mut success = 0;
-            for outcome in result["outcomes"].as_array().into_iter().flatten() {
-                if let Some((_, tile)) = tiles
-                    .iter()
-                    .find(|(id, _)| outcome["targetId"] == id.as_str())
-                {
-                    tile.set_selected(outcome["ok"] == true);
-                    if outcome["ok"] == true {
-                        tile.enable(false);
-                        selected
-                            .borrow_mut()
-                            .remove(outcome["targetId"].as_str().unwrap_or(""));
-                        success += 1;
-                        committed.set(true);
-                    } else {
-                        messages.push(format!(
-                            "{}：{}",
-                            tile.get_label(),
-                            outcome["message"].as_str().unwrap_or("请重新读取")
-                        ));
-                    }
-                }
-            }
+            let (success, mut messages) = fields.apply_outcomes(&result);
             if success > 0 {
+                committed.set(true);
                 messages.insert(
                     0,
                     format!("已分享至 {success} 个客户端。新建会话或重开客户端后选用。"),
@@ -950,7 +991,8 @@ fn native_tiangong_login_form_fits_and_keeps_secrets_out_of_captures() {
             assert!(!fields.dialog.is_shown());
             super::native_model_review::capture(&fields.dialog,if mode==theme::ThemeMode::Light{"tiangong-login-light"}else{"tiangong-login-dark"});
             fields.dialog.destroy();
-            let probe=identity_fields(&frame,&json!({"models":[{"id":"tiangong-builtin","name":"天工内置-外网"},{"id":"tiangong-builtin-intranet","name":"天工内置-内网"}]}));
+            let probe=identity_fields(&frame,&json!({"revision":"sample","models":[{"id":"tiangong-builtin","name":"天工内置-外网","enabled":true},{"id":"tiangong-builtin-intranet","name":"天工内置-内网","enabled":false}]}));
+            assert!(probe.send.is_primary());
             probe.dialog.layout();assert_eq!(probe.model.get_count(),2);assert_eq!(probe.mode.get_count(),3);assert_eq!(probe.mode.get_selection(),Some(0));
             let size=probe.dialog.get_client_size();assert!(probe.send.get_position().y+probe.send.get_size().height<=size.height);
             super::native_model_review::capture(&probe.dialog,if mode==theme::ThemeMode::Light{"tiangong-identity-test-light"}else{"tiangong-identity-test-dark"});probe.dialog.destroy();
@@ -959,13 +1001,30 @@ fn native_tiangong_login_form_fits_and_keeps_secrets_out_of_captures() {
             let targets=ClientId::ALL.iter().map(|id|json!({"id":format!("{}-default",id.key()),"client":id,"label":"默认"})).collect();
             let share=share_fields(&frame,&model,&view,targets);share.dialog.layout();
             assert_eq!(share.tiles.len(),4);assert_eq!(share.tiles[0].0,"workbuddy-default");
+            assert!(!share.save.is_enabled() && !share.tiles[0].1.is_enabled());
             assert!(!share.tiles.iter().any(|(key,_)|matches!(key.as_str(),"vscode-default"|"webstorm-default")));
             let target=&share.tiles[1];super::native_model_review::click(&target.1);
-            assert!(share.selected.borrow().contains(&target.0));
+            assert!(share.selected.borrow().contains(&target.0) && share.save.is_enabled());
+            super::native_model_review::capture(&share.dialog,if mode==theme::ThemeMode::Light{"tiangong-share-selected-light"}else{"tiangong-share-selected-dark"});
             super::native_model_review::click(&target.1);assert!(share.selected.borrow().is_empty());
+            assert!(!share.save.is_enabled());
             let size=share.dialog.get_client_size();
             assert!(share.save.get_position().y+share.save.get_size().height<=size.height);
             super::native_model_review::capture(&share.dialog,if mode==theme::ThemeMode::Light{"tiangong-share-light"}else{"tiangong-share-dark"});
+            let retry = &share.tiles[2];
+            for tile in [target, retry] {
+                super::native_model_review::click(&tile.1);
+            }
+            let (success, failed) = share.apply_outcomes(&json!({"outcomes":[
+                {"targetId":target.0,"ok":true},
+                {"targetId":retry.0,"ok":false}
+            ]}));
+            assert_eq!((success, failed.len()), (1, 1));
+            assert!(!target.1.is_enabled() && target.1.selected());
+            assert!(retry.1.is_enabled() && retry.1.selected() && share.save.is_enabled());
+            assert_eq!(*share.selected.borrow(), BTreeSet::from([retry.0.clone()]));
+            share.apply_outcomes(&json!({"outcomes":[{"targetId":retry.0,"ok":true}]}));
+            assert!(!share.save.is_enabled() && share.selected.borrow().is_empty());
             share.dialog.destroy();frame.destroy();
         }
     }).unwrap();

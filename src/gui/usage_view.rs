@@ -22,6 +22,7 @@ pub(super) struct UsageView {
     pub chart: Panel,
     pub dimension: Choice,
     pub breakdown: ListCtrl,
+    active_filters: StaticText,
     detail: Panel,
     distribution: Button,
     detail_only: Rc<Cell<bool>>,
@@ -81,9 +82,9 @@ impl UsageView {
             page.from_dip(4),
         );
         let reset = Button::builder(&page)
-            .with_label("清除")
+            .with_label("清除筛选")
             .with_kind(ButtonKind::Ghost)
-            .with_size(Size::new(56, theme::CONTROL_HEIGHT))
+            .with_size(Size::new(80, theme::CONTROL_HEIGHT))
             .build();
         reset.hide();
         toolbar.add(
@@ -106,6 +107,18 @@ impl UsageView {
             page.from_dip(4),
         );
 
+        let active_filters = StaticText::builder(&page)
+            .with_style(StaticTextStyle::EllipsizeEnd)
+            .build();
+        active_filters.set_foreground_color(t.ink_secondary);
+        active_filters.set_min_size(Size::new(0, -1));
+        active_filters.hide();
+        column.add(
+            &active_filters,
+            0,
+            SizerFlag::Expand | SizerFlag::Bottom,
+            page.from_dip(8),
+        );
         let metrics = Panel::builder(&page).build();
         paint_surface(metrics, theme::SURFACE_RADIUS);
         let numbers = BoxSizer::builder(Orientation::Horizontal).build();
@@ -226,6 +239,7 @@ impl UsageView {
             chart,
             dimension,
             breakdown,
+            active_filters,
             detail,
             distribution,
             detail_only: Default::default(),
@@ -266,6 +280,13 @@ impl UsageView {
         ));
         self.page.layout();
     }
+    pub fn show_summary_range(&self, days: i64) {
+        for (button, period) in self.periods.iter().zip(PERIOD_DAYS) {
+            button.set_selected(days == period);
+        }
+        self.client.set_selection(0);
+        self.update_filter_label("", "");
+    }
     pub fn update_filter_label(&self, model: &str, channel: &str) {
         let n = usize::from(!model.is_empty()) + usize::from(!channel.is_empty());
         self.filters.set_label(&if n > 0 {
@@ -274,15 +295,19 @@ impl UsageView {
             "模型 / 渠道".into()
         });
         self.filters.set_selected(n > 0);
-        self.filters.set_tooltip(&format!(
-            "模型：{}\n渠道：{}",
+        let scope = format!(
+            "模型：{}  ·  渠道：{}",
             if model.is_empty() { "全部" } else { model },
             if channel.is_empty() {
                 "全部"
             } else {
                 channel
             }
-        ));
+        );
+        self.filters.set_tooltip(&scope);
+        self.active_filters.set_label(&scope);
+        self.active_filters.set_tooltip(&scope);
+        self.active_filters.show(n > 0);
         self.reset
             .show(n > 0 || self.client.get_selection().unwrap_or(0) > 0);
         self.adapt();

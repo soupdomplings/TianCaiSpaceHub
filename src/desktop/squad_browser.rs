@@ -76,11 +76,13 @@ impl Squad {
     }
     pub async fn profile(&self) -> Result<Value> {
         let _write = WRITE_GATE.lock().await;
-        if self.session()?.is_none() {
+        let Some(session) = self.session()? else {
             return Ok(json!({"signedIn":false}));
-        }
+        };
         match self.authenticated(Method::GET, "/auth/me", &[], None).await {
-            Ok(user) => Ok(json!({"signedIn":true,"user":user,"money":self.display_money().await})),
+            Ok(user) => Ok(
+                json!({"signedIn":true,"user":user,"accountGeneration":session.generation,"money":self.display_money().await}),
+            ),
             Err(error)
                 if error
                     .downcast_ref::<super::squad::Rejection>()
@@ -185,7 +187,7 @@ impl Squad {
             generation: String::new(),
             user_id: 0,
         };
-        let _guard = SESSION_GATE.lock().await;
+        let _guard = SESSION_GATE.write().await;
         let user = self.accept_session(&mut session).await?;
         Ok(json!({"state":"ready","user":user}))
     }

@@ -27,15 +27,16 @@ use wxdragon::{prelude::*, timer::Timer};
 mod deb;
 mod transfer;
 use super::controls::{Button, ButtonKind};
+use super::download::format_download_bytes;
 use super::text::GuiText;
 use super::{
     FrameTimerStore, GuiMessage, GuiTimers, PROJECT_HOME_URL, apply_outbound_blocking_proxy,
     feedback, show_error, show_info, theme,
 };
-use transfer::{DownloadProgress, download_update};
+use transfer::{DownloadError, DownloadProgress, download_update};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
+const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -101,7 +102,7 @@ struct UpdateAsset {
     kind: String,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct UpdateDownload {
     url: String,
     sha256: String,
@@ -138,6 +139,7 @@ enum Transfer {
     #[default]
     Idle,
     Downloading(Arc<DownloadProgress>),
+    Retry(UpdateDownload),
     Ready(DownloadedUpdate),
 }
 
@@ -166,7 +168,7 @@ struct UpdateBar {
     panel: Panel,
     status: StaticText,
     cancel: Button,
-    install: Button,
+    action: Button,
 }
 
 impl UpdateBar {
@@ -195,13 +197,17 @@ impl UpdateBar {
             panel,
             status,
             cancel,
-            install,
+            action: install,
         }
     }
 
-    fn display(&self, message: &str, ready: bool) {
+    fn display(&self, message: &str, dismiss: &str, action: Option<&str>) {
         self.status.set_label(message);
-        self.install.show(ready);
+        self.cancel.set_label(dismiss);
+        if let Some(label) = action {
+            self.action.set_label(label);
+        }
+        self.action.show(action.is_some());
         self.panel.show(true);
         self.root.layout();
         self.panel.layout();
@@ -260,9 +266,9 @@ impl Updater {
                 }
             });
             let weak = Rc::downgrade(&state);
-            state.bar.install.on_click(move |_| {
+            state.bar.action.on_click(move |_| {
                 if let Some(state) = weak.upgrade() {
-                    Self(state).install();
+                    Self(state).retry_or_install();
                 }
             });
             let timer = Timer::new(&frame);
@@ -319,9 +325,13 @@ impl Updater {
         fetch: impl FnOnce(GuiText) -> Result<Availability, String> + Send + 'static,
     ) {
         let state = &self.0;
-        if state.quitting.load(Ordering::SeqCst)
-            || !matches!(*state.transfer.borrow(), Transfer::Idle)
-        {
+        if state.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        if manual && matches!(*state.transfer.borrow(), Transfer::Retry(_)) {
+            self.cancel();
+        }
+        if !matches!(*state.transfer.borrow(), Transfer::Idle) {
             return;
         }
         match state.activity.get() {
@@ -446,7 +456,9 @@ impl Updater {
             .transfer
             .replace(Transfer::Downloading(progress.clone()));
         state.activity.set(Activity::Idle);
-        state.bar.display(text.update_download_preparing(), false);
+        state
+            .bar
+            .display(text.update_download_preparing(), text.cancel(), None);
         if let Some(timer) = state.timer.borrow().as_ref() {
             timer.start(180, false);
         }
@@ -487,6 +499,7 @@ impl Updater {
                     text.update_download_progress(
                         &format_download_bytes(bytes),
                         &format_download_bytes(progress.total),
+                        progress.resumed.load(Ordering::Relaxed),
                     )
                 };
                 state.bar.status.set_label(&label);
@@ -494,9 +507,23 @@ impl Updater {
             Some(Ok(file)) => {
                 self.stop_timer();
                 state.transfer.replace(Transfer::Ready(file));
-                state.bar.display(text.update_ready(), true);
+                state.bar.display(
+                    text.update_ready(),
+                    text.cancel(),
+                    Some(text.update_install(cfg!(target_os = "windows"))),
+                );
             }
-            Some(Err(error)) => {
+            Some(Err(DownloadError::Retry(download, saved))) => {
+                self.stop_timer();
+                state.transfer.replace(Transfer::Retry(download));
+                let saved = (saved > 0).then(|| format_download_bytes(saved));
+                state.bar.display(
+                    &text.update_interrupted(saved.as_deref()),
+                    text.close(),
+                    Some(text.update_retry()),
+                );
+            }
+            Some(Err(DownloadError::Failed(error))) => {
                 self.cancel();
                 show_error(&state.frame, &error);
             }
@@ -520,9 +547,17 @@ impl Updater {
         self.0.bar.hide();
     }
 
-    fn install(&self) {
+    fn retry_or_install(&self) {
         let state = &self.0;
         if state.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let retry = match &*state.transfer.borrow() {
+            Transfer::Retry(download) => Some(download.clone()),
+            _ => None,
+        };
+        if let Some(download) = retry {
+            self.download(download);
             return;
         }
         let Some(file) = state.transfer.borrow_mut().take_ready() else {
@@ -761,19 +796,6 @@ fn compact_update_notes(notes: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     truncate_for_dialog(&compact, MAX_CHARS)
-}
-
-fn format_download_bytes(bytes: u64) -> String {
-    const MIB: f64 = 1024.0 * 1024.0;
-    const KIB: f64 = 1024.0;
-    let bytes_f = bytes as f64;
-    if bytes_f >= MIB {
-        format!("{:.1} MB", bytes_f / MIB)
-    } else if bytes_f >= KIB {
-        format!("{:.0} KB", bytes_f / KIB)
-    } else {
-        format!("{bytes} B")
-    }
 }
 
 fn launch_verified_update(text: GuiText, update: DownloadedUpdate) -> Result<(), String> {

@@ -1,14 +1,6 @@
 use super::*;
-use crate::gui::text::GuiLocale;
 
 const PRESETS: [&str; 2] = ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"];
-
-fn tr(text: GuiText, zh: &'static str, en: &'static str) -> &'static str {
-    match text.locale {
-        GuiLocale::ZhCn => zh,
-        GuiLocale::EnUs => en,
-    }
-}
 
 #[derive(Default, PartialEq)]
 struct Candidates {
@@ -66,36 +58,33 @@ pub(super) struct Picker {
 
 impl Picker {
     pub(super) fn new(parent: &Panel, section: &BoxSizer, text: GuiText) -> Self {
-        let row = BoxSizer::builder(Orientation::Horizontal).build();
-        let label = StaticText::builder(parent)
-            .with_label(tr(text, "默认生图模型", "Default image model"))
-            .build();
+        let row = entry(parent, section, 58);
+        let help = tr(
+            text,
+            "下次通过 Hub 生图或改图时生效，聊天模型不变。\n独立生图需启用提供该模型和 Images 接口的渠道。\n使用托管工具时，由当前聊天渠道出图。",
+            "Applies to the next image request through Hub. Your chat model stays the same. Standalone image requests need an enabled channel offering the model and the Images API. Hosted tools use the current chat channel.",
+        );
+        setting_name(
+            parent,
+            &row,
+            text,
+            tr(text, "默认生图模型", "Default image model"),
+            help,
+        );
+        effect(
+            parent,
+            &row,
+            tr(text, "下次生图时生效", "Next image request"),
+        );
         let choice = Choice::builder(parent)
-            .with_size(Size::new(260, 34))
+            .with_size(Size::new(230, 36))
             .with_choices(vec![
                 tr(text, "沿用客户端默认", "Use client default").into(),
             ])
             .with_selection(0)
             .build();
         choice.enable(false);
-        row.add(
-            &label,
-            0,
-            SizerFlag::AlignCenterVertical | SizerFlag::Right,
-            parent.from_dip(10),
-        );
         row.add(&choice, 0, SizerFlag::AlignCenterVertical, 0);
-        let margin = SizerFlag::Left | SizerFlag::Right | SizerFlag::Top;
-        section.add_sizer(&row, 0, margin, parent.from_dip(10));
-        let help = tr(
-            text,
-            "下次通过 Hub 生图或改图时生效，聊天模型不变。独立生图需启用提供该模型和 Images 接口的渠道；使用托管工具时，由当前聊天渠道出图。",
-            "Applies to the next image request through Hub. Your chat model stays the same. Standalone image requests need an enabled channel offering the model and the Images API. Hosted tools use the current chat channel.",
-        );
-        let hint = StaticText::builder(parent).with_label(help).build();
-        hint.set_foreground_color(theme::theme().ink_muted);
-        hint.wrap(parent.from_dip(580));
-        section.add(&hint, 0, margin | SizerFlag::Expand, parent.from_dip(8));
         Self {
             choice,
             text,

@@ -6,6 +6,253 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),vm=r
 const {spawnSync}=require('node:child_process');
 const {Plan,run,hash,archiveRead,archiveWrite,axValid}=require('../assets/codex-repair/hub-repair.cjs');
 const adapter=vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../assets/codex-repair/renderer-adapter.js'),'utf8'));
+// Minifier-independent fixture: real subscription, memo reuse and return value,
+// with no host, browser, account or installation access.
+const browserFixture=[
+  'function browser(opt){let args,input,why,m=slots,{enabled:on,hostId:host}=opt,active=void 0===on||on;',
+  'm[0]==null?(args={name:"browser.in-app"},m[0]=args):args=m[0];',
+  'let{isCapable:pane,isLoading:busy}=ui.read(ui.cap,args),gate=flags.read("410262010");',
+  'm[1]!==active||m[2]!==host?(input={enabled:active,featureName:"browser_use",hostId:host},m[1]=active,m[2]=host,m[3]=input):input=m[3];',
+  'let feature=config.read(input),user=auth.read(host);m[4]=user;',
+  'let policy=ui.read(ui.policy,user),wsl=env.value(env.runCodexInWsl),current=env.host(host),use=feature.enabled&&!feature.isLoading,loading=busy||feature.isLoading,pending=policy.pending,permit=policy.allowed;',
+  'm[9]!==gate||m[10]!==pane||m[11]!==use||m[12]!==loading||m[13]!==pending||m[14]!==permit||m[15]!==wsl?',
+  '(why=function({areRequirementsPending:a,isBrowserAgentGateEnabled:b,isBrowserAndComputerUseAllowed:c,isBrowserEnabled:d,isBrowserUseEnabled:e,isLoading:f,runCodexInWsl:g}){return a||f?"loading":!c?"config-requirement-disabled":!d?"browser-pane-disabled":!b?"statsig-disabled":!e?"config-requirement-disabled":g?"wsl-disabled":"available"}',
+  '({areRequirementsPending:pending,isBrowserAgentGateEnabled:gate,isBrowserAndComputerUseAllowed:permit,isBrowserEnabled:pane,isBrowserUseEnabled:use,isLoading:loading,runCodexInWsl:wsl}),',
+  'm[9]=gate,m[10]=pane,m[11]=use,m[12]=loading,m[13]=pending,m[14]=permit,m[15]=wsl,m[16]=why):why=m[16];',
+  'let reason=why,allowed="available"===reason,available="available"===reason,waiting="loading"===reason;return {allowed,available,waiting,reason}}',
+].join('');
+const readRuntime=()=> {
+  const context={};
+  context.window=context;
+  const load=name=>vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../assets/codex-repair/renderer-'+name+'.js'),'utf8'),context);
+  return {context,observe:load('observe'),status:load('status'),install:load('evidence')};
+};
+test('recheck distinguishes lazy, unmatched and native controls without editing sources',()=>{
+  const {observe,status,context}=readRuntime();
+  assert.equal(status().sourceObserved.power,false);
+  const partial='"data-model-picker-power-slider":"",children:panel';
+  observe(partial,{},{});
+  assert.equal(status().sourceObserved.power,true);
+  assert.equal(status().nativeControls.power,false);
+  const slider='"data-keyboard-focused":f,'+partial+';widget.Thumb,{foo:"data-model-picker-power-slider-max-burst":true}';
+  observe(slider+slider,{},{});
+  assert.equal(status().nativeControls.power,false);
+  observe(slider,{},{});
+  observe('/* no controls */',{},{historyResumeSeen:true,historyRetrySeen:true});
+  const now=status();
+  assert.equal(now.nativeControls.power,true);
+  assert.equal(now.modelControlsSource.power,false);
+  assert.ok(now.sourceObserved.historyResume&&now.sourceObserved.historyRetry);
+  assert.equal(now.historyRetryAdapted,false);
+  assert.equal(context.__CODEXHUB_MODEL_CONTROLS_SOURCE__,undefined);
+});
+test('status reads current browser facts without querying experiments or leaking page data',()=>{
+  const {observe,status,context}=readRuntime();
+  const source=adapter(browserFixture);
+  observe(browserFixture,source,{});
+  assert.equal(status().sourceObserved.inAppBrowser,true);
+  assert.equal(status().inAppBrowser,null);
+  const state=context.__CODEXHUB_ENHANCED_MODE__={installed:true,applied:true,version:30,
+    get client(){throw Error('no Statsig calls during refresh');},inAppBrowser:{reason:'loading',privateData:'not-for-report'}};
+  context.__CODEXHUB_MODEL_CONTROLS_SOURCE__={inAppBrowserUi:true};
+  const initial=status();
+  assert.equal(initial.inAppBrowserAdapted,true);
+  assert.equal(initial.inAppBrowser.reason,'loading');
+  assert.ok(!JSON.stringify(initial).includes('not-for-report'));
+  state.inAppBrowser={...state.inAppBrowser,available:true,reason:'available'};
+  assert.equal(status().inAppBrowser.available,true);
+  assert.equal(initial.inAppBrowser.available,null);
+  assert.equal(initial.inAppBrowser.nativeGate,null);
+  state.inAppBrowser.reason='unrecognized';
+  assert.equal(status().inAppBrowser,null);
+});
+
+function activityFixture() {
+  const {context,install,status}=readRuntime();
+  context.location={protocol:'app:',origin:'app://-'};
+  const state=context.__CODEXHUB_ENHANCED_MODE__={};
+  install(state,'launch-a');
+  const source=vm.runInNewContext('window',context);
+  const send=(data,event={})=>state.observeActivity({
+    source,origin:context.location.origin,data:{hostId:'local',...data},...event
+  });
+  const evidence=()=>status().runtimeEvidence;
+  return {context,state,install,send,evidence};
+}
+
+test('only successful local tool notifications count, scoped to this launch and account',()=>{
+  const {send,state,evidence,install}=activityFixture();
+  const surface={kind:'browserUse',backend:'iab',browserId:'private-id',
+    history:{provider:'iab',browser_id:'private-id'},
+    get screenshot(){throw Error('must not inspect screenshot or URL');}};
+  const item={type:'mcpToolCall',status:'completed',server:'cua_repl',tool:'js',
+    get arguments(){throw Error('must not inspect inputs');},
+    result:{_meta:{'codex/toolSurface':surface},get content(){throw Error('must not read tool output');}}};
+  const ok={type:'mcp-notification',method:'item/completed',params:{item}};
+  for(const ignore of [{type:'mcp-response'},{hostId:'remote'},{method:'item/started'},
+    {method:'thread/resumed'},{receivedAtMs:1},{params:{item,completedAtMs:1}}])send({...ok,...ignore});
+  send(ok,{source:{}});
+  send(ok,{origin:'https://example.invalid'});
+  for(const [object,key,value] of [[item,'error',{}],[item,'status','failed'],[item,'server','other'],
+    [item,'tool','list'],[item.result,'isError',true],[surface.history,'browser_id','other'],
+    [surface,'kind','unknown'],[surface,'backend','chrome']]){
+    const old=object[key];object[key]=value;send(ok);object[key]=old;
+  }
+  assert.equal(evidence().inAppBrowserUsed,false);
+  assert.equal(evidence().externalBrowserUsed,false);
+  send(ok);
+  install(state,'launch-a');
+  assert.equal(evidence().inAppBrowserUsed,true);
+  assert.equal(evidence().externalBrowserUsed,false);
+  install(state,'launch-b');
+  assert.equal(evidence().inAppBrowserUsed,false);
+  surface.history.provider='edge';surface.backend='chrome';
+  send(ok);
+  assert.equal(evidence().externalBrowserUsed,true);
+  assert.equal(evidence().inAppBrowserUsed,false);
+  surface.kind='computerUse';
+  send(ok);
+  assert.equal(evidence().computerUsed,true);
+  assert.ok(!JSON.stringify(state).includes('private-id'));
+  send({type:'mcp-notification',method:'account/updated'});
+  assert.equal(evidence().externalBrowserUsed,false);
+  assert.equal(evidence().computerUsed,false);
+});
+
+test('the client distinguishes directory responses, install success and goal updates',()=>{
+  const {send,evidence}=activityFixture();
+  const result={marketplaces:[],get privateData(){throw Error('private data');}};
+  const reply={type:'mcp-response',requestMethod:'plugin/list',message:{result}};
+  send(reply);
+  assert.ok(evidence().catalogReceived);
+  send({...reply,requestMethod:'plugin/install',message:{error:{},result}});
+  assert.equal(evidence().pluginInstallSucceeded,false);
+  send({...reply,requestMethod:'plugin/install',message:{result:{}}});
+  send({type:'mcp-notification',method:'thread/goal/updated',params:{goal:{}}});
+  assert.ok(evidence().goalUpdated&&evidence().pluginInstallSucceeded);
+  send({type:'codex-app-server-connection-changed',state:'disconnected'});
+  assert.ok(!evidence().catalogReceived&&!evidence().goalUpdated);
+});
+test('final desktop features report survives a changed gate hook and preserves arguments and receiver',()=>{
+  const {context,evidence}=activityFixture();
+  const original='function run(){return services.desktopApplication?.setFeatures({browserPane:pane,inAppBrowserUse:a.available,inAppBrowserUseAllowed:a.allowed,externalBrowserUse:b.available,externalBrowserUseAllowed:b.allowed,computerUse:c.available,other:read(),bundledPluginEligibilityReasons:{browser:a.reason,chrome:b.reason,computerUse:c.reason}})}';
+  const changed=adapter(original);
+  assert.ok(changed.featureReport);
+  assert.equal(changed.inAppBrowserUi,false);
+  assert.equal(adapter(changed.source).source,changed.source);
+  for(const unsafe of [original+original,original.replace('a.allowed','b.allowed')]){
+    assert.equal(adapter(unsafe).source,unsafe);
+  }
+  assert.equal(adapter(original,{persistentModelExperience:true}).source,original);
+  let calls=0,reads=0;
+  const desktopApplication={setFeatures(value){
+    calls++;assert.equal(this,desktopApplication);
+    assert.equal(value.other,'private-data');
+    return value;
+  }};
+  Object.assign(context,{services:{desktopApplication},read:()=>{reads++;return 'private-data';},
+    pane:true,a:{available:true,allowed:true,reason:'available'},
+    b:{available:false,allowed:false,reason:'statsig-disabled'},c:{reason:'private-reason'}});
+  const run=vm.runInNewContext(changed.source+';run',context);
+  assert.equal(run().inAppBrowserUse,true);
+  const before=evidence();
+  assert.equal(before.inAppBrowserAvailable,true);
+  assert.equal(before.externalBrowserAllowed,false);
+  assert.equal(before.externalBrowserReason,'statsig-disabled');
+  assert.equal(before.computerAvailable,null);
+  assert.equal(before.computerReason,null);
+  assert.ok(!JSON.stringify(before).includes('private-'));
+  Object.assign(context.a,{available:false,allowed:false,reason:'config-requirement-disabled'});
+  assert.equal(run().inAppBrowserUse,false);
+  assert.equal(evidence().inAppBrowserReason,'config-requirement-disabled');
+  assert.equal(calls,2);assert.equal(reads,2);
+});
+
+test('manual browser navigation is distinct from an Agent-initiated page load',()=>{
+  const {context,evidence}=activityFixture();
+  const raw='function on(msg){switch(msg.type){case"browser-sidebar-page-loaded":{count(ev.CODEX_IN_APP_BROWSER_COUNTER_PAGE_LOADED);let n=function({agentInitiated:a,url:u},r,s){return a}(msg,x,y);return n}}}';
+  const changed=adapter(raw);
+  assert.ok(changed.pageReport);
+  assert.equal(adapter(raw+raw).source,raw+raw);
+  assert.equal(adapter(changed.source).source,changed.source);
+  Object.assign(context,{count(){},ev:{},x:0,y:0});
+  const on=vm.runInNewContext(changed.source+';on',context);
+  const msg={type:'browser-sidebar-page-loaded',agentInitiated:false};
+  assert.equal(on(msg),false);
+  assert.equal(evidence().agentPageLoaded,false);
+  assert.equal(on({...msg,agentInitiated:true}),true);
+  assert.equal(evidence().agentPageLoaded,true);
+  assert.equal(evidence().inAppBrowserUsed,false);
+});
+
+test('a visible shared sidebar destination needs the plugins action, not the translated label',()=>{
+  const {context,status,observe}=readRuntime();
+  let hidden=false, opacity=true;
+  const link={closest:()=>hidden,checkVisibility:()=>opacity,
+    getBoundingClientRect:()=>({width:90,height:20,left:1,top:2,right:91,bottom:22}),
+    get textContent(){throw Error('must not inspect labels');}};
+  Object.assign(context,{innerWidth:100,innerHeight:100,document:{
+    querySelectorAll:selector=>selector.includes('builtin:skills')?[link]:[]
+  }});
+  observe('"sidebarElectron.skillsRouteNavLink"',{},{});
+  assert.equal(status().runtimeEvidence.pluginSidebarVisible,false);
+  observe('({browserHref:"/plugins",icon:icon,onSelect:()=>open(ids.CODEX_PLUGIN_DIRECTORY_ENTRYPOINT_SIDEBAR)})',
+    {},{historyRetryNative:true});
+  assert.equal(status().runtimeEvidence.pluginSidebarVisible,true);
+  assert.equal(status().nativeControls.historyRetry,true);
+  assert.equal(status().historyRetryAdapted,false);
+  hidden=true;
+  assert.equal(status().runtimeEvidence.pluginSidebarVisible,false);
+  hidden=false;opacity=false;
+  assert.equal(status().runtimeEvidence.pluginSidebarVisible,false);
+});
+
+test('the managed in-app browser follows refresh, host, native policy and loading independently of Fast',()=>{
+  const edited=adapter(browserFixture);
+  assert.ok(edited.browserUi);
+  assert.equal(edited.externalBrowserUi,false);
+  const s={isCapable:true,isLoading:false,allowed:true,enabled:true,native:false},mode={modelControlsEnabled:false};
+  let reads=0;
+  const run=vm.runInNewContext(edited.source+';browser',{
+    slots:[],globalThis:{__CODEXHUB_ENHANCED_MODE__:mode},
+    ui:{read:()=>s},auth:{read:()=>null},env:{value:()=>s.wsl,host:id=>id},
+    flags:{read:id=>{assert.equal(id,'410262010');reads++;return s.native;}},
+    config:{read:input=>{assert.equal(input.featureName,'browser_use');return s;}}
+  });
+  const check=(patch,expected,hostId='local')=>{
+    Object.assign(s,patch);
+    const result=run({hostId});
+    assert.equal(result.reason,expected);
+    assert.equal(result.available,expected==='available');
+    assert.equal(result.allowed,result.available);
+    if(hostId==='local')assert.equal(mode.inAppBrowser.reason,expected);
+  };
+  check({},'statsig-disabled');
+  mode.browserCompatibilityEnabled=true;
+  check({},'available');
+  assert.equal(mode.inAppBrowser.adapted,true);
+  check({},'statsig-disabled','remote');
+  assert.equal(mode.inAppBrowser.reason,'available');
+  check({pending:true},'loading');
+  check({pending:false,allowed:false},'config-requirement-disabled');
+  check({allowed:true,enabled:false},'config-requirement-disabled');
+  check({enabled:true,isCapable:false},'browser-pane-disabled');
+  check({isCapable:true,isLoading:true},'loading');
+  check({isLoading:false,wsl:true},'wsl-disabled');
+  check({wsl:false,native:true},'available');
+  assert.equal(mode.inAppBrowser.adapted,false);
+  check({native:false},'available');
+  assert.equal(mode.inAppBrowser.adapted,true);
+  assert.equal(reads,11);
+});
+test('browser adapter ignores ambiguous, mismatched and persistent inputs and is idempotent',()=>{
+  for(const input of [browserFixture+browserFixture,browserFixture.replace('isBrowserAgentGateEnabled:gate','isBrowserAgentGateEnabled:other'),browserFixture.replace('hostId:host},m','hostId:other},m')]){
+    assert.equal(adapter(input).source,input);
+  }
+  assert.equal(adapter(browserFixture,{persistentModelExperience:true,modelExperienceOnly:true}).source,browserFixture);
+  const once=adapter(browserFixture).source;
+  assert.equal(adapter(once).source,once);
+});
 const nativeUi='function hook(e){let args,access,result,memo=(0,react.c)(10),root=(0,state.host)(hostKey),host=e?.hostId??root,auth=(0,authNs.read)(host),allowed=auth?.authMethod==="chatgpt"||auth?.authMethod==="personalAccessToken"||auth?.authMethod==="amazonBedrock",method=auth?.authMethod??null;memo[0]!==host||memo[1]!==method?(args={authMethod:method,hostId:host},memo[0]=host,memo[1]=method,memo[2]=args):args=memo[2];let{data:requirements,isPending:pending}=(0,queryNs.read)(queryNs.key,args),loading=!!auth?.isLoading||allowed&&pending;memo[3]!==requirements||memo[4]!==loading||memo[5]!==allowed?(access=allowed&&!loading&&null!=requirements?(0,converter.convert)(requirements):null,memo[3]=requirements,memo[4]=loading,memo[5]=allowed,memo[6]=access):access=memo[6];let value=access;return memo[7]!==loading||memo[8]!==value?(result={serviceTierAccess:value,isLoading:loading},memo[7]=loading,memo[8]=value,memo[9]=result):result=memo[9],result}';
 const nativeRequest='const request=async function(scope,host){let method=await (0,authNs.read)(scope,host);if("chatgpt"!==method&&"personalAccessToken"!==method&&"amazonBedrock"!==method)return null;let requirements=await (0,queryNs.read)(scope,host,{priority:"critical"});return scope.query.setData(queryNs.key,{authMethod:method,hostId:host},requirements),(0,converter.convert)(requirements)};';
 const nativeUltra='const query=({authMethod:auth,enabledReasoningEfforts:efforts,hostId:host,includeUltraReasoningEffort:include=!0},{get:getter,queryClient:cache,scope:scope})=>{let config=getter(configNs.key,host),custom=(0,provider.isCustom)(config),gate=include&&getter(configNs.JW,"1186680773");return{queryKey:[host],queryFn:()=>client.sendRequest("model/list",{includeHidden:!0}),select:({data:models})=>selectModels({includeUltraReasoningEffort:gate,isCustomModelProvider:custom,models,enabledReasoningEfforts:efforts})}};';

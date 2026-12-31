@@ -1,5 +1,5 @@
 //! The real checkout draft lives in the page. This component never sends requests.
-use super::super::controls::{Choice, paint_surface};
+use super::super::controls::{Choice, paint_surface, paint_surface_with_border};
 use super::*;
 use crate::desktop::{squad_money::Money, squad_quote};
 use serde_json::json;
@@ -15,15 +15,14 @@ pub(crate) struct Purchase {
     plan_row: Panel,
     amount: TextCtrl,
     method: Choice,
-    plan: Choice,
+    plan: Rc<Cell<usize>>,
     preview: StaticText,
     breakdown: StaticText,
     offer: StaticText,
     content: ScrolledWindow,
     columns: GridSizer,
     plan_grid: GridSizer,
-    plan_cards: Rc<RefCell<Vec<Panel>>>,
-    plan_buttons: Rc<RefCell<Vec<Button>>>,
+    plan_cards: Rc<RefCell<Vec<(Panel, RadioButton)>>>,
     presets: Vec<(i32, Button)>,
     info: Rc<RefCell<Value>>,
     kind: Rc<Cell<bool>>,
@@ -112,8 +111,6 @@ impl Purchase {
         let plan_row = Panel::builder(&input).build();
         plan_row.set_background_color(theme::theme().bg_card);
         let plans_col = BoxSizer::builder(Orientation::Vertical).build();
-        let plan = Choice::builder(&plan_row).build();
-        plan.hide();
         let plan_grid = GridSizer::builder(0, 1)
             .with_hgap(panel.from_dip(10))
             .with_vgap(panel.from_dip(10))
@@ -136,7 +133,9 @@ impl Purchase {
             SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
             panel.from_dip(16),
         );
-        let method_row = BoxSizer::builder(Orientation::Horizontal).build();
+        let method_row = WrapSizer::builder(Orientation::Horizontal)
+            .with_flags(WrapSizerFlag::RemoveLeadingSpaces)
+            .build();
         let label = StaticText::builder(&input).with_label("支付方式").build();
         label.set_foreground_color(theme::theme().ink_secondary);
         label.set_background_color(theme::theme().bg_card);
@@ -146,14 +145,12 @@ impl Purchase {
             SizerFlag::AlignCenterVertical | SizerFlag::Right,
             panel.from_dip(16),
         );
-        let method = Choice::builder(&input)
-            .with_size(Size::new(142, 34))
-            .build();
+        let method = Choice::builder(&input).build();
         method_row.add(&method, 0, SizerFlag::default(), 0);
         input_col.add_sizer(
             &method_row,
             0,
-            SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
+            SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
             panel.from_dip(16),
         );
         input.set_sizer(input_col, false);
@@ -227,7 +224,7 @@ impl Purchase {
             plan_row,
             amount,
             method,
-            plan,
+            plan: Default::default(),
             preview,
             breakdown,
             offer,
@@ -235,7 +232,6 @@ impl Purchase {
             columns,
             plan_grid,
             plan_cards: Default::default(),
-            plan_buttons: Default::default(),
             presets: preset_buttons,
             info: Default::default(),
             kind: Default::default(),
@@ -247,10 +243,8 @@ impl Purchase {
             let u = ui.clone();
             b.on_click(move |_| u.select_subscription(kind));
         }
-        for c in [method, plan] {
-            let u = ui.clone();
-            c.on_selection_changed(move |_| u.update());
-        }
+        let u = ui.clone();
+        method.on_selection_changed(move |_| u.update());
         let u = ui.clone();
         amount.on_text_changed(move |_| u.update());
         let u = ui.clone();
@@ -280,30 +274,25 @@ impl Purchase {
             let old_plan = self
                 .plans
                 .borrow()
-                .get(self.plan.get_selection().unwrap_or(0) as usize)
+                .get(self.plan.get())
                 .map(|p| p["id"].clone());
             self.method.clear();
-            self.plan.clear();
+            let mut width = self.method.from_dip(100);
             for (key, m) in &methods {
-                self.method
-                    .append(m["display_name"].as_str().unwrap_or(match key.as_str() {
-                        "alipay" | "alipay_direct" => "支付宝",
-                        "wxpay" | "wxpay_direct" => "微信支付",
-                        "stripe" => "银行卡",
-                        _ => key,
-                    }));
+                let label = m["display_name"].as_str().unwrap_or(match key.as_str() {
+                    "alipay" | "alipay_direct" => "支付宝",
+                    "wxpay" | "wxpay_direct" => "微信支付",
+                    "stripe" => "银行卡",
+                    _ => key,
+                });
+                self.method.append(label);
+                width =
+                    width.max(self.method.get_text_extent(label).width + self.method.from_dip(44));
             }
-            for p in &plans {
-                self.plan.append(&format!(
-                    "{} · {} · {} 天",
-                    p["name"].as_str().unwrap_or("订阅"),
-                    Money::checkout(info).usd(&p["price"]),
-                    p["validity_days"]
-                        .as_i64()
-                        .map(|n| n.to_string())
-                        .unwrap_or("—".into())
-                ));
-            }
+            self.method.set_min_size(Size::new(
+                width.min(self.method.from_dip(232)),
+                self.method.from_dip(theme::CONTROL_HEIGHT),
+            ));
             if !methods.is_empty() {
                 self.method.set_selection(
                     methods
@@ -312,14 +301,12 @@ impl Purchase {
                         .unwrap_or(0) as u32,
                 );
             }
-            if !plans.is_empty() {
-                self.plan.set_selection(
-                    plans
-                        .iter()
-                        .position(|p| Some(&p["id"]) == old_plan.as_ref())
-                        .unwrap_or(0) as u32,
-                );
-            }
+            self.plan.set(
+                plans
+                    .iter()
+                    .position(|p| Some(&p["id"]) == old_plan.as_ref())
+                    .unwrap_or(0),
+            );
             self.methods.replace(methods);
             self.plans.replace(plans);
             self.rebuild_plans();
@@ -337,7 +324,7 @@ impl Purchase {
             .get(self.method.get_selection().unwrap_or(0) as usize)
             .ok_or("当前没有可用的人民币支付方式")?;
         let plans = self.plans.borrow();
-        let plan = plans.get(self.plan.get_selection().unwrap_or(0) as usize);
+        let plan = plans.get(self.plan.get());
         checkout_body(
             &info,
             key,
@@ -362,31 +349,60 @@ impl Purchase {
     pub fn info(&self) -> Value {
         self.info.borrow().clone()
     }
+    fn select_plan(&self, index: usize) {
+        if !self.available.get() || index >= self.plans.borrow().len() {
+            return;
+        }
+        if self.plan.replace(index) != index {
+            self.update();
+        }
+        self.plan_cards.borrow()[index].1.set_focus();
+    }
+    fn bind_plan_hit(&self, widget: &impl WindowEvents, index: usize) {
+        let u = self.clone();
+        widget.on_mouse_left_up(move |event| {
+            u.select_plan(index);
+            event.skip(false);
+        });
+    }
     fn rebuild_plans(&self) {
-        for card in self.plan_cards.borrow_mut().drain(..) {
+        for (card, _) in self.plan_cards.borrow_mut().drain(..) {
             card.destroy();
         }
-        self.plan_buttons.borrow_mut().clear();
         for (i, p) in self.plans.borrow().iter().enumerate() {
             let card = Panel::builder(&self.plan_row).build();
-            paint_surface(card, 8);
             card.set_min_size(Size::new(0, -1));
             let col = BoxSizer::builder(Orientation::Vertical).build();
-            let button = Button::builder(&card)
-                .with_label(p["name"].as_str().unwrap_or("订阅方案"))
-                .with_kind(ButtonKind::Segment)
-                .with_size(Size::new(180, 34))
+            let name = p["name"].as_str().unwrap_or("订阅方案");
+            let radio = RadioButton::builder(&card)
+                .with_label(name)
+                .first_in_group()
                 .build();
-            button.set_name(&format!("squad-subscription-plan-{i}"));
-            button.set_min_size(Size::new(0, self.panel.from_dip(34)));
-            button.set_tooltip(p["name"].as_str().unwrap_or("订阅方案"));
+            paint_surface_with_border(card, 8, move || {
+                radio.get_value().then_some(theme::theme().accent)
+            });
+            radio.set_name(name);
+            radio.set_min_size(Size::new(0, self.panel.from_dip(34)));
+            radio.set_background_color(theme::theme().bg_card);
+            radio.set_foreground_color(theme::theme().ink_primary);
+            radio.set_tooltip(name);
+            self.bind_plan_hit(&card, i);
             let u = self.clone();
-            button.on_click(move |_| {
-                u.plan.set_selection(i as u32);
-                u.update();
+            radio.on_selected(move |_| u.select_plan(i));
+            // Each radio lives in its own card. Keep arrow navigation across cards.
+            let u = self.clone();
+            radio.on_key_down(move |event| {
+                if let WindowEventData::Keyboard(ref key) = event {
+                    let count = u.plans.borrow().len();
+                    match key.get_key_code() {
+                        Some(314 | 315) if count > 0 => u.select_plan((i + count - 1) % count),
+                        Some(316 | 317) if count > 0 => u.select_plan((i + 1) % count),
+                        _ => event.skip(true),
+                    }
+                }
             });
             col.add(
-                &button,
+                &radio,
                 0,
                 SizerFlag::Expand | SizerFlag::All,
                 card.from_dip(8),
@@ -399,6 +415,7 @@ impl Purchase {
             cost.set_foreground_color(theme::theme().ink_primary);
             cost.set_background_color(theme::theme().bg_card);
             cost.set_font(&theme::font(theme::TextRole::Title));
+            self.bind_plan_hit(&cost, i);
             col.add(
                 &cost,
                 0,
@@ -411,6 +428,7 @@ impl Purchase {
                     .build();
                 duration.set_foreground_color(theme::theme().ink_secondary);
                 duration.set_background_color(theme::theme().bg_card);
+                self.bind_plan_hit(&duration, i);
                 col.add(
                     &duration,
                     0,
@@ -426,6 +444,7 @@ impl Purchase {
             quota.set_min_size(Size::new(0, -1));
             quota.set_foreground_color(theme::theme().ink_secondary);
             quota.set_background_color(theme::theme().bg_card);
+            self.bind_plan_hit(&quota, i);
             col.add(
                 &quota,
                 0,
@@ -434,8 +453,7 @@ impl Purchase {
             );
             card.set_sizer(col, false);
             self.plan_grid.add(&card, 0, SizerFlag::Expand, 0);
-            self.plan_cards.borrow_mut().push(card);
-            self.plan_buttons.borrow_mut().push(button);
+            self.plan_cards.borrow_mut().push((card, radio));
         }
     }
     fn adapt(&self) {
@@ -470,8 +488,10 @@ impl Purchase {
         } else {
             "立即充值"
         });
-        for (i, b) in self.plan_buttons.borrow().iter().enumerate() {
-            b.set_selected(self.plan.get_selection() == Some(i as u32));
+        for (i, (card, radio)) in self.plan_cards.borrow().iter().enumerate() {
+            radio.set_value(self.plan.get() == i);
+            card.enable(self.available.get());
+            card.refresh(false, None);
         }
         for (n, b) in &self.presets {
             b.set_selected(self.amount.get_value().trim().parse::<i32>().ok() == Some(*n));
@@ -498,7 +518,7 @@ impl Purchase {
         self.offer.set_label(&offers);
         self.offer.show(!subscription && !offers.is_empty());
         self.method.enable(self.available.get());
-        self.plan.enable(self.available.get());
+        self.method.set_tooltip(&self.method.get_value());
         self.amount.enable(self.available.get());
         let result = self.draft();
         match result {
@@ -521,7 +541,7 @@ impl Purchase {
                 let item = if subscription {
                     self.plans
                         .borrow()
-                        .get(self.plan.get_selection().unwrap_or(0) as usize)
+                        .get(self.plan.get())
                         .map(|p| data::text(&p["name"]))
                         .unwrap_or_default()
                 } else {
@@ -666,6 +686,50 @@ pub(crate) fn checkout_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "isolated hidden checkout form; run with --test-threads=1"]
+    fn subscription_card_selection_updates_only_the_draft_and_survives_reordering() {
+        wxdragon::app::render_offscreen(|| {
+            theme::init(theme::ThemeMode::Light);
+            let frame = Frame::builder()
+                .with_title("hidden synthetic checkout")
+                .build();
+            let ui = Purchase::new(&frame);
+            ui.panel.set_size(visual::dip_size(&frame, 720, 480));
+            let method = "示例银行卡快捷支付";
+            let mut info = json!({
+                "methods": {"example": {"display_name":method, "currency":"CNY"}},
+                "plans":[
+                    {"id":1,"name":"示例 A","price":7,"validity_days":7},
+                    {"id":2,"name":"示例 B","price":28,"validity_days":30}
+                ]
+            });
+            ui.render(&info, true);
+            ui.select_subscription(true);
+            assert!(
+                ui.method.get_min_size().width
+                    >= ui.method.get_text_extent(method).width + ui.method.from_dip(38)
+            );
+            assert_eq!(ui.draft().unwrap()["plan_id"], 1);
+            ui.select_plan(1);
+            ui.select_plan(1);
+            assert_eq!(ui.draft().unwrap()["plan_id"], 2);
+            assert!(!ui.plan_cards.borrow()[0].1.get_value());
+            assert!(ui.plan_cards.borrow()[1].1.get_value());
+            ui.set_ready(false);
+            ui.select_plan(0);
+            assert_eq!(ui.draft().unwrap()["plan_id"], 2);
+            assert!(!ui.submit.is_enabled());
+            info["plans"].as_array_mut().unwrap().reverse();
+            ui.render(&info, true);
+            assert_eq!(ui.draft().unwrap()["plan_id"], 2);
+            assert!(ui.plan_cards.borrow()[0].1.get_value());
+            assert!(!ui.plan_cards.borrow()[1].1.get_value());
+            frame.destroy();
+        })
+        .unwrap();
+    }
     #[test]
     fn inline_checkout_preserves_server_amount_and_validates_limits() {
         let info = json!({"global_min":10,"global_max":1000,"subscription_usd_to_cny_rate":7.15});

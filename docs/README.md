@@ -1,5 +1,43 @@
 # TianCaiSpaceHub 文档总入口
 
+[V1.2.0 · 版本与交付记录](releases/v1.2.0.md) · [预测消息](customizations/codex-predictions.md) · [增强启动](customizations/codex-startup-repair.md#增强启动) · [交付与更新](customizations/desktop-and-packaging.md)
+
+[V1.1.22 · 切回会话恢复原预测](customizations/codex-predictions.md#切回会话) · [原生查询与 Hub 生成的分工](customizations/codex-predictions.md#哪些逻辑由客户端提供) · [Windows 测试交付](releases/v1.1.22.md)
+
+[V1.1.21 · 预测快捷键引导与清空草稿后恢复](customizations/codex-predictions.md#引导与草稿) · [增强启动](customizations/codex-startup-repair.md#增强启动) · [Windows 测试交付](releases/v1.1.21.md)
+
+[V1.1.20 · 修复预测消息误报不支持](customizations/codex-predictions.md) · [查看各阶段的预测状态](customizations/codex-predictions.md#怎样判断是否触发) · [Windows 测试交付](releases/v1.1.20.md)
+
+[V1.1.19 · 预测消息复用原生会话采样](customizations/codex-predictions.md) · [跟随与指定模型](dynamic-codex-models.zh-CN.md#预测模型与推理强度v1119) · [Windows 测试交付](releases/v1.1.19.md)
+
+[V1.1.18 · 天才小分队切页提速](customizations/tiancai-squad-account.md#账户与组织切页v1118) · [Windows 测试交付](releases/v1.1.18.md)
+
+[V1.1.17 · ChatGPT / Codex 显示预测消息](customizations/codex-predictions.md) · [模型与推理强度](dynamic-codex-models.zh-CN.md#预测模型与推理强度v1117) · [增强启动](customizations/codex-startup-repair.md#增强启动) · [Windows 测试交付](releases/v1.1.17.md)
+
+[V1.1.16 · 21 项界面整理与测试记录](releases/v1.1.16.md) · [共用布局](development/desktop-visual-system.md) · [客户端设置](customizations/desktop-client-adapters.md) · [增强启动摘要](customizations/codex-startup-repair.md#状态概览怎么排) · [小分队与组织工作台](customizations/tiancai-squad-account.md)
+
+[V1.1.15 · Windows 开关显示修复](releases/v1.1.15.md) · [接入设置](dynamic-codex-models.zh-CN.md) · [开关绘制与验证](development/desktop-visual-system.md)
+
+[V1.1.14 · ChatGPT / Codex 接入设置](releases/v1.1.14.md) · [设置与生效方式](dynamic-codex-models.zh-CN.md) · [桌面布局与样稿核对](development/desktop-visual-system.md)
+
+[V1.1.13 · 接入设置与按钮状态](releases/v1.1.13.md) · [ChatGPT / Codex](dynamic-codex-models.zh-CN.md) · [操作按钮](development/desktop-visual-system.md) · [天才小分队](customizations/tiancai-squad-account.md)
+
+[V1.1.12 · 模型行尾移除与按钮颜色](releases/v1.1.12.md) · [各客户端移除规则](customizations/desktop-client-adapters.md) · [厂商选择](customizations/client-channel-scope.md) · [桌面按钮规范](development/desktop-visual-system.md)
+
+[V1.1.11 · 第二轮确认的 27 项与测试交付](releases/v1.1.11.md) · [账户和组织工作台](customizations/tiancai-squad-account.md) · [提示及动效](development/desktop-visual-system.md)
+
+[V1.1.10 本地测试批次 · 20 项改动与验收路径](releases/v1.1.10.md) · [设置和帮助](development/desktop-visual-system.md) · [小分队登录与筛选](customizations/tiancai-squad-account.md)
+
+[第二轮评审说明](design/desktop-audit-supplement/README.md) · [小分队、提示、交互与代码精简图册](design/desktop-audit-supplement/index.html)（原始评审材料，独立于[第一轮](design/desktop-audit-119/README.md)）
+
+[V1.1.9 本地测试批次](releases/v1.1.9.md) · [增强启动：哪些能确认实际使用](customizations/codex-startup-repair.md#哪些能确认实际使用) · [历史会话：分页重试回报](customizations/codex-history-recovery.md#增强启动复检)
+
+[V1.1.8 本地测试批次](releases/v1.1.8.md) · [增强启动：自动复检和重新检测](customizations/codex-startup-repair.md#增强启动) · [历史会话新版适配](customizations/codex-history-recovery.md#增强启动复检)
+
+[V1.1.7 本地测试批次](releases/v1.1.7.md) · [ChatGPT 增强启动：内置浏览器与 18 项统计](customizations/codex-startup-repair.md#增强启动)
+
+[V1.1.6 本地测试批次](releases/v1.1.6.md) · [Hub 更新中断后重试](customizations/desktop-and-packaging.md#hub-正式版更新) · [客户端安装包断点续传](customizations/client-management.md#下载中断后重试)
+
 [V1.1.5 已正式发布](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.5) · [下载和校验值](releases/v1.1.5.md#正式发布) · [请求日志与运行日志分别清理](ai-gateway-request-log-detail-patch.zh-CN.md#分开管理两类日志v115) · [小分队主站网络状态圆点](customizations/tiancai-squad-account.md#主站网络状态圆点v115)
 
 [V1.1.4 本地测试批次](releases/v1.1.4.md) · [小分队主站的双入口解析](customizations/tiancai-squad-account.md#主站双入口解析v114)
@@ -195,6 +233,7 @@
 - [V1 桌面使用与验收指南](v1-desktop-guide.zh-CN.md)：新导航、运行/用量、七端模型复用、真实 Skill/MCP、账户和测试顺序。
 - [V1 实施记录](development/v1-implementation.md)：代码、接口、配置兼容、回滚、验证边界及已知限制。
 - [数据加载反馈](development/loading-feedback.md)：页内文字／按钮动态、快速完成不闪、背景刷新及减少动画边界。
+- [ChatGPT 增强启动与验证方法](customizations/codex-startup-repair.md#增强启动) · [状态概览交互稿](design/hub-desktop-preview/enhanced-start.html)（示例数据）。
 - [二开功能总表](customizations/README.md) · [变更记录](customizations/CHANGELOG.md) · [文档规范](development/documentation.md)。
 - [客户端适配](customizations/desktop-client-adapters.md) · [模型/Skill/MCP](customizations/desktop-capability-management.md) · [天才小分队账户](customizations/tiancai-squad-account.md)。
 - [Skill 广场与共用仓库](customizations/skill-marketplace.md)：真实公共仓库、固定提交完整包、使用客户端、容量和回退规则。
@@ -396,6 +435,7 @@
 
 | 文档 | 阅读定位 |
 | --- | --- |
+| [V1.1.9 桌面体验审查](design/desktop-audit-119/README.md) · [逐项评审图册](design/desktop-audit-119/index.html) | 16 个 Windows 入口与全局提示，50 张原生离屏图。可逐项决定是否修改、填写改法、复制或导出评审清单；设计建议尚未实施 |
 | [厂商模型列表：多模态开关](design/hub-desktop-preview/README.md#厂商模型列表的多模态开关) | 离线交互设计稿，含默认开启、逐行切换及重新获取。原生版本见 [V1.1.3](releases/v1.1.3.md) |
 | [厂商图标来源](provider-logo-assets.zh-CN.md) | 资源来源与维护说明 |
 | [Agent Manager 计划](agent-manager-mvp-plan.md) | 未排期设计，TreeCtrl 尚无有效验收记录，不作为已交付功能清单 |

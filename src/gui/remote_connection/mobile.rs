@@ -11,33 +11,35 @@ pub(super) struct MobilePanel {
 }
 
 impl MobilePanel {
-    pub(super) fn new(parent: &Panel, list: &BoxSizer) -> Self {
-        list.add(
-            &label(parent, "微信小程序", theme::TextRole::Body),
+    pub(super) fn new(host: &Panel) -> Self {
+        let card = Panel::builder(host).build();
+        let group = settings_group(host, card, "手机连接");
+        let row = entry(&card, &group, 58);
+        row.add(
+            &label(&card, "微信小程序", theme::TextRole::Body),
             0,
-            SizerFlag::Left | SizerFlag::Top,
-            parent.from_dip(10),
-        );
-        let hint = label(parent, "正在读取手机配对状态…", theme::TextRole::Caption);
-        list.add(
-            &hint,
+            SizerFlag::AlignCenterVertical,
             0,
-            SizerFlag::Expand | SizerFlag::All,
-            parent.from_dip(10),
         );
-        let row = BoxSizer::builder(Orientation::Horizontal).build();
-        let invite = button(parent, "配对手机", ButtonKind::Secondary);
-        let review = button(parent, "查看手机申请", ButtonKind::Secondary);
-        let revoke = button(parent, "撤销手机授权…", ButtonKind::Ghost);
+        row.add_stretch_spacer(1);
+        let invite = button(&card, "配对手机", ButtonKind::Secondary);
+        let review = button(&card, "查看手机申请", ButtonKind::Secondary);
+        let revoke = button(&card, "撤销手机授权…", ButtonKind::Ghost);
         for action in [invite, review, revoke] {
-            row.add(&action, 0, SizerFlag::Right, parent.from_dip(8));
+            row.add(
+                &action,
+                0,
+                SizerFlag::AlignCenterVertical | SizerFlag::Left,
+                card.from_dip(8),
+            );
             action.enable(false);
         }
-        list.add_sizer(
-            &row,
+        let hint = label(&card, "正在读取手机配对状态…", theme::TextRole::Caption);
+        group.add(
+            &hint,
             0,
-            SizerFlag::Left | SizerFlag::Bottom,
-            parent.from_dip(10),
+            SizerFlag::Expand | SizerFlag::Bottom,
+            card.from_dip(14),
         );
         Self {
             hint,
@@ -203,7 +205,7 @@ fn review(page: &RemotePage) {
     for (caption, kind, response) in [
         ("稍后处理", ButtonKind::Ghost, ID_CANCEL),
         ("拒绝", ButtonKind::Secondary, ID_NO),
-        ("允许配对", ButtonKind::Primary, ID_YES),
+        ("允许配对", ButtonKind::Secondary, ID_YES),
     ] {
         let action = button(&content, caption, kind);
         row.add(&action, 0, SizerFlag::Left, content.from_dip(8));
@@ -368,9 +370,8 @@ fn offline_status_controls_pairing_without_consuming_a_request() {
         theme::init(theme::ThemeMode::Light);
         let frame = Frame::builder().build();
         let host = Panel::builder(&frame).build();
-        let layout = BoxSizer::builder(Orientation::Vertical).build();
-        let mobile = MobilePanel::new(&host, &layout);
-        host.set_sizer(layout, false);
+        host.set_sizer(BoxSizer::builder(Orientation::Vertical).build(), false);
+        let mobile = MobilePanel::new(&host);
         mobile.update(&json!({"enabled":true,"mobile":{"configured":false}}), true);
         assert!(!mobile.invite.is_enabled());
         assert!(mobile.hint.get_label().contains("域名"));

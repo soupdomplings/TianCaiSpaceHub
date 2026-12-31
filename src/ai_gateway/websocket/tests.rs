@@ -218,6 +218,60 @@ async fn websocket_without_openai_channels_returns_426_and_post_stays_available(
 }
 
 #[tokio::test]
+async fn composer_sample_uses_selected_socket_without_forwarding_private_metadata() {
+    use crate::ai_gateway::predictions::{self, Settings, Target};
+    let (tx, mut rx) = mpsc::channel(1);
+    let (upstream, upstream_task) = server(Router::new().route(
+        "/chosen/v1/responses",
+        get(move |headers: HeaderMap, ws: WebSocketUpgrade| {
+            let tx = tx.clone();
+            async move {
+                ws.on_upgrade(move |mut socket| async move {
+                    let Some(Ok(Message::Text(text))) = socket.recv().await else { return };
+                    tx.send((headers, text)).await.unwrap();
+                })
+            }
+        }),
+    )).await;
+    let temp = tempfile::tempdir().unwrap();
+    let providers = ["other", "chosen"].map(|name| ProviderConfig {
+        name: name.into(),
+        provider_type: ProviderType::OpenAiResponses,
+        api_key: "mock".into(),
+        base_url: format!("{upstream}/{name}/v1"),
+        models: vec!["gpt-6.3-astra".into()],
+        model_aliases: [("quick".into(), "gpt-6.3-astra".into())].into(),
+        ..Default::default()
+    });
+    let state = state(&temp, providers.into());
+    {
+        let mut config = state.config.lock().await;
+        config.ai_gateway.codex_visible_models = vec!["quick".into()];
+        config.ai_gateway.codex_predictions = Settings {
+            enabled: true, model: "quick".into(), provider: "chosen".into(),
+            reasoning_effort: Some("low".into()),
+        };
+    }
+    let plan = predictions::plan(&state, Target {
+        id: "test".into(), thread_id: "parent".into(), turn_id: "turn".into(),
+    }).await;
+    let (base, task) = server(crate::ai_gateway::router().with_state(state)).await;
+    let url = format!("{}/v1/responses", base.replace("http:", "ws:"));
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let request = json!({"type":"response.create","model":"quick","input":[],
+        "client_metadata":{"x-codex-turn-metadata":plan["params"]["responsesapiClientMetadata"].to_string()}});
+    socket.send(UpstreamMessage::Text(request.to_string())).await.unwrap();
+    let (headers, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+    assert!(!body.contains("tiancai_composer_sample"));
+    assert!(!headers.get("x-codex-turn-metadata").is_some_and(|v| v.to_str().unwrap().contains("tiancai_composer_sample")));
+    let forwarded: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(forwarded["model"], "gpt-6.3-astra");
+    assert_eq!(forwarded["reasoning"]["effort"], "low");
+    task.abort();
+    upstream_task.abort();
+}
+
+#[tokio::test]
 async fn openai_api_key_channel_probes_and_reuses_native_websocket() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let seen = attempts.clone();

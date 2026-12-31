@@ -12,7 +12,9 @@
 ## 当前实现
 
 - 配置新增 `[wechat]`，包含 `accountId`、`botToken`、`baseUrl`、`userId`、`botType`、`allowedUserIds`。
-- GUI 的“聊天工具接入”页新增微信扫码入口和状态展示。
+- 在「聊天接入 → 新增机器人」按平台选择飞书、Telegram、微信或企业微信，窄窗自动换行。微信长任务回复说明仅在微信扫码步骤显示。空列表提示先选择平台；只有选中有效账号、服务可用且没有账号操作进行时才能删除。列表刷新按平台和账号保留选择，防止排序变化后误删。
+- [V1.1.16](releases/v1.1.16.md) 在实际选择已有会话的消息或卡片中提示「同一会话只能由一个机器人管理」。[共用文案](../src/im/core/i18n.rs)用于飞书与 Telegram 的列表正文、[微信列表](../src/im/wechat/flow.rs)和[企业微信选项卡](../src/im/wecom/adapter.rs)。Hub 列表页不再常驻教学段落；账号、会话绑定、删除确认及平台流程不变。无需迁移，回退恢复旧提示位置。真实平台验收由用户完成。
+- 界面维护入口：`src/gui.rs`、`src/gui/text.rs`、`src/gui/im_accounts.rs`、`src/gui/onboarding.rs`。沿用现有接入方式和账号配置，回退页面无需迁移；窄窗键盘操作、扫码及列表刷新后的选中状态待用户验收。
 - 后端新增：
   - `POST /api/wechat/onboard/start`
   - `POST /api/wechat/onboard/poll`

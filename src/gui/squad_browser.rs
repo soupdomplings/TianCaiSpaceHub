@@ -88,6 +88,7 @@ pub(super) struct SessionRestore {
     pub network_dot: StaticText,
     pub retry: Button,
     status: StaticText,
+    retained: StaticText,
 }
 impl SessionRestore {
     pub fn new(parent: &dyn WxWidget) -> Self {
@@ -104,13 +105,30 @@ impl SessionRestore {
             &status,
             0,
             SizerFlag::AlignCenterHorizontal | SizerFlag::Bottom,
+            page.from_dip(6),
+        );
+        let retained = StaticText::builder(&page)
+            .with_label("登录状态已保留")
+            .build();
+        retained.set_foreground_color(theme::theme().ink_secondary);
+        col.add(
+            &retained,
+            0,
+            SizerFlag::AlignCenterHorizontal
+                | SizerFlag::Bottom
+                | SizerFlag::ReserveSpaceEvenIfHidden,
             page.from_dip(16),
         );
         let retry = Button::builder(&page)
             .with_label("重试")
             .with_icon(Icon::Refresh)
             .build();
-        col.add(&retry, 0, SizerFlag::AlignCenterHorizontal, 0);
+        col.add(
+            &retry,
+            0,
+            SizerFlag::AlignCenterHorizontal | SizerFlag::ReserveSpaceEvenIfHidden,
+            0,
+        );
         col.add_stretch_spacer(1);
         page.set_sizer(col, false);
         let ui = Self {
@@ -118,6 +136,7 @@ impl SessionRestore {
             network_dot,
             retry,
             status,
+            retained,
         };
         ui.loading();
         ui
@@ -126,16 +145,24 @@ impl SessionRestore {
         self.status.set_label("正在恢复已保存的登录状态…");
         self.status
             .set_foreground_color(theme::theme().ink_secondary);
+        self.retained.hide();
         self.retry.hide();
         self.page.layout();
     }
     pub fn error(&self, error: &str) {
-        self.status.set_label(&format!(
-            "{}\n登录状态已保留，网络恢复后可重试。",
-            friendly_error(error)
-        ));
+        let message = friendly_error(error);
+        let message = message.trim().trim_end_matches('。');
+        let reason = message
+            .trim_end_matches("，请稍后重试")
+            .trim_end_matches("，请重试");
+        self.status.set_label(if reason.is_empty() {
+            "暂时无法连接站点"
+        } else {
+            reason
+        });
         self.status.wrap(self.page.from_dip(420));
         self.status.set_foreground_color(theme::theme().error);
+        self.retained.show(true);
         self.retry.show(true);
         self.page.layout();
     }

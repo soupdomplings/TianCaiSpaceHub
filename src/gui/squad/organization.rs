@@ -6,7 +6,8 @@ use super::super::{
 use super::*;
 use crate::gui::controls::TextCtrl;
 
-use super::super::squad_view::organization_data::{Section, sections};
+use super::super::squad_view::organization_data::{self as org_data, Section, sections};
+mod assignment;
 type OrgSlot = Arc<Mutex<Option<(u64, Result<Value, String>)>>>;
 
 // These complete workbench views supply their own heading, scroll area and footer.
@@ -30,6 +31,7 @@ struct Workspace {
     dialog: Dialog,
     api: ApiClient,
     unit: Value,
+    expected_account: Value,
     menu: String,
     sections: Vec<Section>,
     selection: Rc<Cell<usize>>,
@@ -44,8 +46,6 @@ struct Workspace {
     remove: Button,
     more: Button,
     search: TextCtrl,
-    start: super::super::squad_view::filters::DateField,
-    end: super::super::squad_view::filters::DateField,
     page: Rc<Cell<usize>>,
     next: Button,
     previous: Button,
@@ -53,21 +53,24 @@ struct Workspace {
     view: super::super::squad_view::organization::Organization,
     money: crate::desktop::squad_money::Money,
     ready: Rc<Cell<bool>>,
+    restore: Rc<Cell<Option<(u64, u64)>>>,
+    loading: LoadingIndicator,
 }
-pub(super) fn show(
+fn build(
     frame: &Frame,
     api: ApiClient,
     menu: &str,
     unit: &Value,
     money: crate::desktop::squad_money::Money,
-) {
+    expected_account: Value,
+) -> Option<Workspace> {
     let title = format!("{} · 组织工作台", unit["name"].as_str().unwrap_or("组织"));
     let dialog = workspace_dialog(frame, &title, Size::new(1120, 740));
     let entries = sections(menu);
     if entries.is_empty() {
         dialog_job::finish_dialog(dialog);
         dialog.destroy();
-        return;
+        return None;
     }
     let view = super::super::squad_view::organization::Organization::new(
         &dialog,
@@ -77,22 +80,7 @@ pub(super) fn show(
             .map(|s| (s.name.into(), s.path.into()))
             .collect(),
     );
-    let (
-        table,
-        status,
-        add,
-        edit,
-        remove,
-        more,
-        batch,
-        search,
-        start,
-        end,
-        next,
-        previous,
-        details,
-        reload,
-    ) = (
+    let (table, status, add, edit, remove, more, batch, search, next, previous, details, reload) = (
         view.table,
         view.status,
         view.add,
@@ -101,8 +89,6 @@ pub(super) fn show(
         view.more,
         view.batch,
         view.search,
-        view.start,
-        view.end,
         view.next,
         view.previous,
         view.details,
@@ -122,6 +108,7 @@ pub(super) fn show(
         dialog,
         api,
         unit: unit.clone(),
+        expected_account,
         menu: menu.into(),
         sections: entries,
         selection: Default::default(),
@@ -136,8 +123,6 @@ pub(super) fn show(
         remove,
         more,
         search,
-        start,
-        end,
         page: Default::default(),
         next,
         previous,
@@ -145,37 +130,60 @@ pub(super) fn show(
         view: view.clone(),
         money,
         ready: Default::default(),
+        restore: Default::default(),
+        loading: LoadingIndicator::new(&view.panel, status),
     };
     let u = ui.clone();
-    view.on_select(move |index| {
-        u.selection.set(index);
-        u.page.set(0);
-        u.load();
-    });
+    view.on_select(move |index| u.select_section(index));
     let u = ui.clone();
     table.on_size(move |e| {
         u.view.fit_columns();
         e.skip(true);
     });
     let u = ui.clone();
-    table.on_item_selected(move |_| u.enable_actions());
+    table.on_item_selected(move |_| {
+        if u.ready.get() {
+            u.enable_actions();
+        }
+    });
     let u = ui.clone();
-    table.on_item_deselected(move |_| u.enable_actions());
+    table.on_item_deselected(move |_| {
+        if u.ready.get() {
+            u.enable_actions();
+        }
+    });
     for (action, b) in [
         ("add", add),
         ("edit", edit),
+        ("edit", view.edit_department),
         ("remove", remove),
         ("more", more),
-        ("batch", batch),
     ] {
         let u = ui.clone();
         b.on_click(move |_| {
+            if !u.ready.get() || !b.is_shown() || !b.is_enabled() {
+                return;
+            }
+            if action == "add" && matches!(u.section().path, "memberships" | "department-admins") {
+                if assignment::show(&u) {
+                    u.reload(false);
+                }
+                return;
+            }
+            if action == "edit"
+                && matches!(u.section().path, "memberships" | "member-limit-details")
+            {
+                u.details();
+                return;
+            }
             u.action(action);
-            if u.ready.get() {
-                u.load();
+            if action != "remove" && u.ready.get() {
+                u.reload(false);
             }
         });
     }
+    let u = ui.clone();
+    batch.on_click(move |_| u.batch_menu());
     let u = ui.clone();
     details.on_click(move |_| {
         u.details();
@@ -185,7 +193,7 @@ pub(super) fn show(
         u.details();
     });
     let u = ui.clone();
-    reload.on_click(move |_| u.load());
+    reload.on_click(move |_| u.reload(true));
     let u = ui.clone();
     view.filter_bar.on_apply(move || {
         u.page.set(0);
@@ -201,32 +209,207 @@ pub(super) fn show(
         u.page.set(u.page.get().saturating_sub(1));
         u.load();
     });
-    let timer = Timer::new(&dialog);
+    Some(ui)
+}
+pub(super) fn show(
+    frame: &Frame,
+    api: ApiClient,
+    menu: &str,
+    unit: &Value,
+    money: crate::desktop::squad_money::Money,
+    expected_account: Value,
+) {
+    let Some(ui) = build(frame, api, menu, unit, money, expected_account) else {
+        return;
+    };
+    let dialog = ui.dialog;
     let u = ui.clone();
-    timer.on_tick(move |_| {
+    dialog.on_idle(move |event| {
+        event.skip(true);
         let result = u.slot.lock().ok().and_then(|mut s| s.take());
         if let Some((serial, result)) = result {
             if serial == u.serial.get() {
                 match result {
                     Ok(data) => u.render(data),
-                    Err(error) => {
-                        u.status
-                            .set_label(&super::super::squad_browser::friendly_error(&error));
-                        u.status.set_foreground_color(theme::theme().error);
-                    }
+                    Err(error) => u.read_failed(&error),
                 }
             }
         }
     });
-    timer.start(100, false);
     ui.load();
     dialog.centre();
     dialog.show_modal();
-    timer.stop();
     dialog_job::finish_dialog(dialog);
     dialog.destroy();
 }
+fn row_identity(path: &str, row: &Value) -> Option<(u64, u64)> {
+    let id = |key: &str| row[key].as_u64().filter(|id| *id > 0);
+    match path {
+        "memberships" | "departments" | "usage/details" => Some((id("id")?, 0)),
+        "department-admins" => Some((id("user_id")?, id("department_id")?)),
+        "member-limit-details" | "usage/members" => Some((id("user_id")?, 0)),
+        _ => None,
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn hidden_organization_actions_and_refresh_follow_current_identities() {
+    use crate::gui::{
+        native_model_review::capture,
+        text::{GuiLocale, GuiText},
+        visual,
+    };
+    wxdragon::app::render_offscreen(|| {
+        theme::init(theme::ThemeMode::Light);
+        let frame = Frame::builder().with_title("hidden organization").build();
+        frame.set_client_size(visual::dip_size(&frame,1140,770));
+        let ui = build(
+            &frame, ApiClient::new(String::new(), GuiText::new(GuiLocale::ZhCn)),
+            "organization-admin",&json!({"name":"示例组织","id":1,"can_manage":true}),Default::default(),
+            json!({"userId":7,"generation":"fixture-session"}),
+        ).unwrap();
+        let render = |index, data| {
+            ui.selection.set(index);
+            ui.prepare_load(false);
+            ui.render(data);
+        };
+        let select = |index| ui.table.set_item_state(index,ListItemState::Selected,ListItemState::Selected);
+        let a = json!({"id":1,"username":"小林","user_email":"a@example.invalid","department_name":"设计","status":"active"});
+        let b = json!({"id":2,"username":"小林","user_email":"b@example.invalid","department_name":"产品","status":"active"});
+        ui.prepare_load(false);
+        assert!(ui.table.is_shown() && !ui.table.is_enabled());
+        assert_eq!(ui.table.get_column_count(), 4);
+        assert!(ui.add.is_shown() && !ui.add.is_enabled());
+        ui.page.set(2);
+        ui.search.change_value("小林");
+        let serial = ui.serial.get();
+        ui.select_section(0);
+        assert_eq!(ui.serial.get(), serial);
+        assert_eq!(ui.page.get(), 2);
+        let request = ui.list_request(false).unwrap();
+        assert_eq!(request["expected_account"], json!({"userId":7,"generation":"fixture-session"}));
+        assert_eq!(request["query"], json!([["page","3"],["page_size","50"],["search","小林"]]));
+        assert!(request.get("force_refresh").is_none());
+        assert_eq!(ui.list_request(true).unwrap()["force_refresh"],true);
+        ui.read_failed("示例读取失败");
+        assert!(!ui.table.is_shown() && ui.view.summary.panel.is_shown());
+        assert!(ui.view.reload.is_enabled() && !ui.add.is_enabled());
+        ui.view.filter_bar.clear_search();
+        for width in [760, 1080] {
+            ui.dialog.set_client_size(visual::dip_size(&ui.dialog,width,660));
+            ui.dialog.layout();
+            ui.page.set(0);
+            render(0, json!({"items":[a,b]}));
+            assert!(ui.add.is_enabled() && ui.batch.is_shown() && !ui.view.heading.is_shown());
+            assert!(!ui.remove.is_shown() && !ui.view.details.is_shown());
+            select(1);
+            assert!(ui.remove.is_shown() && ui.remove.is_enabled());
+            let serial = ui.serial.get();
+            ui.select_section(0);
+            assert_eq!(ui.serial.get(), serial);
+            assert_eq!(ui.selected().unwrap()["id"], 2);
+            ui.prepare_load(true);
+            assert!(!ui.ready.get() && !ui.remove.is_enabled() && ui.table.is_shown());
+            assert_eq!(ui.selected().unwrap()["id"],2);
+            ui.render(json!({"items":[b,a]}));
+            assert_eq!(ui.selected().unwrap()["id"],2);
+            assert!(ui.view.selected_object.get_label().contains("b@example.invalid"));
+            capture(&ui.view.panel,&format!("org-members-{width}"));
+            ui.prepare_load(true);
+            ui.render(json!({"items":[a]}));
+            assert!(!ui.remove.is_shown() && !ui.view.details.is_enabled());
+            render(0, json!({"items":[]}));
+            assert!(!ui.table.is_shown() && ui.view.summary.panel.is_shown() && ui.selected().is_none());
+
+            ui.selection.set(1);
+            ui.prepare_load(false);
+            assert_eq!(ui.add.get_label(),"新建部门");
+            assert!(ui.add.is_shown() && !ui.add.is_enabled());
+            assert!(ui.table.is_shown() && ui.table.get_item_count() == 0 && ui.selected().is_none());
+            capture(&ui.view.panel,&format!("org-departments-loading-{width}"));
+            ui.render(json!([{"id":3,"name":"产品","code":"PD","month_usage":10}]));
+            assert!(ui.add.is_primary() && !ui.view.edit_department.is_primary());
+            select(0);
+            assert!(ui.view.edit_department.is_shown() && ui.batch.is_shown());
+            assert!(!ui.add.is_primary() && ui.view.edit_department.is_primary());
+            ui.prepare_load(true);
+            assert!(!ui.add.is_primary() && !ui.view.edit_department.is_primary());
+            ui.render(json!([{"id":4,"name":"产品"}]));
+            assert!(ui.add.is_primary() && !ui.view.edit_department.is_primary());
+            render(1,json!([{"name":"缺少标识"}]));
+            select(0);
+            assert!(ui.add.is_primary() && !ui.view.edit_department.is_enabled());
+            render(2,json!([{"department_id":3,"department_name":"产品","user_id":2,"email":"b@example.invalid","username":"小林"}]));
+            select(0);
+            assert_eq!(ui.remove.get_label(),"撤销管理员");
+            assert!(!ui.batch.is_shown() && !ui.view.edit_department.is_shown());
+            render(4,json!([{"user_id":3,"username":"示例成员","email":"member.with.long.name@example.invalid","daily_limit":0,"weekly_limit":100,"monthly_limit":1000}]));
+            assert!(ui.table.get_column_width(0)>ui.table.get_column_width(2));
+            capture(&ui.view.panel,&format!("org-limits-{width}"));
+            ui.selection.set(5);
+            ui.prepare_load(false);
+            let summary = ui.view.summary.panel;
+            let metric = |name| summary.find_window_by_name(name).unwrap();
+            let y = |name| metric(name).client_to_screen(Point::new(0,0)).y;
+            assert!(summary.is_shown() && !ui.table.is_shown());
+            assert_eq!(metric("累计扣费").get_label().as_deref(),Some("—"));
+            ui.render(json!({"total_cost":20,"total_tokens":54000,"total_requests":200}));
+            ui.prepare_load(true);
+            assert!(!ui.ready.get() && summary.is_shown());
+            assert_eq!(metric("累计扣费").get_label().as_deref(),Some("¥20.00"));
+            ui.render(json!({"total_cost":20,"total_tokens":54000,"total_requests":200}));
+            assert_eq!(metric("累计扣费").get_label().as_deref(), Some("¥20.00"));
+            assert_eq!(metric("累计用量").get_label().as_deref(), Some("54.0K"));
+            assert_eq!(y("累计扣费"), y("累计用量"));
+            assert!(ui.view.filters.client_to_screen(Point::new(0,0)).y < y("累计扣费"));
+            capture(&ui.view.panel,&format!("org-summary-{width}"));
+            if width == 1080 {
+                ui.dialog.set_client_size(visual::dip_size(&ui.dialog,540,680));
+                ui.dialog.layout();
+                assert!(y("累计扣费") < y("累计用量"));
+                capture(&ui.view.panel,"org-summary-compact");
+                ui.dialog.set_client_size(visual::dip_size(&ui.dialog,width,660));
+                ui.dialog.layout();
+                assert_eq!(y("累计扣费"), y("累计用量"));
+            }
+            render(5,json!({"summary":{"total_actual_cost":0,"total_requests":0}}));
+            assert_eq!(metric("累计扣费").get_label().as_deref(),Some("¥0.00"));
+            assert_eq!(metric("累计用量").get_label().as_deref(),Some("—"));
+            render(6,json!({"items":[{"username":"小林","departments":[{"name":"设计"},"产品"],"total_cost":0,"total_tokens":253}],"total":1}));
+            assert_eq!(ui.table.get_item_text(0,1),"设计、产品");
+            assert_eq!(ui.table.get_item_text(0,2),"¥0.00");
+            assert_eq!(ui.status.get_label(),"第 1 页 · 共 1 条");
+            capture(&ui.view.panel,&format!("org-usage-{width}"));
+            ui.page.set(1);
+            render(7,json!({"items":[{"id":5,"created_at":"2026-12-01 08:30:00","user_email":"b@example.invalid","model":"示例模型","actual_cost":0.25}]}));
+            assert_eq!(ui.status.get_label(),"第 2 页");
+            assert!(ui.previous.is_enabled() && !ui.next.is_enabled());
+            select(0);
+            assert!(ui.view.details.is_shown() && ui.view.details.is_enabled());
+            capture(&ui.view.panel,&format!("org-detail-{width}"));
+            ui.page.set(0);
+            render(8,json!({"lines":[{"department_name":"产品设计与运营部","starts_at":"2026-11-01","ends_at":"2026-11-30","closed":true,"due_cents":123456789,"paid_cents":0,"outstanding_cents":123456789}]}));
+            assert_eq!(ui.table.get_item_text(0,3),"¥1234567.89");
+            capture(&ui.view.panel,&format!("org-settlement-{width}"));
+        }
+        dialog_job::finish_dialog(ui.dialog);
+        ui.dialog.destroy();
+        assignment::review_form(&frame);
+        super::super::squad_view::member::review_edits(&frame);
+        frame.destroy();
+    }).unwrap();
+}
 impl Workspace {
+    fn select_section(&self, index: usize) {
+        if self.selection.get() == index {
+            return;
+        }
+        self.view.filter_bar.clear_search();
+        self.selection.set(index);
+        self.page.set(0);
+        self.load();
+    }
     fn section(&self) -> Section {
         self.sections[self.selection.get()]
     }
@@ -246,87 +429,138 @@ impl Workspace {
             self.rows.borrow().get(i as usize).cloned()
         }
     }
-    fn load(&self) {
-        self.view.select(self.selection.get());
-        if self.start.is_shown() {
-            if let Err(error) = super::super::squad_view::filters::validate(
-                &self.start.get_value(),
-                &self.end.get_value(),
-            ) {
-                self.status.set_label(error);
-                self.status.set_foreground_color(theme::theme().error);
-                return;
-            }
-        }
+    fn prepare_load(&self, refresh: bool) {
+        let keep = refresh && !self.data.borrow().is_null();
         self.ready.set(false);
-        self.view.set_metrics(&[]);
-        self.view.select(self.selection.get());
-        self.rows.borrow_mut().clear();
-        self.table.delete_all_items();
-        self.table.hide();
-        self.view.summary.panel.show(true);
-        self.view.summary.render(
-            self.section().name,
-            &json!({"message":"正在读取…"}),
-            self.money,
-        );
-        self.previous.hide();
-        self.next.hide();
         self.serial.set(self.serial.get() + 1);
-        for b in [
+        self.loading.finish();
+        self.view.reload.enable(false);
+        self.add.set_primary(false);
+        self.view.edit_department.set_primary(false);
+        for button in [
             self.add,
             self.edit,
             self.remove,
             self.more,
             self.batch,
             self.view.details,
+            self.view.edit_department,
+            self.previous,
+            self.next,
         ] {
-            b.enable(false);
-        }
-        self.status.set_label("读取中…");
-        self.status
-            .set_foreground_color(theme::theme().ink_secondary);
-        self.view.panel.layout();
-        let (api, slot, serial, path, page, search, start, end) = (
-            self.api.clone(),
-            self.slot.clone(),
-            self.serial.get(),
-            self.path(),
-            self.page.get() + 1,
-            if self.search.is_shown() {
-                self.search.get_value()
-            } else {
-                String::new()
-            },
-            if self.start.is_shown() {
-                self.start.get_value()
-            } else {
-                String::new()
-            },
-            if self.end.is_shown() {
-                self.end.get_value()
-            } else {
-                String::new()
-            },
-        );
-        std::thread::spawn(move || {
-            let mut query = vec![
-                ("page", page.to_string()),
-                ("page_size", "50".into()),
-                ("search", search),
-            ];
-            for (key, value, suffix) in [
-                ("start_time", start, "T00:00:00+08:00"),
-                ("end_time", end, "T23:59:59+08:00"),
-            ] {
-                if !value.trim().is_empty() {
-                    query.push((key, format!("{}{suffix}", value.trim())));
-                }
+            button.enable(false);
+            if !keep {
+                button.hide();
             }
-            let result = api.desktop_post(
-                "/api/desktop/squad/request",
-                &json!({"method":"GET","path":path,"query":query}),
+        }
+        if keep {
+            self.restore.set(
+                self.selected()
+                    .and_then(|row| row_identity(self.section().path, &row)),
             );
+            self.table.enable(false);
+        } else {
+            let section = self.section();
+            self.restore.set(None);
+            self.rows.borrow_mut().clear();
+            self.data.replace(Value::Null);
+            self.view.panel.freeze();
+            self.table.enable(false);
+            self.view.select(self.selection.get());
+            self.show_actions(&Value::Null);
+            self.view
+                .set_metrics(&org_data::metrics(section.path, &Value::Null));
+            let summary = section.path == "usage/summary";
+            self.table.show(!summary);
+            self.view.summary.panel.show(summary);
+            if summary {
+                self.table.delete_all_items();
+                self.view.summary.render_usage(&Value::Null, self.money);
+            } else {
+                self.view.populate(section.columns, &[], self.money);
+            }
+            self.view.selected_object.set_label("");
+            self.view.selected_object.set_tooltip("");
+            self.view.details.set_tooltip("");
+            self.status.set_label("");
+        }
+        self.loading.start("正在读取…");
+        self.view.panel.layout();
+        if !keep {
+            self.view.fit_columns();
+            self.view.panel.thaw();
+        }
+    }
+    fn read_failed(&self, error: &str) {
+        self.loading.finish();
+        self.view.reload.enable(true);
+        let reason = super::super::squad_browser::friendly_error(error);
+        // A table of headers is a placeholder, not a previous successful result.
+        if !self.data.borrow().is_null() {
+            self.table.enable(true);
+            crate::gui::feedback::error(
+                &self.dialog,
+                &format!("{}未刷新：{reason}", self.section().name),
+            );
+        } else {
+            self.table.hide();
+            self.view.set_metrics(&[]);
+            self.view.summary.panel.show(true);
+            self.view
+                .summary
+                .render(self.section().name, &json!({"message":reason}), self.money);
+            self.view.panel.layout();
+        }
+    }
+    fn load(&self) {
+        self.prepare_load(false);
+        self.request_list(false);
+    }
+    fn reload(&self, manual: bool) {
+        self.prepare_load(true);
+        self.request_list(manual);
+    }
+    fn list_request(&self, manual: bool) -> Result<Value, &'static str> {
+        let (start, end) = if self.section().path.starts_with("usage/") {
+            self.view.filter_bar.applied_dates()
+        } else {
+            Default::default()
+        };
+        super::super::squad_view::filters::validate(&start, &end)?;
+        let search = if self.search.is_shown() {
+            self.search.get_value()
+        } else {
+            String::new()
+        };
+        let mut query = vec![
+            ("page", (self.page.get() + 1).to_string()),
+            ("page_size", org_data::PAGE_SIZE.to_string()),
+            ("search", search),
+        ];
+        for (key, value, suffix) in [
+            ("start_time", start, "T00:00:00+08:00"),
+            ("end_time", end, "T23:59:59+08:00"),
+        ] {
+            if !value.trim().is_empty() {
+                query.push((key, format!("{}{suffix}", value.trim())));
+            }
+        }
+        let mut request = json!({
+            "method":"GET", "path":self.path(), "query":query, "expected_account":self.expected_account,
+        });
+        if manual {
+            request["force_refresh"] = true.into();
+        }
+        Ok(request)
+    }
+    fn request_list(&self, manual: bool) {
+        let request = match self.list_request(manual) {
+            Ok(request) => request,
+            Err(error) => return self.read_failed(error),
+        };
+        let (api, slot, serial) = (self.api.clone(), self.slot.clone(), self.serial.get());
+        std::thread::spawn(move || {
+            let result = api.desktop_post("/api/desktop/squad/request", &request);
             if let Ok(mut slot) = slot.lock() {
                 if slot.as_ref().is_none_or(|(old, _)| *old <= serial) {
                     *slot = Some((serial, result));
@@ -335,75 +569,8 @@ impl Workspace {
             wxdragon::wake_up_idle();
         });
     }
-    fn render(&self, data: Value) {
+    fn show_actions(&self, data: &Value) {
         let section = self.section();
-        let payload = if section.rows.is_empty() {
-            &data
-        } else {
-            &data[section.rows]
-        };
-        let is_list = payload.is_array() || payload["items"].is_array();
-        let rows = if section.path == "allocation-policy" {
-            super::super::squad_view::organization_data::allocation_rows(&data)
-        } else {
-            payload
-                .as_array()
-                .or_else(|| payload["items"].as_array())
-                .cloned()
-                .unwrap_or_default()
-        };
-        self.view
-            .set_metrics(&super::super::squad_view::organization_data::metrics(
-                section.path,
-                &data,
-            ));
-        self.table.show(is_list && !rows.is_empty());
-        self.view.summary.panel.show(!is_list || rows.is_empty());
-        if !is_list {
-            self.view.summary.render(section.name, payload, self.money);
-        } else if rows.is_empty() {
-            let message = if section.path == "allocation-policy" && data["configured"] != true {
-                "请先在主站配置组织额度，再分配成员额度"
-            } else {
-                "暂无记录"
-            };
-            self.view
-                .summary
-                .render(section.name, &json!({"message":message}), self.money);
-        }
-        self.table.freeze();
-        self.table.clear_all();
-        for (i, key) in section.columns.iter().enumerate() {
-            self.table.insert_column(
-                i as i64,
-                forms::label(key),
-                ListColumnFormat::Left,
-                if i == 0 { 200 } else { 160 },
-            );
-        }
-        for (i, row) in rows.iter().enumerate() {
-            for (col, key) in section.columns.iter().enumerate() {
-                let value = if matches!(*key, "starts_at" | "ends_at") {
-                    row[*key]
-                        .as_str()
-                        .map(|s| s.chars().take(10).collect::<String>())
-                        .unwrap_or("—".into())
-                } else {
-                    super::super::squad_view::detail::formatted(key, &row[*key], self.money)
-                };
-                if col == 0 {
-                    self.table.insert_item(i as i64, &value, None);
-                } else {
-                    self.table
-                        .set_item_text_by_column(i as i64, col as i32, &value);
-                }
-            }
-            if i % 2 == 1 {
-                self.table
-                    .set_item_background_colour(i as i64, &theme::theme().table_row_alt);
-            }
-        }
-        self.table.thaw();
         let manage = self.menu == "organization-admin" && self.unit["can_manage"] == true;
         let members = self.menu == "organization-admin"
             && (manage || self.unit["can_manage_members"] == true);
@@ -412,13 +579,9 @@ impl Workspace {
                 || manage && matches!(section.path, "departments" | "department-admins"),
         );
         self.edit.show(
-            manage && (section.path == "departments" || section.path == "allocation-policy")
+            manage && section.path == "allocation-policy"
                 || section.path == "settlement/prepayment" && data["can_adjust"] == true
                 || manage && section.path == "settlement" && section.rows == "policies",
-        );
-        self.remove.show(
-            members && section.path == "memberships"
-                || manage && section.path == "department-admins",
         );
         self.more.show(
             section.path == "settlement/prepayment"
@@ -436,14 +599,12 @@ impl Workspace {
         } else {
             "添加管理员"
         });
-        self.batch.set_label(if section.path == "departments" {
-            "调整排序"
+        self.batch.set_label("更多…");
+        self.batch.set_tooltip(if section.path == "departments" {
+            "调整部门排序"
         } else {
-            "批量设置"
+            "批量设置成员"
         });
-        for b in [self.add, self.edit, self.remove, self.more, self.batch] {
-            b.enable(true);
-        }
         self.edit.set_label(if section.path == "allocation-policy" {
             "设置分配"
         } else if section.path == "settlement" {
@@ -457,54 +618,127 @@ impl Workspace {
             } else {
                 "账单与清账"
             });
-        self.ready.set(true);
-        self.enable_actions();
-        self.view.fit_columns();
-        self.previous.enable(self.page.get() > 0);
-        let total = data["total"].as_u64();
-        self.next.enable(
-            total
-                .map(|n| n > ((self.page.get() + 1) * 50) as u64)
-                .unwrap_or(rows.len() == 50),
-        );
-        let paginated = is_list
-            && (self.page.get() > 0
-                || total.is_some_and(|n| n > 50)
-                || total.is_none() && rows.len() == 50);
+    }
+    fn render(&self, data: Value) {
+        self.loading.finish();
+        self.view.reload.enable(true);
+        self.table.enable(true);
+        let section = self.section();
+        let payload = if section.rows.is_empty() {
+            &data
+        } else {
+            &data[section.rows]
+        };
+        let is_list = payload.is_array() || payload["items"].is_array();
+        let rows = if section.path == "allocation-policy" {
+            org_data::allocation_rows(&data)
+        } else {
+            payload
+                .as_array()
+                .or_else(|| payload["items"].as_array())
+                .cloned()
+                .unwrap_or_default()
+        };
+        self.view
+            .set_metrics(&org_data::metrics(section.path, &data));
+        self.table.show(is_list && !rows.is_empty());
+        self.view.summary.panel.show(!is_list || rows.is_empty());
+        if !is_list && section.path == "usage/summary" {
+            self.view.summary.render_usage(payload, self.money);
+        } else if !is_list {
+            self.view.summary.render(section.name, payload, self.money);
+        } else if rows.is_empty() {
+            let message = if section.path == "allocation-policy" && data["configured"] != true {
+                "请先在主站配置组织额度，再分配成员额度"
+            } else {
+                "暂无记录"
+            };
+            self.view
+                .summary
+                .render(section.name, &json!({"message":message}), self.money);
+        }
+        if is_list && !rows.is_empty() {
+            self.view.populate(section.columns, &rows, self.money);
+        } else {
+            self.table.delete_all_items();
+        }
+        self.show_actions(&data);
+        let (label, previous, next) = org_data::page_info(&data, self.page.get(), rows.len());
+        let paginated = is_list && (previous || next);
+        self.previous.enable(previous);
+        self.next.enable(next);
         self.previous.show(paginated);
         self.next.show(paginated);
         self.status
             .set_foreground_color(theme::theme().ink_secondary);
-        self.status
-            .set_label(if paginated { "每页 50 条" } else { "" });
-        *self.rows.borrow_mut() = rows;
+        self.status.set_label(
+            if is_list && (paginated || section.path.starts_with("usage/")) {
+                &label
+            } else {
+                ""
+            },
+        );
+        let restore = self.restore.take().and_then(|key| {
+            rows.iter()
+                .position(|row| row_identity(section.path, row) == Some(key))
+        });
+        self.rows.replace(rows);
+        self.data.replace(data);
+        if let Some(index) = restore {
+            self.table.set_item_state(
+                index as i64,
+                ListItemState::Selected,
+                ListItemState::Selected,
+            );
+            self.table.ensure_visible(index as i64);
+        }
+        self.ready.set(true);
         self.enable_actions();
-        *self.data.borrow_mut() = data;
         self.dialog.layout();
+        self.view.fit_columns();
     }
     fn enable_actions(&self) {
         let section = self.section();
-        let selected = self.selected().is_some();
+        let row = self.selected();
+        let selected = row.is_some();
         let ready = self.ready.get();
+        let manage = self.menu == "organization-admin" && self.unit["can_manage"] == true;
+        let edit_department = manage
+            && section.path == "departments"
+            && row
+                .as_ref()
+                .and_then(|r| row_identity(section.path, r))
+                .is_some();
+        self.add
+            .set_primary(ready && self.add.is_shown() && !edit_department);
+        self.view
+            .edit_department
+            .set_primary(ready && edit_department);
         self.add.enable(ready);
         self.batch.enable(ready);
+        self.remove.show(
+            selected
+                && (manage && section.path == "department-admins"
+                    || section.path == "memberships"
+                        && self.menu == "organization-admin"
+                        && (manage || self.unit["can_manage_members"] == true)),
+        );
+        self.remove
+            .set_label(if section.path == "department-admins" {
+                "撤销管理员"
+            } else {
+                "移除成员"
+            });
         self.remove.enable(ready && selected);
+        self.view
+            .edit_department
+            .show(manage && selected && section.path == "departments");
+        self.view.edit_department.enable(ready && edit_department);
         self.edit.enable(
-            ready
-                && (!matches!(
-                    section.path,
-                    "departments" | "memberships" | "member-limit-details"
-                ) && !(section.path == "settlement" && section.rows == "policies")
-                    || selected),
+            ready && (!(section.path == "settlement" && section.rows == "policies") || selected),
         );
-        self.more.enable(
-            ready
-                && (!matches!(
-                    section.path,
-                    "departments" | "groups" | "settlement" | "settlement/prepayment"
-                ) || selected),
-        );
-        self.view.details.show(self.table.is_shown());
+        self.more.enable(ready && selected);
+        self.view.details.show(selected && self.table.is_shown());
         self.view.details.set_label(
             if matches!(section.path, "memberships" | "member-limit-details") {
                 "查看成员"
@@ -513,23 +747,108 @@ impl Workspace {
             },
         );
         self.view.details.enable(ready && selected);
+        let (title, description) = if let Some(row) = row {
+            let title = match section.path {
+                "memberships" | "department-admins" | "member-limit-details" => {
+                    assignment::member_label(&row)
+                }
+                "departments" => org_data::cell("name", &row, self.money),
+                "usage/members" => org_data::cell("username", &row, self.money),
+                "usage/details" => org_data::cell("user_email", &row, self.money),
+                _ => String::new(),
+            };
+            let values = section
+                .columns
+                .iter()
+                .map(|key| {
+                    format!(
+                        "{}：{}",
+                        org_data::column_label(key),
+                        org_data::cell(key, &row, self.money)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (title, values)
+        } else {
+            Default::default()
+        };
+        self.view.selected_object.set_label(&title);
+        self.view.selected_object.set_tooltip(&description);
+        self.view.details.set_tooltip(&description);
+        self.view.panel.layout();
+    }
+    fn batch_menu(&self) {
+        if !self.ready.get() || !self.batch.is_shown() || !self.batch.is_enabled() {
+            return;
+        }
+        let departments = self.section().path == "departments";
+        let actions: &'static [&str] = if departments {
+            &["调整部门排序"]
+        } else if self.unit["can_manage"] == true {
+            &[
+                "批量加入部门",
+                "批量设置限额",
+                "批量重置用量",
+                "批量调整余额",
+                "批量菜单权限",
+            ]
+        } else {
+            &["批量加入部门", "批量调整余额", "批量菜单权限"]
+        };
+        const FIRST: i32 = 15_740;
+        let mut menu = Menu::builder().build();
+        for (i, label) in actions.iter().enumerate() {
+            menu.append(FIRST + i as i32, label, "", ItemKind::Normal);
+        }
+        let ui = self.clone();
+        let serial = ui.serial.get();
+        menu.on_selected(move |event| {
+            if !ui.ready.get() || ui.serial.get() != serial {
+                return;
+            }
+            let Some(&action) = actions.get((event.get_id() - FIRST) as usize) else {
+                return;
+            };
+            if departments {
+                let rows = ui.rows.borrow().clone();
+                if reorder_departments(&ui.frame, ui.api.clone(), &ui.prefix(), &rows) {
+                    ui.reload(false);
+                }
+            } else {
+                batch_members(&ui, action);
+            }
+        });
+        let anchor = self
+            .batch
+            .client_to_screen(Point::new(0, self.batch.get_size().height));
+        self.batch.popup_menu(&mut menu, Some(anchor));
     }
     fn details(&self) {
-        let Some(row) = self.selected() else {
+        if !self.ready.get() {
+            return;
+        }
+        let Some(mut row) = self.selected() else {
             return;
         };
         if matches!(self.section().path, "memberships" | "member-limit-details") {
-            member(
+            if member(
                 &self.frame,
                 self.api.clone(),
                 &self.prefix(),
                 &row,
                 self.unit["can_manage"] == true,
                 self.unit["can_manage"] == true || self.unit["can_manage_members"] == true,
-                self.money,
-            );
-            self.load();
+            ) {
+                self.reload(false);
+            }
         } else {
+            if self.section().path == "usage/members" && row.is_object() {
+                let departments = org_data::cell("departments", &row, self.money);
+                if departments != "—" {
+                    row["department_name"] = departments.into();
+                }
+            }
             forms::inspect_money(&self.frame, self.section().name, &row, self.money);
         }
     }
@@ -559,7 +878,7 @@ impl Workspace {
                     finished(&ui, value);
                 }
                 if ui.ready.get() {
-                    ui.load();
+                    ui.reload(false);
                 }
             },
         ) {
@@ -668,54 +987,23 @@ impl Workspace {
                     ),
                 );
             }
-            ("departments", "batch") => {
-                reorder_departments(&self.frame, self.api.clone(), &prefix, &self.rows.borrow())
-            }
-            ("memberships" | "member-limit-details", "batch") => batch_members(self),
-            ("memberships" | "department-admins", "add") => {
-                let Some(term) = forms::prompt(&self.frame, "查找成员", "query", "") else {
-                    return;
-                };
-                self.action_request("查找成员", json!({"method":"GET","path":format!("{prefix}/member-candidates"),"query":[["query",term],["limit","500"]]}), move |ui, candidates| {
-                    let rows = candidates.as_array().or_else(|| candidates["items"].as_array()).cloned().unwrap_or_default();
-                    let Some(user) = choose(&ui.frame, "选择成员", &rows, "email").map(|row| row["user_id"].clone()) else { return };
-                    ui.action_request("读取部门", json!({"method":"GET","path":format!("{prefix}/departments")}), move |ui, departments| {
-                        let rows = departments.as_array().or_else(|| departments["items"].as_array()).cloned().unwrap_or_default();
-                        let Some(department) = choose(&ui.frame, "选择部门", &rows, "name").map(|row| row["id"].clone()) else { return };
-                        ui.send("加入组织", "POST", &path, json!({"user_id":user,"department_id":department}));
-                    });
-                });
-            }
-            ("memberships", "remove") if !row.is_null() => {
-                if super::super::external_import::confirm(&self.frame, "移除此组织成员？") {
-                    self.send(
-                        "移除成员",
-                        "DELETE",
-                        &format!("{path}/{}", row["id"]),
-                        Value::Null,
-                    );
-                }
-            }
-            ("department-admins", "remove") if !row.is_null() => {
-                if super::super::external_import::confirm(&self.frame, "撤销所选部门管理员？")
+            ("memberships" | "department-admins", "remove") if !row.is_null() => {
+                if let Some((title, message, action, suffix)) =
+                    assignment::removal(section.path, &row)
                 {
-                    self.send(
-                        "撤销管理员",
-                        "DELETE",
-                        &format!("{path}/{}/{}", row["department_id"], row["user_id"]),
-                        Value::Null,
-                    );
+                    if crate::gui::feedback::confirm_removal(
+                        &self.dialog,
+                        &title,
+                        &message,
+                        action,
+                        "取消",
+                    ) {
+                        self.send(action, "DELETE", &format!("{path}/{suffix}"), Value::Null);
+                    }
+                } else {
+                    crate::gui::feedback::error(&self.dialog, "所选身份不完整，请刷新后重新选择。");
                 }
             }
-            ("memberships" | "member-limit-details", "edit") if !row.is_null() => member(
-                &self.frame,
-                self.api.clone(),
-                &prefix,
-                &row,
-                self.unit["can_manage"] == true,
-                self.unit["can_manage"] == true || self.unit["can_manage_members"] == true,
-                self.money,
-            ),
             ("allocation-policy", "edit") => {
                 edit_allocation(&self.frame, self.api.clone(), &path, &data);
             }
@@ -934,11 +1222,10 @@ fn member(
     row: &Value,
     manage: bool,
     editable: bool,
-    _money: crate::desktop::squad_money::Money,
-) {
+) -> bool {
     if row["user_id"].as_u64().is_none_or(|n| n == 0) {
         super::super::show_error(frame, "成员身份不完整，请重新读取");
-        return;
+        return false;
     }
     let dialog = workspace_dialog(frame, "成员详情", Size::new(820, 660));
     let view = super::super::squad_view::member::Member::new(&dialog, row, manage, editable);
@@ -956,14 +1243,16 @@ fn member(
         dialog.show_modal();
         dialog_job::finish_dialog(dialog);
         dialog.destroy();
-        return;
+        return false;
     }
     let base = format!("{prefix}/members/{}", row["user_id"]);
     let (v, a, f, b, r) = (view.clone(), api.clone(), *frame, base.clone(), row.clone());
     let load: Rc<dyn Fn(usize, bool)> = Rc::new(move |index, force| {
         if v.has(index) && !force {
-            v.select(index);
-            v.status.set_label("");
+            if v.current() != index {
+                v.select(index);
+                v.status.set_label("");
+            }
             return;
         }
         let Some(&(suffix, _)) = v.sections.get(index) else {
@@ -1051,6 +1340,8 @@ fn member(
     });
     let l = load.clone();
     view.on_select(move |i| l(i, false));
+    let changed = Rc::new(Cell::new(false));
+    let committed = changed.clone();
     let (v, b) = (view.clone(), base.clone());
     let (saved, refresh) = (view.clone(), load.clone());
     let job = dialog_job::bind_open(
@@ -1066,6 +1357,8 @@ fn member(
             ))
         },
         move |_| {
+            committed.set(true);
+            saved.mark_saved();
             if saved.sections[saved.current()].0 != "profile" {
                 refresh(saved.current(), true);
             }
@@ -1087,6 +1380,7 @@ fn member(
             "解除管理员设置的扣费身份锁定？",
         ),
     ] {
+        let changed = changed.clone();
         let (f, a, b, l, v) = (
             *frame,
             api.clone(),
@@ -1095,7 +1389,19 @@ fn member(
             view.clone(),
         );
         button.on_click(move |_| {
-            if super::super::external_import::confirm(&f, message) {
+            let confirmed = if suffix == "limits/reset" {
+                super::super::feedback::confirm_removal(
+                    &f,
+                    "重置本期用量",
+                    message,
+                    "重置用量",
+                    "取消",
+                )
+            } else {
+                super::super::external_import::confirm(&f, message)
+            };
+            if confirmed {
+                let committed = changed.clone();
                 let loaded = l.clone();
                 let selected = v.clone();
                 v.set_loading(true);
@@ -1110,6 +1416,7 @@ fn member(
                         selected.set_loading(false);
                         selected.status.set_label("");
                         if result.is_some() {
+                            committed.set(true);
                             loaded(selected.current(), true);
                         }
                     },
@@ -1125,12 +1432,13 @@ fn member(
     drop(job);
     dialog_job::finish_dialog(dialog);
     dialog.destroy();
+    changed.get()
 }
 
-fn reorder_departments(frame: &Frame, api: ApiClient, prefix: &str, rows: &[Value]) {
+fn reorder_departments(frame: &Frame, api: ApiClient, prefix: &str, rows: &[Value]) -> bool {
     if rows.len() < 2 {
         super::super::show_info(frame, "至少需要两个部门才能调整排序");
-        return;
+        return false;
     }
     let items = Rc::new(RefCell::new(rows.to_vec()));
     let chrome = SquadDialog::new(
@@ -1155,10 +1463,27 @@ fn reorder_departments(frame: &Frame, api: ApiClient, prefix: &str, rows: &[Valu
     list.set_selection(0, true);
     column.add(&list, 1, SizerFlag::Expand, 0);
     let controls = BoxSizer::builder(Orientation::Horizontal).build();
-    for (label, delta) in [("上移", -1isize), ("下移", 1)] {
+    let save = Button::builder(&dialog).with_label("保存排序").build();
+    let [up, down] = ["上移", "下移"].map(|label| {
         let button = Button::builder(&card).with_label(label).build();
         controls.add(&button, 0, SizerFlag::Right, card.from_dip(8));
+        button
+    });
+    let original = rows.iter().map(|r| r["id"].clone()).collect::<Vec<_>>();
+    let entries = items.clone();
+    let update = Rc::new(move || {
+        let rows = entries.borrow();
+        let selected = list.get_selection().map(|index| index as usize);
+        up.enable(selected.is_some_and(|index| index > 0));
+        down.enable(selected.is_some_and(|index| index + 1 < rows.len()));
+        save.set_primary(rows.iter().map(|r| &r["id"]).ne(original.iter()));
+    });
+    update();
+    let changed = update.clone();
+    list.on_selection_changed(move |_| changed());
+    for (button, delta) in [(up, -1isize), (down, 1)] {
         let items = items.clone();
+        let update = update.clone();
         button.on_click(move |_| {
             let Some(index) = list.get_selection().map(|n| n as usize) else {
                 return;
@@ -1169,11 +1494,13 @@ fn reorder_departments(frame: &Frame, api: ApiClient, prefix: &str, rows: &[Valu
                 return;
             }
             rows.swap(index, target as usize);
+            drop(rows);
             list.clear();
-            for row in rows.iter() {
+            for row in items.borrow().iter() {
                 list.append(row["name"].as_str().unwrap_or("部门"));
             }
             list.set_selection(target as u32, true);
+            update();
         });
     }
     column.add_sizer(
@@ -1190,10 +1517,6 @@ fn reorder_departments(frame: &Frame, api: ApiClient, prefix: &str, rows: &[Valu
     chrome
         .actions
         .add(&back, 0, SizerFlag::Right, dialog.from_dip(8));
-    let save = Button::builder(&dialog)
-        .with_label("保存排序")
-        .with_kind(ButtonKind::Primary)
-        .build();
     chrome.actions.add(&save, 0, SizerFlag::default(), 0);
     let status = chrome.status;
     let path = format!("{prefix}/departments/reorder");
@@ -1204,34 +1527,15 @@ fn reorder_departments(frame: &Frame, api: ApiClient, prefix: &str, rows: &[Valu
         ))
     });
     chrome.finish();
-    dialog.show_modal();
+    let saved = dialog.show_modal() == ID_OK;
     drop(job);
     dialog_job::finish_dialog(dialog);
     dialog.destroy();
+    saved
 }
-fn batch_members(ui: &Workspace) {
+fn batch_members(ui: &Workspace, action: &'static str) {
     let frame = &ui.frame;
     let prefix = ui.prefix();
-    let actions = if ui.unit["can_manage"] == true {
-        vec![
-            "批量加入部门",
-            "批量设置限额",
-            "批量重置用量",
-            "批量调整余额",
-            "批量菜单权限",
-        ]
-    } else {
-        vec!["批量加入部门", "批量调整余额", "批量菜单权限"]
-    };
-    let options = actions
-        .iter()
-        .enumerate()
-        .map(|(i, name)| json!({"name":name,"id":i}))
-        .collect::<Vec<_>>();
-    let Some(action) = choose(frame, "成员批量设置", &options, "name") else {
-        return;
-    };
-    let action = action["name"].as_str().unwrap_or("").to_owned();
     let request = if action == "批量加入部门" {
         let term = forms::prompt(frame, "查找要加入的成员", "query", "");
         let Some(term) = term else {
@@ -1253,7 +1557,7 @@ fn batch_members(ui: &Workspace) {
                 rows.push(row.clone());
             }
         }
-        batch_members_loaded(ui, &action, rows);
+        batch_members_loaded(ui, action, rows);
     });
 }
 fn batch_members_loaded(ui: &Workspace, action: &str, rows: Vec<Value>) {
@@ -1302,9 +1606,12 @@ fn batch_members_loaded(ui: &Workspace, action: &str, rows: Vec<Value>) {
         return;
     }
     if action == "批量重置用量" {
-        if super::super::external_import::confirm(
+        if super::super::feedback::confirm_removal(
             frame,
+            action,
             &format!("重置所选 {} 位成员本期已用额度？", ids.len()),
+            "批量重置",
+            "取消",
         ) {
             ui.send(
                 action,

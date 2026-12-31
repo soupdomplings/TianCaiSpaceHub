@@ -19,12 +19,31 @@ pub(super) enum ButtonKind {
     Caption,
     CaptionClose,
     CalendarDay,
+    ModelName,
+    ModelRemove,
+    Info,
+    Disclosure,
+    // WxdActionButton uses this value for toggle input and accessibility.
+    Switch = 15,
 }
+const PEER_HOVERED: u32 = 1 << 18;
 #[derive(Clone, Copy)]
 pub(super) struct Button {
     native: ActionButton,
 }
 impl Button {
+    pub fn switch(parent: &Panel, name: &str, label: &str, size: Size) -> Self {
+        // A Win32 BUTTON can repaint itself on BM_SETCHECK after our paint event.
+        // Use the same app-painted control as the rest of the command bar.
+        let button = Self::builder(parent)
+            .with_kind(ButtonKind::Switch)
+            .with_label(label)
+            .with_size(size)
+            .build();
+        button.set_name(name);
+        button.set_max_size(button.get_min_size());
+        button
+    }
     pub fn set_default(&self) {
         self.set_kind(ButtonKind::Primary);
         self.native.set_default();
@@ -35,7 +54,6 @@ impl Button {
             label: String::new(),
             size: None,
             kind: ButtonKind::Secondary,
-            explicit_kind: false,
             id: ID_ANY,
             icon: Icon::None,
         }
@@ -48,8 +66,32 @@ impl Button {
         self.native.get_label().unwrap_or_default()
     }
     pub fn set_kind(&self, kind: ButtonKind) {
-        self.native
-            .set_presentation((self.native.presentation() & !0xff) | kind as u32);
+        let current = self.native.presentation();
+        if current & 0xff != kind as u32 {
+            self.native
+                .set_presentation((current & !0xff) | kind as u32);
+        }
+    }
+    pub fn set_primary(&self, primary: bool) {
+        self.set_kind(if primary {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Secondary
+        });
+    }
+    #[cfg(test)]
+    pub fn is_primary(&self) -> bool {
+        self.native.presentation() & 0xff == ButtonKind::Primary as u32
+    }
+    pub fn mark_removal(&self) {
+        self.set_kind(ButtonKind::Secondary);
+        self.set_foreground_color(theme::theme().error);
+    }
+    pub fn set_peer_hovered(&self, hovered: bool) {
+        let current = self.native.presentation();
+        if (current & PEER_HOVERED != 0) != hovered {
+            self.native.set_presentation(current ^ PEER_HOVERED);
+        }
     }
     pub fn set_icon(&self, icon: Icon) {
         self.native
@@ -96,6 +138,125 @@ impl ButtonEvents for Button {}
 mod motion_tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn switch_uses_application_control_and_commits_once_per_gesture() {
+        use std::{cell::Cell, rc::Rc};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetClassNameW, SendMessageW, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        };
+        wxdragon::app::render_offscreen(|| {
+            theme::init(theme::ThemeMode::Light);
+            let frame = Frame::builder().with_title("isolated switch").build();
+            let panel = Panel::builder(&frame).build();
+            let switch = Button::switch(&panel, "测试开关", "", Size::new(46, 34));
+            switch.set_size(switch.get_min_size());
+            let handle = switch.get_handle();
+            let mut class = [0u16; 128];
+            let len = unsafe { GetClassNameW(handle, class.as_mut_ptr(), class.len() as i32) };
+            assert!(len > 0);
+            let class = String::from_utf16_lossy(&class[..len as usize]);
+            assert!(
+                !class.eq_ignore_ascii_case("Button"),
+                "Windows owns the switch surface"
+            );
+            let count = Rc::new(Cell::new(0));
+            let calls = count.clone();
+            switch.on_click(move |_| calls.set(calls.get() + 1));
+            let space = || unsafe {
+                SendMessageW(handle, WM_KEYDOWN, 32, 0);
+                SendMessageW(handle, WM_KEYDOWN, 32, 0);
+                SendMessageW(handle, WM_KEYUP, 32, 0);
+            };
+            space();
+            assert!(switch.selected());
+            assert_eq!(count.get(), 1);
+            unsafe {
+                SendMessageW(handle, WM_LBUTTONDOWN, 1, 0x000a000a);
+                SendMessageW(handle, WM_LBUTTONUP, 0, 0x000a000a);
+            }
+            assert!(!switch.selected());
+            assert_eq!(count.get(), 2);
+            switch.set_selected(true);
+            switch.enable(false);
+            space();
+            assert!(switch.selected());
+            assert_eq!(count.get(), 2);
+            switch.set_label("开 · 立即生效");
+            assert_eq!(switch.get_name(), "测试开关");
+            assert!(!frame.is_shown());
+            println!("switch class={class}, callbacks={}", count.get());
+            frame.destroy();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[ignore = "offscreen action button raster verification"]
+    fn action_buttons_distinguish_pointer_and_disabled_states() {
+        use wxdragon::dc::MemoryDC;
+        wxdragon::app::render_offscreen(|| {
+            for (mode, name) in [
+                (theme::ThemeMode::Light, "light"),
+                (theme::ThemeMode::Dark, "dark"),
+            ] {
+                theme::init(mode);
+                let t = theme::theme();
+                let mut bmp = Bitmap::new(560, 168).unwrap();
+                {
+                    let mut mem = MemoryDC::new();
+                    mem.select_object(&mut bmp);
+                    let graphics = GraphicsDC::new(&mem);
+                    let c = Canvas::new(&graphics, 1.0);
+                    c.clear(t.bg_app);
+                    let rows = [
+                        (ButtonKind::Primary, "保存"),
+                        (ButtonKind::Secondary, "检查与修复"),
+                        (ButtonKind::Ghost, "更多"),
+                    ];
+                    for (i, (state, title)) in [(8, "常态"), (9, "悬停"), (11, "按下"), (0, "禁用")]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let x = 16 + i as i32 * 136;
+                        c.label(
+                            title,
+                            Rect::new(x, 6, 120, 24),
+                            12,
+                            false,
+                            t.ink_secondary,
+                            true,
+                        );
+                        for (j, (kind, label)) in rows.into_iter().enumerate() {
+                            let r = Rect::new(x, 34 + j as i32 * 42, 120, 34);
+                            draw_button(&c, r, label, kind as u32, state, t.ink_primary);
+                        }
+                    }
+                }
+                let mut pixels = bmp.get_rgba_data().unwrap();
+                for px in pixels.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+                let image = image::RgbaImage::from_raw(560, 168, pixels).unwrap();
+                let sample = |col: u32, row: u32| image.get_pixel(26 + col * 136, 51 + row * 42);
+                for row in [0, 1] {
+                    assert_ne!(sample(0, row), sample(1, row));
+                    assert_ne!(sample(1, row), sample(2, row));
+                }
+                assert_ne!(sample(3, 1), sample(0, 1));
+                assert_eq!(sample(3, 2), image.get_pixel(0, 0));
+                if let Some(dir) = std::env::var_os("TIANCAI_NATIVE_REVIEW_DIR") {
+                    std::fs::create_dir_all(&dir).unwrap();
+                    image
+                        .save(
+                            std::path::PathBuf::from(dir).join(format!("button-states-{name}.png")),
+                        )
+                        .unwrap();
+                }
+            }
+        })
+        .unwrap();
+    }
 
     #[test]
     #[ignore = "isolated offscreen native menu motion fixture"]
@@ -167,7 +328,6 @@ pub(super) struct ButtonBuilder<'a> {
     label: String,
     size: Option<Size>,
     kind: ButtonKind,
-    explicit_kind: bool,
     id: i64,
     icon: Icon,
 }
@@ -183,13 +343,11 @@ impl<'a> ButtonBuilder<'a> {
     pub fn with_style(mut self, style: ButtonStyle) -> Self {
         if style.contains(ButtonStyle::BorderNone) {
             self.kind = ButtonKind::Ghost;
-            self.explicit_kind = true;
         }
         self
     }
     pub fn with_kind(mut self, kind: ButtonKind) -> Self {
         self.kind = kind;
-        self.explicit_kind = true;
         self
     }
     pub fn with_icon(mut self, icon: Icon) -> Self {
@@ -201,21 +359,11 @@ impl<'a> ButtonBuilder<'a> {
         self
     }
     pub fn build(self) -> Button {
-        let kind = if !self.explicit_kind
-            && self.kind == ButtonKind::Secondary
-            && ["保存", "添加", "导入", "登录", "确认", "复用"]
-                .iter()
-                .any(|p| self.label.starts_with(p))
-        {
-            ButtonKind::Primary
-        } else {
-            self.kind
-        };
         let native = ActionButton::new(self.parent, self.id as i32, &self.label);
         native.set_font(&theme::font(theme::TextRole::Body));
         native.set_background_color(self.parent.get_background_color());
         native.set_foreground_color(theme::theme().ink_primary);
-        native.set_presentation(kind as u32 | ((self.icon as u32) << 8));
+        native.set_presentation(self.kind as u32 | ((self.icon as u32) << 8));
         let button = Button { native };
         let size = self.size.unwrap_or(Size::new(
             (self
@@ -290,6 +438,191 @@ pub(super) fn draw_button(
     let focus = state & 4 != 0;
     let enabled = state & 8 != 0;
     let icon = Icon::from_code((p >> 8) & 0xff);
+    if kind == ButtonKind::Switch as u32 {
+        let (width, height) = (r.width, r.height);
+        let mid = height / 2;
+        let compact = label.is_empty();
+        let x = if compact { (width - 40) / 2 } else { 5 };
+        if focus {
+            c.rounded(
+                Rect::new(1, 1, (width - 2).max(1), (height - 2).max(1)),
+                8,
+                t.bg_card,
+                Some(t.accent),
+            );
+        }
+        c.rounded(
+            Rect::new(x, mid - 11, 40, 22),
+            11,
+            if !enabled {
+                t.border
+            } else if selected {
+                t.accent
+            } else if compact {
+                Colour::rgb(128, 139, 156)
+            } else {
+                t.ink_muted
+            },
+            None,
+        );
+        c.dot(
+            x + if selected { 29 } else { 11 },
+            mid,
+            if compact { 9 } else { 8 },
+            if compact && selected {
+                t.on_accent
+            } else {
+                Colour::rgb(255, 255, 255)
+            },
+        );
+        if !compact {
+            c.label(
+                label,
+                Rect::new(52, 0, (width - 56).max(1), height),
+                13,
+                false,
+                t.ink_primary,
+                false,
+            );
+        }
+        return;
+    }
+    if kind == ButtonKind::Info as u32 || kind == ButtonKind::Disclosure as u32 {
+        let active = enabled && (hover || pressed || focus);
+        let ink = if active { t.accent } else { t.ink_secondary };
+        let bg = if active && pressed {
+            t.bg_muted
+        } else if active && hover {
+            t.bg_card_alt
+        } else {
+            t.bg_card
+        };
+        if active {
+            c.rounded(
+                Rect::new(1, 1, r.width - 2, r.height - 2),
+                theme::BUTTON_RADIUS,
+                bg,
+                focus.then_some(t.accent),
+            );
+        }
+        if kind == ButtonKind::Info as u32 {
+            let (x, y) = (r.width / 2, r.height / 2);
+            c.rounded(Rect::new(x - 8, y - 8, 16, 16), 8, bg, Some(ink));
+            c.dot(x, y - 4, 1, ink);
+            c.line(Point::new(x, y - 1), Point::new(x, y + 4), ink, false);
+            return;
+        }
+        // Tab-separated parts keep the full row as one accessible button.
+        let mut parts = label.splitn(3, '\t');
+        let title = parts.next().unwrap_or_default();
+        let detail = parts.next().unwrap_or_default();
+        let status = parts.next().unwrap_or_default();
+        let mut end = r.width - 23;
+        c.icon(
+            icon,
+            Rect::new(r.width - 17, (r.height - 17) / 2, 17, 17),
+            ink,
+        );
+        for (part, color, bold) in [(status, t.warn, true), (detail, t.ink_secondary, false)] {
+            if !part.is_empty() {
+                c.font(13, bold);
+                let width = ((c.dc.get_text_extent(part).0 as f64 / c.scale).ceil() as i32 + 2)
+                    .min((end - 120).max(1));
+                c.label(
+                    part,
+                    Rect::new(end - width, 0, width, r.height),
+                    13,
+                    bold,
+                    color,
+                    false,
+                );
+                end -= width + 8;
+            }
+        }
+        c.label(
+            title,
+            Rect::new(0, 0, end.max(1), r.height),
+            14,
+            false,
+            if active { t.accent } else { foreground },
+            false,
+        );
+        return;
+    }
+    if kind == ButtonKind::ModelName as u32 || kind == ButtonKind::ModelRemove as u32 {
+        // Two native focus targets, one continuous row. Extend the inner
+        // corners past the clip edge so the background joins without a seam.
+        let action = kind == ButtonKind::ModelRemove as u32;
+        let hot = hover || pressed || p & PEER_HOVERED != 0;
+        let fill = if selected {
+            t.bg_muted
+        } else if hot {
+            t.bg_card_alt
+        } else {
+            t.bg_app
+        };
+        let join = theme::BUTTON_RADIUS + 1;
+        c.rounded(
+            Rect::new(
+                if action { 1 - join } else { 1 },
+                1,
+                r.width + join - 2,
+                r.height - 2,
+            ),
+            theme::BUTTON_RADIUS,
+            fill,
+            None,
+        );
+        if action {
+            if enabled && (hot || focus) {
+                let (x, y) = (r.width / 2 - 1, r.height / 2);
+                if hover || pressed || focus {
+                    c.rounded(
+                        Rect::new(x - 12, y - 12, 24, 24),
+                        12,
+                        t.bg_card,
+                        focus.then_some(t.accent),
+                    );
+                }
+                c.icon(
+                    Icon::WindowClose,
+                    Rect::new(x - 8, y - 8, 16, 16),
+                    if hover || pressed {
+                        t.error
+                    } else {
+                        t.ink_secondary
+                    },
+                );
+            }
+        } else {
+            if focus {
+                c.rounded(
+                    Rect::new(1, 1, r.width - 2, r.height - 2),
+                    theme::BUTTON_RADIUS,
+                    fill,
+                    Some(t.accent),
+                );
+            }
+            if selected {
+                c.rounded(Rect::new(2, 10, 3, r.height - 20), 2, t.accent, None);
+            }
+            c.label(
+                label,
+                Rect::new(12, 0, r.width - 14, r.height),
+                13,
+                selected,
+                if !enabled {
+                    t.ink_muted
+                } else if selected {
+                    t.accent
+                } else {
+                    foreground
+                },
+                false,
+            );
+        }
+        return;
+    }
     if kind == ButtonKind::Caption as u32 || kind == ButtonKind::CaptionClose as u32 {
         let closing = kind == ButtonKind::CaptionClose as u32 && (hover || pressed);
         c.rounded(
@@ -323,24 +656,35 @@ pub(super) fn draw_button(
         );
         return;
     }
+    let blend = |from: Colour, to: Colour, amount: f64| {
+        let mix = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * amount).round() as u8;
+        Colour::rgb(mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b))
+    };
+    let secondary = kind == ButtonKind::Secondary as u32 && !selected;
     let fill = if !enabled {
-        t.bg_card_alt
+        if secondary { t.bg_card } else { t.bg_card_alt }
     } else if kind == ButtonKind::Primary as u32 {
-        if pressed || hover {
+        if pressed {
+            blend(t.accent_hover, t.ink_primary, 0.2)
+        } else if hover {
             t.accent_hover
         } else {
             t.accent
         }
     } else if selected {
         t.bg_muted
-    } else if hover || pressed {
-        t.bg_card_alt
-    } else if kind == ButtonKind::Secondary as u32 || kind == ButtonKind::Tile as u32 {
-        if kind == ButtonKind::Tile as u32 {
-            t.bg_card
+    } else if secondary {
+        if pressed {
+            blend(t.bg_card_alt, t.ink_primary, 0.14)
+        } else if hover {
+            blend(t.bg_card_alt, t.ink_primary, 0.07)
         } else {
             t.bg_card_alt
         }
+    } else if hover || pressed {
+        t.bg_card_alt
+    } else if kind == ButtonKind::Tile as u32 {
+        t.bg_card
     } else {
         t.bg_app
     };
@@ -352,10 +696,6 @@ pub(super) fn draw_button(
         t.accent
     } else {
         foreground
-    };
-    let blend = |from: Colour, to: Colour, amount: f64| {
-        let mix = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * amount).round() as u8;
-        Colour::rgb(mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b))
     };
     let fill = if transition && enabled {
         blend(
@@ -382,6 +722,7 @@ pub(super) fn draw_button(
         (r.height - 2).max(1),
     );
     if kind != ButtonKind::Tab as u32
+        && !(kind == ButtonKind::Ghost as u32 && !enabled && !selected)
         && !((kind == ButtonKind::Ghost as u32
             || kind == ButtonKind::Nav as u32
             || kind == ButtonKind::CalendarDay as u32)
@@ -409,6 +750,8 @@ pub(super) fn draw_button(
                 Some(t.accent)
             } else if kind == ButtonKind::Tile as u32 && selected {
                 Some(t.accent)
+            } else if secondary && !enabled {
+                Some(t.border)
             } else {
                 None
             },
@@ -417,9 +760,32 @@ pub(super) fn draw_button(
     if p & 0x8000_0000 != 0 {
         let phase = ((p >> 24) & 31) as f64 / 32.0 * std::f64::consts::TAU;
         let radius = 7.5 + phase.sin() * 1.5;
+        c.font(13, false);
+        let width = (c.dc.get_text_extent(label).0 as f64 / c.scale).ceil() as i32;
+        if !theme::motion_enabled() && !label.is_empty() {
+            let verb = if width + 8 <= r.width {
+                label
+            } else {
+                "加载"
+            };
+            c.label(verb, r, 13, false, text, true);
+            return;
+        }
+        let mut center = r.x + r.width / 2;
+        if !label.is_empty() && !label.contains('\n') && width + 38 <= r.width {
+            center -= (width + 6) / 2;
+            c.label(
+                label,
+                Rect::new(center + 17, r.y, width, r.height),
+                13,
+                false,
+                text,
+                false,
+            );
+        }
         for index in 0..12 {
             let angle = index as f64 / 12.0 * std::f64::consts::TAU;
-            let x = r.x + r.width / 2 + (radius * angle.cos()).round() as i32;
+            let x = center + (radius * angle.cos()).round() as i32;
             let y = r.y + r.height / 2 + (radius * angle.sin()).round() as i32;
             c.rounded(Rect::new(x - 1, y - 1, 3, 3), 2, text, None);
         }
@@ -566,6 +932,14 @@ pub(super) fn draw_button(
 }
 
 pub(super) fn paint_surface(panel: Panel, radius: i32) {
+    paint_surface_with_border(panel, radius, || None);
+}
+
+pub(super) fn paint_surface_with_border(
+    panel: Panel,
+    radius: i32,
+    border: impl Fn() -> Option<Colour> + 'static,
+) {
     super::visual::redraw_on_resize(panel);
     panel.set_background_style(BackgroundStyle::Paint);
     panel.set_background_color(theme::theme().bg_card);
@@ -590,7 +964,7 @@ pub(super) fn paint_surface(panel: Panel, radius: i32) {
             ),
             radius,
             theme::theme().bg_card,
-            None,
+            border(),
         );
     });
 }
@@ -795,6 +1169,9 @@ impl TextCtrl {
     }
     pub fn get_value(&self) -> String {
         self.native.get_value()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.native.get_last_position() == 0
     }
     pub fn set_hint(&self, hint: &str) {
         self.native.set_hint(hint);

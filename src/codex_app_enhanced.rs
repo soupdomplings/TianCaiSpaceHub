@@ -15,9 +15,11 @@ use tokio_tungstenite::{
 };
 use url::{Host, Url};
 
-use crate::chain_log;
+use crate::{app_state::SharedState, chain_log};
 
 mod model_controls;
+mod recheck;
+pub(super) use recheck::{prediction_settings_changed, recheck_launch};
 
 const DEFAULT_CDP_PORT: u16 = 9335;
 const CODEX_APP_READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,7 +37,7 @@ const BROWSER_ATTACH_MAX_ATTEMPTS: usize = 2;
 // after that window so a cold renderer does not accumulate retry timers.
 const ENHANCED_SCRIPT_RETRY_INTERVAL: Duration = Duration::from_secs(43);
 const ENHANCED_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(250);
-const ENHANCED_SCRIPT_VERSION: u64 = 27;
+const ENHANCED_SCRIPT_VERSION: u64 = 35;
 
 #[derive(Debug, thiserror::Error)]
 #[error("Codex App 未在 30 秒内开放本地 CDP 端口 {0}")]
@@ -57,7 +59,7 @@ fn cdp_socket_config() -> WebSocketConfig {
 #[derive(Default)]
 struct RetainedCdpSessions {
     browser: Option<tokio::task::JoinHandle<()>>,
-    page: Option<tokio::task::JoinHandle<()>>,
+    page: Option<recheck::PageSession>,
 }
 
 static ENHANCED_CDP_SESSIONS: OnceLock<Mutex<RetainedCdpSessions>> = OnceLock::new();
@@ -87,7 +89,44 @@ const LEGACY_CODEXHUB_FEATURE_GATES: &[&str] = &[
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+enum LaunchStage {
+    Models,
+    Snapshot,
+    Mode,
+    Address,
+    Connection,
+    Sync,
+}
+
+// Per-attempt facts only. Dropping an in-flight future on timeout must not
+// lose completed steps or inherit the preceding attempt's renderer state.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LaunchProgress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_stage: Option<LaunchStage>,
+    recovery_snapshot: Option<bool>,
+    commands_mode: Option<bool>,
+    mode_changed: Option<bool>,
+    persistent_configured: Option<bool>,
+    persistent_migrated: Option<bool>,
+    api_base_configured: Option<bool>,
+    desktop_connected: Option<bool>,
+    startup_elapsed_ms: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct LaunchFailure {
+    pub error: anyhow::Error,
+    pub report: LaunchProgress,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EnhancedLaunchReport {
+    launch_id: String,
+    #[serde(flatten)]
+    progress: LaunchProgress,
     pub port: u16,
     pub launched: bool,
     pub target_id: String,
@@ -98,6 +137,7 @@ pub struct EnhancedLaunchReport {
     pub available_models: Vec<String>,
     pub use_hidden_models: bool,
     pub key_gates_enabled: usize,
+    key_gates_expected: usize,
     pub i18n_enabled: bool,
     pub fast_initialize_applied: bool,
     pub fast_initialize_source: Option<String>,
@@ -127,7 +167,17 @@ pub struct EnhancedLaunchReport {
     pub plugin_catalog_cache_refresh_attempted: bool,
     pub plugin_catalog_cache_refreshed: bool,
     pub plugin_catalog_cache_refresh_error: Option<String>,
-    pub startup_elapsed_ms: u64,
+    remote_control_configured: Option<bool>,
+    remote_control_supported: Option<bool>,
+    history_recovery_installed: bool,
+    history_resume_adapted: bool,
+    history_retry_adapted: bool,
+    in_app_browser: Option<InAppBrowserStatus>,
+    runtime_evidence: RuntimeEvidence,
+    source_observed: SourceObserved,
+    native_controls: NativeControls,
+    in_app_browser_adapted: bool,
+    model_controls_source: ModelControlsSourceStatus,
     pub model_controls_enabled: bool,
     pub model_controls_ready: bool,
 }
@@ -202,33 +252,44 @@ struct EarlyAttachDiagnostics {
     fallback: Option<String>,
 }
 
-pub async fn launch_and_inject(
+pub(super) async fn launch_and_inject(
     models: Vec<String>,
     backend_url: &str,
-) -> Result<EnhancedLaunchReport> {
-    let _access = crate::codex_access::operation()?;
-    if !crate::codex_app_config::codex_app_initialized()? {
-        bail!("请先在接入设置中初始化 Codex 配置。");
-    }
-    tokio::time::timeout(
+    predictions: Option<SharedState>,
+) -> Result<EnhancedLaunchReport, LaunchFailure> {
+    let started = Instant::now();
+    let mut progress = LaunchProgress::default();
+    let result = tokio::time::timeout(
         ENHANCED_LAUNCH_TIMEOUT,
-        launch_and_inject_inner(models, backend_url),
+        launch_and_inject_inner(models, backend_url, predictions, started, &mut progress),
     )
     .await
-    .map_err(|_| {
+    .unwrap_or_else(|_| {
         chain_log::write_line(format!(
             "[codex_app_enhanced] event=enhanced_launch_timeout limit_seconds={}",
             ENHANCED_LAUNCH_TIMEOUT.as_secs()
         ));
-        anyhow!("增强启动等待超时，尚未确认配置同步完成。请保留此提示并导出连接诊断包。")
-    })?
+        Err(anyhow!("增强启动等待超时，尚未确认配置同步完成。请保留此提示并导出连接诊断包。"))
+    });
+    result.map_err(|error| {
+        progress.startup_elapsed_ms = started.elapsed().as_millis() as u64;
+        LaunchFailure { error, report: progress }
+    })
 }
 
 async fn launch_and_inject_inner(
     models: Vec<String>,
     backend_url: &str,
+    predictions: Option<SharedState>,
+    started: Instant,
+    progress: &mut LaunchProgress,
 ) -> Result<EnhancedLaunchReport> {
-    let started = Instant::now();
+    progress.failure_stage = Some(LaunchStage::Snapshot);
+    let _access = crate::codex_access::operation()?;
+    if !crate::codex_app_config::codex_app_initialized()? {
+        bail!("请先在接入设置中初始化 Codex 配置。");
+    }
+    progress.failure_stage = Some(LaunchStage::Models);
     let models = normalized_models(models);
     if models.is_empty() {
         bail!("Codex 可见模型列表为空，请先在 Codex 接入页面保存模型");
@@ -237,38 +298,64 @@ async fn launch_and_inject_inner(
         "[codex_app_enhanced] event=launch_start model_count={}",
         models.len()
     ));
-    crate::codex_app_config::prepare_codex_app_config_recovery_snapshot(None)
+    progress.failure_stage = Some(LaunchStage::Snapshot);
+    let snapshot = crate::codex_app_config::prepare_codex_app_config_recovery_snapshot(None)
         .context("准备 Codex 配置恢复快照失败")?;
+    progress.recovery_snapshot = Some(snapshot.is_some());
 
+    progress.failure_stage = Some(LaunchStage::Connection);
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(2))
         .build()?;
-    let adapt_model_controls = crate::codex_app_config::model_controls_runtime_enabled(backend_url);
-    let source = enhanced_statsig_script(&models, backend_url, adapt_model_controls)?;
     let browser_failure = BrowserSessionFailure::default();
     let mut launched = false;
     let mut early_attach = EarlyAttachDiagnostics::default();
     let app_running = tokio::task::spawn_blocking(codex_app_is_running)
         .await
         .context("检测 Codex App 进程失败")??;
-    let conversation_mode_changed =
-        crate::codex_app_config::prepare_codex_app_conversation_mode(None, app_running)?;
+    progress.failure_stage = Some(LaunchStage::Mode);
+    let settings = crate::codex_app_config::prepare_codex_app_launch_settings(
+        None, app_running, backend_url,
+    )?;
+    progress.commands_mode = Some(true);
+    progress.mode_changed = Some(settings.mode_changed);
+    progress.persistent_migrated = Some(settings.persistent_migrated);
+    progress.persistent_configured = settings.persistent_configured;
     chain_log::write_line(format!(
-        "[codex_app_enhanced] event=conversation_mode_ready mode=STEPS_COMMANDS changed={conversation_mode_changed}"
+        "[codex_app_enhanced] event=conversation_mode_ready mode=STEPS_COMMANDS changed={} persistent_migrated={}",
+        settings.mode_changed, settings.persistent_migrated
     ));
-    let mut target = if app_running {
-        match find_app_target(&client, DEFAULT_CDP_PORT).await? {
-            Some(target) => {
-                crate::codex_app_config::configure_gui_direct_api_base(backend_url)
-                    .map_err(|err| anyhow!("配置 CODEX_API_BASE_URL 失败: {err}"))?;
-                target
-            }
-            None => bail!("Codex App 正在运行。请先完全退出，再使用增强模式启动 Codex"),
-        }
+    progress.failure_stage = Some(LaunchStage::Address);
+    let adapt_model_controls = settings.model_controls_enabled;
+    let launch_id = uuid::Uuid::new_v4().to_string();
+    let predictions = predictions.filter(|_| settings.managed_gateway);
+    let source = enhanced_statsig_script(
+        &models,
+        backend_url,
+        adapt_model_controls,
+        settings.managed_gateway,
+        predictions.is_some(),
+        &launch_id,
+    )?;
+    let existing = if app_running {
+        progress.failure_stage = Some(LaunchStage::Connection);
+        let target = find_app_target(&client, DEFAULT_CDP_PORT)
+            .await?
+            .context("Codex App 正在运行。请先完全退出，再使用增强模式启动 Codex")?;
+        progress.desktop_connected = Some(true);
+        Some(target)
     } else {
-        crate::codex_app_config::configure_gui_direct_api_base(backend_url)
-            .map_err(|err| anyhow!("配置 CODEX_API_BASE_URL 失败: {err}"))?;
+        None
+    };
+    progress.failure_stage = Some(LaunchStage::Address);
+    crate::codex_app_config::configure_gui_direct_api_base(backend_url)
+        .map_err(|err| anyhow!("配置 CODEX_API_BASE_URL 失败: {err}"))?;
+    progress.api_base_configured = Some(true);
+    progress.failure_stage = Some(LaunchStage::Connection);
+    let mut target = if let Some(target) = existing {
+        target
+    } else {
         let early_attach_blocked = match find_browser_websocket_url(&client, DEFAULT_CDP_PORT).await
         {
             Ok(Some(_)) => Some(format!(
@@ -319,6 +406,8 @@ async fn launch_and_inject_inner(
         }
         wait_for_app_target(&client, DEFAULT_CDP_PORT).await?
     };
+    progress.desktop_connected = Some(true);
+    progress.failure_stage = Some(LaunchStage::Sync);
     chain_log::write_line(format!(
         "[codex_app_enhanced] event=target_ready elapsed_ms={} launched={} target_id={} early_attach_applied={}",
         started.elapsed().as_millis(),
@@ -373,7 +462,7 @@ async fn launch_and_inject_inner(
         }
     }
 
-    let (target, status) = inject_until_ready(
+    let (connection, status) = inject_until_ready(
         &client,
         DEFAULT_CDP_PORT,
         target,
@@ -386,7 +475,7 @@ async fn launch_and_inject_inner(
     chain_log::write_line(format!(
         "[codex_app_enhanced] event=injection_applied elapsed_ms={} target_id={}",
         started.elapsed().as_millis(),
-        target.id
+        connection.target.id
     ));
     // Retry the preference after native startup has had an opportunity to
     // migrate its state. Missing native schema stays optional; never create it.
@@ -398,12 +487,13 @@ async fn launch_and_inject_inner(
         )
     })
     .await;
-    chain_log::write_line(match preference_result {
+    chain_log::write_line(match &preference_result {
         Ok(Ok(_)) => "[codex_app_enhanced] event=remote_control_preference_checked",
         _ => {
             "[codex_app_enhanced] event=remote_control_preference_deferred reason=optional_state_unavailable"
         }
     });
+    let preference = preference_result.ok().and_then(Result::ok);
     chain_log::write_line(format!(
         "[codex_app_enhanced] event=history_recovery_optional_status installed={} resume_adapted={} retry_adapted={} wait_limit_ms=15000",
         status.history_recovery_installed,
@@ -466,10 +556,14 @@ async fn launch_and_inject_inner(
         status.script_attempts
     ));
 
-    Ok(EnhancedLaunchReport {
+    progress.failure_stage = None;
+    progress.startup_elapsed_ms = startup_elapsed_ms;
+    let report = EnhancedLaunchReport {
+        launch_id,
+        progress: std::mem::take(progress),
         port: DEFAULT_CDP_PORT,
         launched,
-        target_id: target.id,
+        target_id: connection.target.id.clone(),
         early_attach_applied: early_attach.applied,
         early_attach_target_id: early_attach.target_id,
         early_attach_elapsed_ms: early_attach.elapsed_ms,
@@ -477,6 +571,7 @@ async fn launch_and_inject_inner(
         available_models: status.available_models,
         use_hidden_models: status.use_hidden_models,
         key_gates_enabled: status.key_gates_enabled,
+        key_gates_expected: SUPPORTED_FEATURE_GATES.len(),
         i18n_enabled: status.i18n_enabled,
         fast_initialize_applied: status.fast_initialize_applied,
         fast_initialize_source: status.fast_initialize_source,
@@ -506,10 +601,22 @@ async fn launch_and_inject_inner(
         plugin_catalog_cache_refresh_attempted: status.plugin_catalog_cache_refresh_attempted,
         plugin_catalog_cache_refreshed: status.plugin_catalog_cache_refreshed,
         plugin_catalog_cache_refresh_error: status.plugin_catalog_cache_refresh_error,
-        startup_elapsed_ms,
+        remote_control_supported: preference.as_ref().map(|p| p.supported),
+        remote_control_configured: preference.as_ref().map(|p| p.configured),
+        history_recovery_installed: status.history_recovery_installed,
+        history_resume_adapted: status.history_resume_adapted,
+        history_retry_adapted: status.history_retry_adapted,
+        in_app_browser: status.in_app_browser,
+        runtime_evidence: status.runtime_evidence,
+        source_observed: status.source_observed,
+        native_controls: status.native_controls,
+        in_app_browser_adapted: status.in_app_browser_adapted,
+        model_controls_source: status.model_controls_source,
         model_controls_enabled: status.model_controls_enabled,
         model_controls_ready: status.model_controls_ready,
-    })
+    };
+    recheck::retain_page(connection, &report, predictions);
+    Ok(report)
 }
 
 fn normalized_models(models: Vec<String>) -> Vec<String> {
@@ -1114,29 +1221,6 @@ fn ensure_runtime_evaluation_succeeded(result: &Value) -> Result<()> {
     bail!("Codex App 增强脚本执行失败: {message}")
 }
 
-fn retain_page_cdp_session(mut socket: CdpSocket) {
-    let handle = tokio::spawn(async move {
-        while let Some(message) = socket.next().await {
-            match message {
-                Ok(Message::Ping(payload)) => {
-                    if socket.send(Message::Pong(payload)).await.is_err() {
-                        break;
-                    }
-                }
-                Ok(Message::Close(_)) | Err(_) => break,
-                _ => {}
-            }
-        }
-    });
-    let sessions = ENHANCED_CDP_SESSIONS.get_or_init(|| Mutex::new(RetainedCdpSessions::default()));
-    let mut retained = sessions
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(previous) = retained.page.replace(handle) {
-        previous.abort();
-    }
-}
-
 fn retain_browser_cdp_session(session: EarlyBrowserSession, source: String) {
     let handle = tokio::spawn(async move {
         let mut socket = session.socket;
@@ -1313,13 +1397,83 @@ where
     .with_context(|| format!("等待 Codex 本机命令 {method} 响应超时"))?
 }
 
-#[derive(Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default, Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 struct ModelControlsSourceStatus {
     fast_ui: bool,
     fast_request: bool,
+    fast_restore: bool,
     ultra_models: bool,
+    ultra_host: bool,
+    ultra_preference: bool,
     settings_sections: bool,
+    power: bool,
+    goal: bool,
+    plugin_ui: bool,
+    plugin_install_ui: bool,
+    plugin_sidebar_ui: bool,
+    external_browser_ui: bool,
+    computer_ui: bool,
+    locale: bool,
+}
+
+#[derive(Debug, Default, Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct SourceObserved {
+    #[serde(flatten)]
+    controls: ModelControlsSourceStatus,
+    history_resume: bool,
+    history_retry: bool,
+    in_app_browser: bool,
+}
+
+#[derive(Debug, Default, Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct NativeControls {
+    history_retry: bool,
+    power: bool,
+    goal: bool,
+    plugin_install_ui: bool,
+    plugin_sidebar_ui: bool,
+    computer_ui: bool,
+}
+
+#[derive(Debug, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InAppBrowserStatus {
+    pane_enabled: Option<bool>,
+    feature_enabled: Option<bool>,
+    native_gate: Option<bool>,
+    gate_enabled: Option<bool>,
+    adapted: Option<bool>,
+    available: Option<bool>,
+    reason: String,
+}
+
+#[derive(Debug, Default, Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RuntimeEvidence {
+    prediction_status: Option<String>,
+    in_app_browser_used: bool,
+    external_browser_used: bool,
+    computer_used: bool,
+    agent_page_loaded: bool,
+    catalog_received: bool,
+    plugin_install_succeeded: bool,
+    goal_updated: bool,
+    history_config_recovered: bool,
+    history_retry_returned: bool,
+    plugin_sidebar_visible: bool,
+    power_visible: bool,
+    browser_pane: Option<bool>,
+    in_app_browser_available: Option<bool>,
+    in_app_browser_allowed: Option<bool>,
+    external_browser_available: Option<bool>,
+    external_browser_allowed: Option<bool>,
+    computer_available: Option<bool>,
+    in_app_browser_reason: Option<String>,
+    external_browser_reason: Option<String>,
+    computer_reason: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1368,6 +1522,15 @@ struct InjectedStatus {
     #[serde(default)]
     model_controls_source: ModelControlsSourceStatus,
     #[serde(default)]
+    source_observed: SourceObserved,
+    #[serde(default)]
+    native_controls: NativeControls,
+    #[serde(default)]
+    in_app_browser_adapted: bool,
+    in_app_browser: Option<InAppBrowserStatus>,
+    #[serde(default)]
+    runtime_evidence: RuntimeEvidence,
+    #[serde(default)]
     history_recovery_installed: bool,
     #[serde(default)]
     history_resume_adapted: bool,
@@ -1383,7 +1546,7 @@ async fn inject_until_ready(
     source: &str,
     browser_failure: &BrowserSessionFailure,
     deadline: tokio::time::Instant,
-) -> Result<(CdpTarget, InjectedStatus)> {
+) -> Result<(ActiveInjection, InjectedStatus)> {
     let mut initial_target = Some(initial_target);
     let mut active: Option<ActiveInjection> = None;
     let mut last_error = None::<String>;
@@ -1452,8 +1615,7 @@ async fn inject_until_ready(
                             let connection = active
                                 .take()
                                 .expect("active injection exists after status check");
-                            retain_page_cdp_session(connection.socket);
-                            return Ok((connection.target, status));
+                            return Ok((connection, status));
                         }
                         if should_reapply {
                             if let Err(err) = within_injection_deadline(
@@ -1605,7 +1767,10 @@ fn injected_status_detail(status: &InjectedStatus) -> String {
     )
 }
 
+const RUNTIME_STATUS: &str = include_str!("../assets/codex-repair/renderer-status.js");
+
 async fn inspect_injected_status_on_socket(active: &mut ActiveInjection) -> Result<InjectedStatus> {
+    let runtime_status = RUNTIME_STATUS;
     let gates = serde_json::to_string(SUPPORTED_FEATURE_GATES)?;
     let expression = format!(
         r#"(() => {{
@@ -1622,25 +1787,8 @@ async fn inspect_injected_status_on_socket(active: &mut ActiveInjection) -> Resu
            const config = client?.getDynamicConfig?.(modelConfigId)?.value;
            const i18n = client?.getLayer?.(i18nLayerId);
            const gates = {gates};
-           const modelControls = window.__CODEXHUB_MODEL_CONTROLS_SOURCE__;
            return {{
-             historyRecoveryInstalled: window.__CODEXHUB_HISTORY_RECOVERY__?.version === 1,
-             historyResumeAdapted: window.__CODEXHUB_HISTORY_RECOVERY_SOURCE__?.historyResume === true,
-             historyRetryAdapted: window.__CODEXHUB_HISTORY_RECOVERY_SOURCE__?.historyRetry === true,
-             scriptInstalled: Boolean(enhanced?.installed),
-             scriptApplied: Boolean(enhanced?.applied),
-             scriptVersion: enhanced?.version ?? null,
-            modelControlsEnabled: enhanced?.modelControlsEnabled === true,
-            modelControlsReady: modelControls?.version === 2
-              && modelControls.fastUi === true
-              && modelControls.fastRequest === true
-              && modelControls.ultraModels === true,
-            modelControlsSource: {{
-              fastUi: modelControls?.fastUi === true,
-              fastRequest: modelControls?.fastRequest === true,
-              ultraModels: modelControls?.ultraModels === true,
-              settingsSections: modelControls?.settingsSections === true,
-            }},
+            ...({runtime_status})(),
              ready: Boolean(Array.isArray(config?.available_models)),
             availableModels: config?.available_models ?? [],
             useHiddenModels: config?.use_hidden_models ?? true,
@@ -1666,23 +1814,6 @@ async fn inspect_injected_status_on_socket(active: &mut ActiveInjection) -> Resu
             compatibilityFailure: enhanced?.compatibilityFailure ?? null,
             storeSource: client?._store?.getSource?.() ?? null,
             scriptAttempts: Number(enhanced?.attempts ?? 0),
-            routesMounted: Boolean(window.__CODEXHUB_ENHANCED_MODE__?.routesMounted),
-            rendererReadyMs: window.__CODEXHUB_ENHANCED_MODE__?.routesMountedAtMs ?? null,
-            pluginCatalogBridgeInstalled: Boolean(
-              window.__CODEXHUB_ENHANCED_MODE__?.pluginCatalogBridgeInstalled
-            ),
-            pluginCatalogDispatchPatched: Boolean(
-              window.__CODEXHUB_ENHANCED_MODE__?.pluginCatalogDispatchPatched
-            ),
-            pluginCatalogResponsesAdapted: Number(
-              window.__CODEXHUB_ENHANCED_MODE__?.pluginCatalogResponsesAdapted ?? 0
-            ),
-            pluginCatalogCacheRefreshAttempted: Boolean(
-              window.__CODEXHUB_ENHANCED_MODE__?.pluginCatalogCacheRefreshAttempted
-            ),
-            pluginCatalogCacheRefreshed: Boolean(
-              window.__CODEXHUB_ENHANCED_MODE__?.pluginCatalogCacheRefreshed
-            ),
             pluginCatalogCacheRefreshError:
               window.__CODEXHUB_ENHANCED_MODE__?.pluginCatalogCacheRefreshError ?? null,
           }};
@@ -1706,7 +1837,17 @@ fn enhanced_statsig_script(
     models: &[String],
     backend_url: &str,
     adapt_model_controls: bool,
+    managed_gateway: bool,
+    predictions: bool,
+    launch_id: &str,
 ) -> Result<String> {
+    let launch_id = serde_json::to_string(launch_id)?;
+    let install_evidence = include_str!("../assets/codex-repair/renderer-evidence.js");
+    let install_predictions = if predictions {
+        include_str!("../assets/codex-repair/prediction-composer.js")
+    } else {
+        "(state => { state.predictions?.dispose(); delete state.predictions; })"
+    };
     let models = serde_json::to_string(models)?;
     let gates = serde_json::to_string(SUPPORTED_FEATURE_GATES)?;
     let legacy_gates = serde_json::to_string(LEGACY_CODEXHUB_FEATURE_GATES)?;
@@ -1722,13 +1863,22 @@ fn enhanced_statsig_script(
   const MARKER = "__CODEXHUB_ENHANCED_MODE__";
   const SCRIPT_VERSION = {script_version};
   const MODEL_CONTROLS_ENABLED = {adapt_model_controls};
+  const BROWSER_COMPATIBILITY_ENABLED = {managed_gateway};
   const MODELS = {models};
   const SUPPORTED_GATES = {gates};
   const LEGACY_CODEXHUB_GATES = {legacy_gates};
   const LOCAL_STATSIG_INITIALIZE_URL = {local_initialize_url};
   const existing = window[MARKER];
+  const installEvidence = {install_evidence};
+  const installPredictions = {install_predictions};
   if (existing?.installed && existing.version === SCRIPT_VERSION) {{
+      installEvidence(existing, {launch_id});
+      installPredictions(existing, {launch_id});
       existing.modelControlsEnabled = MODEL_CONTROLS_ENABLED;
+      if (existing.browserCompatibilityEnabled !== BROWSER_COMPATIBILITY_ENABLED) {{
+          existing.inAppBrowser = null;
+      }}
+      existing.browserCompatibilityEnabled = BROWSER_COMPATIBILITY_ENABLED;
       existing.historyRecoveryEnabled = true;
       existing.update?.(MODELS);
       existing.installPluginCatalogDispatchPatch?.();
@@ -1744,6 +1894,8 @@ fn enhanced_statsig_script(
     installed: true,
     version: SCRIPT_VERSION,
     modelControlsEnabled: MODEL_CONTROLS_ENABLED,
+    browserCompatibilityEnabled: BROWSER_COMPATIBILITY_ENABLED,
+    inAppBrowser: null,
     historyRecoveryEnabled: true,
     applied: false,
     attempts: 0,
@@ -1788,6 +1940,8 @@ fn enhanced_statsig_script(
     pluginDirectoryLinkError: null,
   }};
   window[MARKER] = state;
+  installEvidence(state, {launch_id});
+  installPredictions(state, {launch_id});
 
   const isObject = (value) => value !== null
     && typeof value === "object"
@@ -2567,6 +2721,8 @@ fn enhanced_statsig_script(
   state.installPluginCatalogDispatchPatch = installPluginCatalogDispatchPatch;
 
   window.addEventListener("message", (event) => {{
+    try {{ state.observeActivity?.(event); }} catch {{}}
+    try {{ state.predictions?.observe(event); }} catch {{}}
     try {{
       adaptPluginCatalogResponseData(event?.data);
     }} catch (error) {{
@@ -3508,8 +3664,14 @@ mod tests {
             &["gpt-5.6-sol".into(), "grok-4.6".into()],
             "http://127.0.0.1:3847/api",
             false,
+            true,
+            false,
+            "fixture",
         )
         .expect("script");
+        assert!(script.contains("const BROWSER_COMPATIBILITY_ENABLED = true;"));
+        assert!(script.contains("const MODEL_CONTROLS_ENABLED = false;"));
+        assert!(!SUPPORTED_FEATURE_GATES.contains(&"410262010"));
         assert!(script.contains("gpt-5.6-sol"));
         assert!(script.contains("grok-4.6"));
         assert!(script.contains("107580212"));
@@ -3838,6 +4000,26 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_launch_reports_only_current_preparation_and_elapsed_time() {
+        let progress = LaunchProgress {
+            failure_stage: Some(LaunchStage::Connection),
+            commands_mode: Some(true),
+            recovery_snapshot: Some(true),
+            api_base_configured: Some(true),
+            startup_elapsed_ms: 30_001,
+            ..Default::default()
+        };
+        let report = serde_json::to_value(progress).unwrap();
+        assert_eq!(report["failureStage"], "connection");
+        assert_eq!(report["commandsMode"], true);
+        assert_eq!(report["apiBaseConfigured"], true);
+        assert_eq!(report["startupElapsedMs"], 30_001);
+        assert!(report["desktopConnected"].is_null());
+        assert!(report.get("inAppBrowser").is_none());
+        assert!(report.get("modelControlsSource").is_none());
+    }
+
+    #[test]
     fn enhanced_config_ready_requires_core_configuration_but_not_optional_controls_or_routes() {
         let expected_models = vec!["gpt-5.6-sol".to_string()];
         let mut status = InjectedStatus {
@@ -3882,6 +4064,11 @@ mod tests {
             model_controls_enabled: false,
             model_controls_ready: false,
             model_controls_source: ModelControlsSourceStatus::default(),
+            source_observed: SourceObserved::default(),
+            native_controls: NativeControls::default(),
+            in_app_browser_adapted: false,
+            in_app_browser: None,
+            runtime_evidence: RuntimeEvidence::default(),
             history_recovery_installed: false,
             history_resume_adapted: false,
             history_retry_adapted: false,
@@ -3981,6 +4168,11 @@ mod tests {
             model_controls_enabled: false,
             model_controls_ready: false,
             model_controls_source: ModelControlsSourceStatus::default(),
+            source_observed: SourceObserved::default(),
+            native_controls: NativeControls::default(),
+            in_app_browser_adapted: false,
+            in_app_browser: None,
+            runtime_evidence: RuntimeEvidence::default(),
             history_recovery_installed: false,
             history_resume_adapted: false,
             history_retry_adapted: false,
@@ -4033,7 +4225,7 @@ mod tests {
         .into_iter()
         .map(str::to_string)
         .collect();
-        let report = launch_and_inject(models, "http://127.0.0.1:3847/backend-api")
+        let report = launch_and_inject(models, "http://127.0.0.1:3847/backend-api", None)
             .await
             .expect("live enhanced injection");
         assert_eq!(report.available_models.len(), 13);
@@ -4052,6 +4244,7 @@ mod tests {
         let repeated = launch_and_inject(
             report.available_models.clone(),
             "http://127.0.0.1:3847/backend-api",
+            None,
         )
         .await
         .expect("repeat live enhanced injection");

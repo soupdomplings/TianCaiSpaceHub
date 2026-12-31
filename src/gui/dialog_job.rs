@@ -125,7 +125,19 @@ pub(super) fn run_async(
     api: ApiClient,
     title: &str,
     path: &str,
+    body: Value,
+    finished: impl FnOnce(Option<Value>) + 'static,
+) -> bool {
+    run_scoped(frame, api, title, path, body, None, finished)
+}
+
+pub(super) fn run_scoped(
+    frame: &Frame,
+    api: ApiClient,
+    title: &str,
+    path: &str,
     mut body: Value,
+    form: Option<(Dialog, LoadingIndicator)>,
     finished: impl FnOnce(Option<Value>) + 'static,
 ) -> bool {
     let host = ASYNC_HOSTS.with(|hosts| {
@@ -158,16 +170,31 @@ pub(super) fn run_async(
         .is_some_and(|method| method != "GET");
     (host.busy)(true, title);
     let weak = Rc::downgrade(&host);
-    host.job
-        .start_with_feedback(api, title, path, body, report_success, move |result| {
-            let Some(host) = weak.upgrade() else { return };
-            (host.busy)(false, "");
-            // Page/account changes invalidate the continuation that would open a
-            // real form. The backend also receives the existing account guard.
-            if continuation_is_current((host.scope)(), &scope, local_scope.as_deref()) {
-                finished(result.ok());
+    let title = title.to_owned();
+    let loading = form.as_ref().map_or(&host.job.loading, |(_, l)| l).clone();
+    loading.start(&format!("正在{title}…"));
+    host.job.submit(api, path, body, move |outcome| {
+        let Some(host) = weak.upgrade() else { return };
+        loading.finish();
+        (host.busy)(false, "");
+        if !continuation_is_current((host.scope)(), &scope, local_scope.as_deref()) {
+            return;
+        }
+        // An open form owns read errors. Successful writes outlive the form.
+        match &outcome {
+            Err(error) => {
+                let message = operation_error(&title, error);
+                if let Some((dialog, _)) = form {
+                    feedback::error(&dialog, &message);
+                } else {
+                    host.job.feedback(&message, true);
+                }
             }
-        })
+            Ok(_) if report_success => host.job.feedback(&format!("{title}完成"), false),
+            _ => {}
+        }
+        finished(outcome.ok());
+    })
 }
 
 fn continuation_is_current(
@@ -188,8 +215,6 @@ pub(super) struct InlineJob {
     pending: JobResult,
     running: Rc<Cell<bool>>,
     finished: Finished,
-    title: Rc<RefCell<String>>,
-    report_success: Rc<Cell<bool>>,
     loading: LoadingIndicator,
 }
 impl InlineJob {
@@ -200,21 +225,16 @@ impl InlineJob {
         let pending: JobResult = Default::default();
         let running = Rc::new(Cell::new(false));
         let finished: Finished = Default::default();
-        let title = Rc::new(RefCell::new(String::new()));
-        let report_success = Rc::new(Cell::new(true));
-        let report = report_success.clone();
-        let completing_loading = loading.clone();
         let timer_store: Rc<RefCell<Option<Timer<Panel>>>> = Default::default();
         // wxdragon binds all TIMER events on the owner. Keep page polling and
         // this operation on separate native handlers without another dialog.
         let timer_owner = Panel::builder(&owner).with_size(Size::new(0, 0)).build();
         timer_owner.hide();
         let timer = Timer::new(&timer_owner);
-        let (slot, busy, callback, operation, stop_timer) = (
+        let (slot, busy, callback, stop_timer) = (
             pending.clone(),
             running.clone(),
             finished.clone(),
-            title.clone(),
             timer_store.clone(),
         );
         timer.on_tick(move |_| {
@@ -225,19 +245,6 @@ impl InlineJob {
                 timer.stop();
             }
             busy.set(false);
-            completing_loading.finish();
-            let outcome = outcome.map_err(|error| action_error(&operation.borrow(), &error));
-            let message = match &outcome {
-                Ok(_) => format!("{}完成", operation.borrow()),
-                Err(error) => error.clone(),
-            };
-            if outcome.is_err() || report.get() {
-                operation_feedback(owner, status, &message, outcome.is_err());
-            } else {
-                status.set_label("");
-                status.hide();
-                owner.layout();
-            }
             let completed = callback.borrow_mut().take();
             if let Some(finished) = completed {
                 finished(outcome);
@@ -252,8 +259,6 @@ impl InlineJob {
             pending,
             running,
             finished,
-            title,
-            report_success,
             loading,
         }
     }
@@ -282,13 +287,40 @@ impl InlineJob {
         report_success: bool,
         finished: impl FnOnce(Result<Value, String>) + 'static,
     ) -> bool {
-        if self.running.replace(true) {
+        if self.is_running() {
             return false;
         }
-        self.report_success.set(report_success);
-        *self.title.borrow_mut() = title.into();
+        let (owner, status, loading) = (self.owner, self.status, self.loading.clone());
+        let title = title.to_owned();
+        loading.start(&format!("正在{title}…"));
+        self.submit(api, path, body, move |result| {
+            loading.finish();
+            let outcome = result.map_err(|error| action_error(&title, &error));
+            match &outcome {
+                Err(error) => {
+                    operation_feedback(owner, status, &operation_error(&title, error), true)
+                }
+                Ok(_) if report_success => {
+                    operation_feedback(owner, status, &format!("{title}完成"), false)
+                }
+                Ok(_) => {
+                    status.set_label("");
+                    status.hide();
+                    owner.layout();
+                }
+            }
+            finished(outcome);
+        })
+    }
+    fn submit(
+        &self,
+        api: ApiClient,
+        path: &str,
+        body: Value,
+        finished: impl FnOnce(Result<Value, String>) + 'static,
+    ) -> bool {
+        self.running.set(true);
         *self.finished.borrow_mut() = Some(Box::new(finished));
-        self.loading.start(&format!("正在{title}…"));
         let (pending, path) = (self.pending.clone(), path.to_string());
         std::thread::spawn(move || {
             let result = api.desktop_post(&path, &body);
@@ -319,6 +351,13 @@ fn operation_feedback(owner: Panel, status: StaticText, message: &str, error: bo
         feedback::error(&owner, message);
     } else {
         feedback::success(&owner, message);
+    }
+}
+fn operation_error(title: &str, error: &str) -> String {
+    if error.trim().is_empty() || error.starts_with(title) {
+        action_error(title, error)
+    } else {
+        format!("{title}失败：{error}")
     }
 }
 fn action_error(title: &str, error: &str) -> String {
@@ -358,7 +397,15 @@ pub(super) fn bind_with_error(
     request: impl Fn() -> Result<(String, Value), String> + 'static,
     on_error: impl Fn(&str) + 'static,
 ) -> DialogJob {
-    bind_job(dialog, button, status, api, request, on_error, None)
+    bind_job(
+        dialog,
+        button,
+        status,
+        api,
+        move || request().map(Some),
+        on_error,
+        None,
+    )
 }
 /// Keep a member's combined detail/editor open after a confirmed save.
 pub(super) fn bind_open(
@@ -367,6 +414,25 @@ pub(super) fn bind_open(
     status: StaticText,
     api: ApiClient,
     request: impl Fn() -> Result<(String, Value), String> + 'static,
+    on_saved: impl Fn(Value) + 'static,
+) -> DialogJob {
+    bind_open_optional(
+        dialog,
+        button,
+        status,
+        api,
+        move || request().map(Some),
+        on_saved,
+    )
+}
+
+/// A declined confirmation returns Ok(None), not a failed operation.
+pub(super) fn bind_open_optional(
+    dialog: Dialog,
+    button: Button,
+    status: StaticText,
+    api: ApiClient,
+    request: impl Fn() -> Result<Option<(String, Value)>, String> + 'static,
     on_saved: impl Fn(Value) + 'static,
 ) -> DialogJob {
     bind_job(
@@ -384,7 +450,7 @@ fn bind_job(
     button: Button,
     status: StaticText,
     api: ApiClient,
-    request: impl Fn() -> Result<(String, Value), String> + 'static,
+    request: impl Fn() -> Result<Option<(String, Value)>, String> + 'static,
     on_error: impl Fn(&str) + 'static,
     on_saved: Option<Box<dyn Fn(Value)>>,
 ) -> DialogJob {
@@ -457,7 +523,8 @@ fn bind_job(
                 return;
             }
             let (path, body) = match request() {
-                Ok(v) => v,
+                Ok(Some(v)) => v,
+                Ok(None) => return,
                 Err(e) => {
                     let e = action_error("保存", &e);
                     status.set_label(&e);
@@ -474,7 +541,9 @@ fn bind_job(
             status.set_label("");
             status.hide();
             loading.start(if path == "/api/desktop/assistance/prepare" {
-                "正在准备天才搭档 Server，请稍候…"
+                "正在准备天才搭档 Server…"
+            } else if path == "/api/desktop/assistance/clear" {
+                "正在清理协助临时内容…"
             } else if path == "/api/desktop/assistance" {
                 "正在保存并检查天才搭档 Server…"
             } else {

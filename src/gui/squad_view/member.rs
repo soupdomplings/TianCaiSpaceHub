@@ -2,6 +2,39 @@
 use super::*;
 type Change = Rc<RefCell<Option<Rc<dyn Fn(usize)>>>>;
 #[derive(Clone)]
+struct MemberEditor {
+    form: super::super::squad_form::FieldEditor,
+    saved: Value,
+}
+impl MemberEditor {
+    fn has_edits(&self, section: &str) -> bool {
+        let Ok(body) = self.form.body() else {
+            return false;
+        };
+        let valid = match section {
+            "profile" => body["username"]
+                .as_str()
+                .is_some_and(|name| !name.trim().is_empty()),
+            "balance" => body["balance"].is_number(),
+            "billing-context" => body["membership_id"].as_u64().is_some_and(|id| id > 0),
+            _ => true,
+        };
+        valid
+            && body.as_object().is_some_and(|fields| {
+                fields.iter().any(|(key, value)| {
+                    let saved = &self.saved[key];
+                    // The same amount may arrive as an integer and be edited as a decimal.
+                    if crate::desktop::squad_money::ledger_field(key) {
+                        value.as_f64() != saved.as_f64()
+                    } else {
+                        value != saved
+                    }
+                })
+            })
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct Member {
     pub panel: Panel,
     pub back: Button,
@@ -13,7 +46,8 @@ pub(crate) struct Member {
     current: Rc<Cell<usize>>,
     tabs: Vec<Button>,
     host: Panel,
-    editors: Rc<RefCell<Vec<Option<super::super::squad_form::FieldEditor>>>>,
+    editors: Rc<RefCell<Vec<Option<MemberEditor>>>>,
+    locked: Rc<Cell<bool>>,
     select: Change,
     editable: bool,
 }
@@ -132,7 +166,6 @@ impl Member {
             .build();
         let save = Button::builder(&panel)
             .with_label("保存资料")
-            .with_kind(ButtonKind::Primary)
             .with_size(Size::new(150, 36))
             .build();
         for b in [back, save, reset, unlock] {
@@ -167,6 +200,7 @@ impl Member {
             tabs,
             host,
             editors: Rc::new(RefCell::new(vec![None; count])),
+            locked: Default::default(),
             select,
             editable,
         }
@@ -185,9 +219,10 @@ impl Member {
             tab.enable(!loading);
         }
         self.reset.enable(!loading);
-        self.unlock.enable(!loading);
         if loading {
+            self.unlock.enable(false);
             self.save.enable(false);
+            self.save.set_primary(false);
             self.status.set_label("正在读取成员资料…");
         } else {
             self.select(self.current());
@@ -203,20 +238,23 @@ impl Member {
         }
         for (index, e) in self.editors.borrow().iter().enumerate() {
             if let Some(e) = e {
-                e.page.show(index == i);
+                e.form.page.show(index == i);
             }
         }
         self.save.enable(self.editable && self.has(i));
         self.save.set_label(&format!("保存{}", self.sections[i].1));
+        self.update_save();
         self.reset
             .show(self.editable && self.sections[i].0 == "limits");
         self.unlock
             .show(self.editable && self.sections[i].0 == "billing-context");
+        self.unlock
+            .enable(self.editable && self.sections[i].0 == "billing-context" && self.locked.get());
         self.panel.layout();
         self.host.layout();
         if let Some(e) = &self.editors.borrow()[i] {
-            e.page.layout();
-            e.page.fit_inside();
+            e.form.page.layout();
+            e.form.page.fit_inside();
         }
     }
     pub fn populate(
@@ -226,8 +264,12 @@ impl Member {
         fields: &Value,
         options: &std::collections::BTreeMap<String, Vec<(String, Value)>>,
     ) {
-        if let Some(old) = self.editors.borrow_mut()[i].take() {
-            old.page.destroy();
+        let old = self.editors.borrow_mut()[i].take();
+        if let Some(old) = old {
+            old.form.page.destroy();
+        }
+        if self.sections[i].0 == "billing-context" {
+            self.locked.set(fields["locked"] == true);
         }
         let e = super::super::squad_form::FieldEditor::new(
             &self.host,
@@ -239,13 +281,94 @@ impl Member {
         if let Some(s) = self.host.get_sizer() {
             s.add(&e.page, 1, SizerFlag::Expand, 0);
         }
-        self.editors.borrow_mut()[i] = Some(e);
+        let view = self.clone();
+        e.on_change(move || {
+            if view.current() == i {
+                view.update_save();
+            }
+        });
+        self.editors.borrow_mut()[i] = Some(MemberEditor {
+            saved: e.body().unwrap_or_else(|_| fields.clone()),
+            form: e,
+        });
         self.select(i);
+    }
+    fn update_save(&self) {
+        let i = self.current();
+        let changed = self.save.is_enabled()
+            && self.editors.borrow()[i]
+                .as_ref()
+                .is_some_and(|editor| editor.has_edits(self.sections[i].0));
+        self.save.set_primary(changed);
+    }
+    pub fn mark_saved(&self) {
+        if let Some(editor) = self.editors.borrow_mut()[self.current()].as_mut() {
+            if let Ok(body) = editor.form.body() {
+                editor.saved = body;
+            }
+        }
+        self.save.set_primary(false);
     }
     pub fn body(&self) -> Result<Value, String> {
         self.editors.borrow()[self.current.get()]
             .as_ref()
             .ok_or("成员资料未读取完成，请重试")?
+            .form
             .body()
     }
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn review_edits(frame: &Frame) {
+    use serde_json::json;
+    let member = Member::new(frame, &json!({"username":"小林"}), true, true);
+    let field = |i: usize, key| {
+        member.editors.borrow()[i]
+            .as_ref()
+            .unwrap()
+            .form
+            .review_text(key)
+    };
+    member.populate(
+        0,
+        "profile",
+        &json!({"username":"小林"}),
+        &Default::default(),
+    );
+    let name = field(0, "username");
+    assert!(member.save.is_enabled() && !member.save.is_primary());
+    name.set_value("小张");
+    assert!(member.save.is_primary());
+    member.populate(1, "balance", &json!({"balance":12}), &Default::default());
+    assert!(!member.save.is_primary());
+    let amount = field(1, "balance");
+    amount.set_value("无效");
+    assert!(!member.save.is_primary());
+    amount.set_value("30");
+    assert!(member.save.is_primary());
+    amount.set_value("12");
+    assert!(!member.save.is_primary());
+    member.select(0);
+    assert!(member.save.is_primary());
+    member.mark_saved();
+    assert!(!member.save.is_primary());
+    name.set_value("   ");
+    assert!(!member.save.is_primary());
+    name.set_value("小张");
+    assert!(!member.save.is_primary());
+    for locked in [true, false] {
+        member.populate(
+            4,
+            "billing-context",
+            &json!({"membership_id":2,"locked":locked}),
+            &Default::default(),
+        );
+        assert!(member.unlock.is_shown());
+        assert_eq!(member.unlock.is_enabled(), locked);
+        member.set_loading(true);
+        assert!(!member.unlock.is_enabled() && !member.save.is_primary());
+        member.set_loading(false);
+        assert_eq!(member.unlock.is_enabled(), locked);
+    }
+    member.panel.destroy();
 }

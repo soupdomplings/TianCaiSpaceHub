@@ -1,5 +1,5 @@
-use crate::gui::controls::Button;
 use crate::gui::controls::TextCtrl;
+use crate::gui::controls::{Button, ButtonKind};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -304,6 +304,7 @@ pub(super) fn show_channel_dialog(
         .build();
     let save = Button::builder(&footer)
         .with_label(text.ai_gw_save_channel())
+        .with_kind(ButtonKind::Primary)
         .build();
     buttons.add_stretch_spacer(1);
     buttons.add(&cancel, 0, SizerFlag::Right, 8);
@@ -333,6 +334,7 @@ pub(super) fn show_channel_dialog(
     let active_model_fetch = Rc::new(RefCell::new(None::<String>));
     let save_after_fetch = Rc::new(Cell::new(false));
     let usage_loading = Rc::new(RefCell::new(false));
+    login.set_primary(auth_id.borrow().is_none());
     logout.enable(auth_id.borrow().is_some());
     fetch.enable(auth_id.borrow().is_some());
     save.enable(auth_id.borrow().is_some());
@@ -901,6 +903,7 @@ pub(super) fn show_channel_dialog(
                     }
                 }
                 if !*busy.borrow() && active_model_fetch.borrow().is_none() {
+                    login.set_primary(auth_id.borrow().is_none());
                     login.enable(true);
                     import.enable(true);
                     logout.enable(auth_id.borrow().is_some());

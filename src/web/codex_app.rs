@@ -573,10 +573,12 @@ fn enhanced_launch_error_body(error: &anyhow::Error) -> serde_json::Value {
 pub(super) async fn launch_codex_app_enhanced(
     State(state): State<SharedState>,
 ) -> impl IntoResponse {
-    let (models, backend_url) = {
+    let (models, backend_url, predictions) = {
         let config = state.config.lock().await;
         let models = selected_codex_model_ids(&config.ai_gateway);
-        (models, config.remote_control_base_url())
+        let predictions = (config.ai_gateway.enabled && config.ai_gateway.codex_predictions.enabled)
+            .then(|| state.clone());
+        (models, config.remote_control_base_url(), predictions)
     };
     state
         .push_event(
@@ -585,7 +587,7 @@ pub(super) async fn launch_codex_app_enhanced(
             format!("models={}", models.len()),
         )
         .await;
-    match codex_app_enhanced::launch_and_inject(models, &backend_url).await {
+    match codex_app_enhanced::launch_and_inject(models, &backend_url, predictions).await {
         Ok(report) => {
             state
                 .push_event(
@@ -606,15 +608,32 @@ pub(super) async fn launch_codex_app_enhanced(
                 Json(json!({ "ok": true, "report": report })),
             )
         }
-        Err(err) => {
+        Err(codex_app_enhanced::LaunchFailure { error, report }) => {
             state
-                .push_event("error", "codex_app_enhanced_launch_failed", err.to_string())
+                .push_event("error", "codex_app_enhanced_launch_failed", error.to_string())
                 .await;
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(enhanced_launch_error_body(&err)),
-            )
+            let mut body = enhanced_launch_error_body(&error);
+            body["report"] = json!(report);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(body))
         }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RecheckRequest {
+    launch_id: String,
+}
+
+pub(super) async fn recheck_enhanced_launch(
+    Json(request): Json<RecheckRequest>,
+) -> impl IntoResponse {
+    match codex_app_enhanced::recheck_launch(&request.launch_id).await {
+        Ok(report) => (StatusCode::OK, Json(report.unwrap_or_default())),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "暂时无法读取客户端状态" })),
+        ),
     }
 }
 

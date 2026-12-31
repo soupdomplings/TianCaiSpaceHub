@@ -75,7 +75,7 @@ fn configured_models_etag_from_response(response: &Value) -> String {
     format!("\"sha256:{}\"", hex::encode(digest))
 }
 
-fn model_for_id(
+pub(super) fn model_for_id(
     config: &AiGatewayConfig,
     id: &str,
     priority: usize,

@@ -393,7 +393,6 @@ impl Shell {
         if id == PageId::Dumpling && !self.rail.dumpling() {
             return;
         }
-        let previous = self.book.selection();
         self.book.change_selection(index);
         self.current.set(id);
         self.viewport.set(viewport);
@@ -411,7 +410,6 @@ impl Shell {
         if let Some(callback) = self.changed.borrow().clone() {
             callback(id);
         }
-        super::motion::page_changed(self.book, previous);
     }
     fn refresh_navigation(&self) {
         self.sidebar.layout();

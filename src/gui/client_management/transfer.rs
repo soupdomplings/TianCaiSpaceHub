@@ -1,5 +1,6 @@
 //! Temporary, cancellable transfers of client installers. Hub updates have
 //! their own release policy and do not inherit these hosts or package types.
+use crate::gui::download::{self, Failure};
 use reqwest::{Url, redirect};
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,6 +15,14 @@ use tokio::sync::watch;
 
 const LIMIT: u64 = 1024 * 1024 * 1024;
 const CANCELLED: &str = "已取消";
+
+fn package_limit(suffix: &str) -> Result<u64, String> {
+    match suffix {
+        ".msix" | ".msixbundle" => Ok(3 * LIMIT),
+        ".tar.gz" | ".dmg" | ".deb" => Ok(LIMIT),
+        _ => Err("不支持的安装包格式".into()),
+    }
+}
 
 pub(super) fn trusted(url: &Url, assets: bool) -> bool {
     if url.scheme() != "https"
@@ -194,28 +203,49 @@ impl Progress {
             .map_err(|_| "无法启动下载")?;
         let mut stop = self.phase.subscribe();
         let result = rt.block_on(async {
+            let package = download::Package {
+                url: url.as_str(),
+                suffix,
+                size,
+                sha256,
+                limit: package_limit(suffix)?,
+            };
+            let directory = download::directory();
             let transfer = async {
-                let mut response = client
-                    .get(url)
-                    .send()
+                package
+                    .fetch(
+                        &client,
+                        &directory,
+                        || self.cancelled(),
+                        |done, total, resumed| {
+                            let mut status = self.status.lock().unwrap();
+                            let stage = if resumed {
+                                "正在续传"
+                            } else {
+                                "正在下载"
+                            };
+                            if status.stage != stage {
+                                status.stage = stage.into()
+                            }
+                            status.done = done;
+                            status.total = total;
+                        },
+                    )
                     .await
-                    .map_err(|_| "无法下载安装包，请检查网络或导入本地包")?;
-                if response.status() != reqwest::StatusCode::OK {
-                    return Err(format!(
-                        "安装包下载失败（HTTP {}）",
-                        response.status().as_u16()
-                    ));
-                }
-                let length = response.content_length();
-                if size.is_some() && length.is_some() && length != size {
-                    return Err("安装包大小与发布信息不符".into());
-                }
-                let mut file = Staging::new(self, suffix, "正在下载", size.or(length))?;
-                while let Some(chunk) = response.chunk().await.map_err(|_| "下载中断，请重试")?
-                {
-                    file.append(&chunk)?;
-                }
-                file.finish(sha256).map(|(path, _)| path)
+                    .map_err(|error| match error {
+                        Failure::Interrupted(0) => "下载中断，请检查网络后重试".to_owned(),
+                        Failure::Http(status, 0) => {
+                            format!("安装包下载失败（HTTP {}）", status.as_u16())
+                        }
+                        Failure::Interrupted(saved) | Failure::Http(_, saved) => format!(
+                            "下载中断，已保留 {}，重试同一版本可续传。",
+                            download::format_download_bytes(saved)
+                        ),
+                        Failure::Size(..) => "安装包大小与发布信息不符或超过上限".into(),
+                        Failure::Checksum(_) => "安装包校验失败，请重新获取官方原包".into(),
+                        Failure::Cancelled => CANCELLED.into(),
+                        Failure::Io(_) => "无法保存安装包，请检查可用空间".into(),
+                    })
             };
             tokio::select! {
                 biased;
@@ -224,6 +254,9 @@ impl Progress {
             }
         });
         rt.shutdown_background();
+        if result.is_ok() {
+            self.stage("正在核对安装信息…");
+        }
         result
     }
 }
@@ -246,19 +279,9 @@ impl<'a> Staging<'a> {
         if progress.cancelled() {
             return Err(CANCELLED.into());
         }
-        let limit = if matches!(suffix, ".msix" | ".msixbundle") {
-            3 * LIMIT
-        } else {
-            LIMIT
-        };
+        let limit = package_limit(suffix)?;
         if total.is_some_and(|t| t == 0 || t > limit) {
             return Err(format!("安装包为空或超过 {} GB", limit / LIMIT));
-        }
-        if !matches!(
-            suffix,
-            ".msix" | ".msixbundle" | ".tar.gz" | ".dmg" | ".deb"
-        ) {
-            return Err("不支持的安装包格式".into());
         }
         let file = tempfile::Builder::new()
             .prefix("Hub-client-")

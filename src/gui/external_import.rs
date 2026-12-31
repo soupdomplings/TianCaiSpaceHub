@@ -335,6 +335,9 @@ struct ImportModels {
     list: CheckListBox,
     search: TextCtrl,
     count: StaticText,
+    clear_search: Button,
+    select_all: Button,
+    clear: Button,
     models: Rc<Vec<String>>,
     selected: Rc<RefCell<BTreeSet<String>>>,
 }
@@ -356,8 +359,20 @@ impl ImportModels {
         let search = TextCtrl::builder(parent).build();
         search.set_name("import-model-search");
         search.set_hint("搜索模型");
-        content.add(
-            &search,
+        let search_row = BoxSizer::builder(Orientation::Horizontal).build();
+        search_row.add(&search, 1, SizerFlag::AlignCenterVertical, 0);
+        let clear_search = Button::builder(parent)
+            .with_label("清除搜索")
+            .with_kind(ButtonKind::Ghost)
+            .build();
+        search_row.add(
+            &clear_search,
+            0,
+            SizerFlag::AlignCenterVertical | SizerFlag::Left,
+            parent.from_dip(8),
+        );
+        content.add_sizer(
+            &search_row,
             0,
             SizerFlag::Expand | SizerFlag::Bottom,
             parent.from_dip(10),
@@ -393,11 +408,19 @@ impl ImportModels {
             list,
             search,
             count,
+            clear_search,
+            select_all: all,
+            clear,
             models: Rc::new(models),
             selected: Rc::new(RefCell::new(provider.models.iter().cloned().collect())),
         };
         let u = ui.clone();
         search.on_text_updated(move |_| u.render());
+        let u = ui.clone();
+        clear_search.on_click(move |_| {
+            u.clear_search();
+            search.set_focus();
+        });
         let u = ui.clone();
         list.on_toggled(move |event| {
             if let Some(index) = event.get_selection() {
@@ -421,6 +444,10 @@ impl ImportModels {
         });
         ui.render();
         ui
+    }
+    fn clear_search(&self) {
+        self.search.change_value("");
+        self.render();
     }
     fn selected_models(&self) -> Vec<String> {
         let selected = self.selected.borrow();
@@ -455,14 +482,19 @@ impl ImportModels {
                 .check(self.list.get_count() - 1, selected.contains(model));
         }
         self.list.thaw();
+        self.clear_search.enable(!query.is_empty());
         self.update_count();
     }
     fn update_count(&self) {
-        self.count.set_label(&format!(
-            "已选 {} 个 · 当前 {} 个",
-            self.selected.borrow().len(),
-            self.list.get_count()
-        ));
+        let selected = self.selected.borrow().len();
+        let count = self.list.get_count();
+        self.select_all.enable(count > 0);
+        self.clear.enable(count > 0 && selected > 0);
+        self.count.set_label(&if count == 0 {
+            format!("无匹配模型 · 已选 {selected} 个")
+        } else {
+            format!("已选 {selected} 个 · 当前 {count} 个")
+        });
     }
 }
 
@@ -576,15 +608,49 @@ impl ImportResults {
     }
 }
 
+// Display only. The input and update fingerprint always use the original name.
+fn channel_label(widget: &impl WxWidget, name: &str, width: i32) -> String {
+    if widget.get_text_extent(name).width <= width {
+        return name.into();
+    }
+    let chars: Vec<_> = name.chars().collect();
+    let (mut low, mut high) = (2, chars.len());
+    let mut best = "…".to_owned();
+    while low <= high {
+        let keep = (low + high) / 2;
+        // Channels often share a project prefix. Give the suffix more space.
+        let head = keep.div_ceil(3);
+        let mut label = chars[..head].iter().collect::<String>();
+        label.push('…');
+        label.extend(&chars[chars.len() - (keep - head)..]);
+        if widget.get_text_extent(&label).width <= width {
+            best = label;
+            low = keep + 1;
+        } else {
+            high = keep - 1;
+        }
+    }
+    best
+}
+
+fn channel_action(enabled: bool, has_models: bool) -> &'static str {
+    if !has_models && enabled {
+        "停用并更新已有渠道"
+    } else {
+        "更新已有渠道"
+    }
+}
+
 struct ImportPreview {
     chrome: SquadDialog,
     cards: [Panel; 4],
     operation: Choice,
     name: TextCtrl,
-    models: ImportModels,
+    models: Option<ImportModels>,
     target_card: Panel,
     target_fields: BoxSizer,
     target_status: StaticText,
+    show_target: Rc<dyn Fn()>,
     target_rows: Rc<RefCell<Vec<(ClientTarget, CheckBox)>>>,
     enabled: CheckBox,
     manual_enabled: Rc<Cell<bool>>,
@@ -624,10 +690,14 @@ impl ImportPreview {
             suffix += 1;
         }
 
+        let has_models = !draft.provider.models.is_empty();
         let ui = SquadDialog::new(
             parent,
             "导入模型",
-            "选择要导入的模型和使用它们的客户端。不选客户端时，只保存到 Hub。",
+            &format!(
+                "{} · {}    密钥：••••••••",
+                draft.source.site_name, draft.source.key_name
+            ),
             Size::new(760, 840),
         );
         let (dialog, body) = (ui.dialog, ui.body);
@@ -635,21 +705,20 @@ impl ImportPreview {
         let mut wrapped = Vec::new();
         dialog.set_name("hub-import-dialog");
         let (source_card, source_fields) = ui.section("保存到 Hub");
-        let source = note(
-            &source_card,
-            &format!(
-                "{} · {}    密钥：••••••••",
-                draft.source.site_name, draft.source.key_name
-            ),
-        );
-        wrapped.push((source, source.get_label()));
-        source.wrap(wrap_width);
-        source_fields.add(
-            &source,
-            0,
-            SizerFlag::Expand | SizerFlag::Bottom,
-            source_card.from_dip(12),
-        );
+        if !has_models {
+            let reason = note(
+                &source_card,
+                "暂未获取到模型，可先保存为停用渠道，稍后在「模型与渠道」补充。",
+            );
+            wrapped.push((reason, reason.get_label()));
+            reason.wrap(wrap_width);
+            source_fields.add(
+                &reason,
+                0,
+                SizerFlag::Expand | SizerFlag::Bottom,
+                source_card.from_dip(12),
+            );
+        }
         let operation_label = field_label(&source_card, "保存为");
         source_fields.add(
             &operation_label,
@@ -658,11 +727,48 @@ impl ImportPreview {
             source_card.from_dip(6),
         );
         let operation = Choice::builder(&source_card).build();
-        operation.append("添加新渠道");
-        for channel in &channels {
-            operation.append(&format!("更新已有渠道：{}", channel.name));
+        let enabled_channels: Rc<Vec<_>> = Rc::new(
+            channels
+                .iter()
+                .map(|p| (p.name.clone(), p.enabled))
+                .collect(),
+        );
+        {
+            let items = enabled_channels.clone();
+            let previous_width = Cell::new(0);
+            let fill = move |width: i32| {
+                // The popup shares the labels painted on the closed selector.
+                let width = width.min(operation.from_dip(520));
+                if previous_width.replace(width) == width {
+                    return;
+                }
+                let selected = operation
+                    .get_selection()
+                    .unwrap_or_else(|| matching.map_or(0, |i| i as u32 + 1));
+                operation.clear();
+                operation.append("添加新渠道");
+                let mut seen = BTreeSet::new();
+                for (index, (original, enabled)) in items.iter().enumerate() {
+                    let action = channel_action(*enabled, has_models);
+                    let available = width
+                        - operation.from_dip(44)
+                        - operation.get_text_extent(&format!("{action}：")).width;
+                    let mut label = channel_label(&operation, original, available);
+                    if !seen.insert(label.clone()) {
+                        let number = format!("{} · ", index + 1);
+                        let remaining = available - operation.get_text_extent(&number).width;
+                        label = number + &channel_label(&operation, original, remaining);
+                    }
+                    operation.append(&format!("{action}：{label}"));
+                }
+                operation.set_selection(selected);
+            };
+            fill(wrap_width);
+            operation.on_size(move |event| {
+                fill(operation.get_client_size().width);
+                event.skip(true);
+            });
         }
-        operation.set_selection(matching.map(|i| i as u32 + 1).unwrap_or(0));
         source_fields.add(
             &operation,
             0,
@@ -681,34 +787,12 @@ impl ImportPreview {
         name.set_name("import-channel-name");
         source_fields.add(&name, 0, SizerFlag::Expand, 0);
         let (model_card, model_fields) = ui.section("要导入的模型");
-        if let Some(warning) = &draft.model_warning {
-            let warning = note(&model_card, warning);
-            wrapped.push((warning, warning.get_label()));
-            warning.wrap(wrap_width);
-            model_fields.add(
-                &warning,
-                0,
-                SizerFlag::Expand | SizerFlag::Bottom,
-                model_card.from_dip(8),
-            );
-        }
-        if draft.provider.models.is_empty() {
-            let empty = note(
-                &model_card,
-                "暂未获取到模型，可先停用保存渠道，再到渠道页补充。",
-            );
-            wrapped.push((empty, empty.get_label()));
-            empty.wrap(wrap_width);
-            model_fields.add(
-                &empty,
-                0,
-                SizerFlag::Expand | SizerFlag::Bottom,
-                model_card.from_dip(8),
-            );
-        }
-        let models = ImportModels::new(&model_card, &model_fields, &draft.provider);
+        let models =
+            has_models.then(|| ImportModels::new(&model_card, &model_fields, &draft.provider));
+        model_card.show(has_models);
 
         let (target_card, target_fields) = ui.section("在哪些客户端使用");
+        target_card.show(has_models);
         let target_status = note(&target_card, "正在查找本机客户端…");
         target_fields.add(
             &target_status,
@@ -745,28 +829,111 @@ impl ImportPreview {
             SizerFlag::Expand | SizerFlag::Bottom,
             advanced_card.from_dip(12),
         );
-        let new_channel_enabled = !draft.provider.models.is_empty();
         let enabled = CheckBox::builder(&advanced_panel)
             .with_label("保存后启用渠道")
-            .with_value(matching.map_or(new_channel_enabled, |i| channels[i].enabled))
+            .with_value(has_models && matching.is_none_or(|i| channels[i].enabled))
+            .build();
+        enabled.show(has_models);
+        let save = Button::builder(&dialog)
+            .with_label(if has_models {
+                "保存到 Hub"
+            } else if matching.is_some_and(|i| channels[i].enabled) {
+                "停用并更新渠道"
+            } else {
+                "保存为停用渠道"
+            })
+            .with_kind(ButtonKind::Primary)
             .build();
         let manual_enabled = Rc::new(Cell::new(enabled.is_checked()));
+        let status = ui.status;
+        let items = enabled_channels.clone();
+        let targets = target_rows.clone();
+        let show_target = Rc::new(move || {
+            if !source_card.is_shown() {
+                return;
+            }
+            let original = operation
+                .get_selection()
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| items.get(i as usize));
+            let action = original.map_or("添加新渠道", |p| channel_action(p.1, has_models));
+            let input = name.get_value();
+            let target = input.trim();
+            let source = original.map_or(target, |p| p.0.as_str());
+            let selected = format!("{action}：{source}");
+            operation.set_tooltip(&selected);
+            operation.set_name(&selected);
+            name.set_tooltip(&format!("渠道名称：{input}"));
+            let names = targets
+                .borrow()
+                .iter()
+                .filter(|(_, check)| check.is_checked())
+                .map(|(target, check)| {
+                    check
+                        .get_label()
+                        .unwrap_or_else(|| target.client.name().to_owned())
+                })
+                .collect::<Vec<_>>();
+            let destination = if names.is_empty() {
+                "只保存到 Hub".into()
+            } else {
+                names.join("、")
+            };
+            let object = if source == target {
+                selected
+            } else {
+                format!("{selected} → {target}")
+            };
+            status.set_tooltip(&format!("{object}\n{destination}"));
+            let available =
+                dialog.get_client_size().width - dialog.from_dip(2 * super::theme::PAGE_GUTTER + 8);
+            let summary =
+                if names.len() > 1 && status.get_text_extent(&destination).width > available / 3 {
+                    format!("{} 个客户端位置", names.len())
+                } else {
+                    channel_label(&status, &destination, available / 3)
+                };
+            let prefix = format!("{summary} · {action}：");
+            let width = available - status.get_text_extent(&prefix).width;
+            let label = if source != target {
+                let half = (width - status.get_text_extent(" → ").width) / 2;
+                format!(
+                    "{} → {}",
+                    channel_label(&status, source, half),
+                    channel_label(&status, target, half)
+                )
+            } else {
+                channel_label(&status, target, width)
+            };
+            status.set_label(&format!("{prefix}{label}"));
+        });
+        show_target();
+        {
+            let show_target = show_target.clone();
+            name.on_text_changed(move |_| show_target());
+        }
         {
             let preference = manual_enabled.clone();
             enabled.on_toggled(move |_| preference.set(enabled.is_checked()));
             let preference = manual_enabled.clone();
-            let enabled_channels: Vec<_> = channels
-                .iter()
-                .map(|p| (p.name.clone(), p.enabled))
-                .collect();
             let rows = target_rows.clone();
+            let show_target = show_target.clone();
             operation.on_selection_changed(move |_| {
                 let selected = operation
                     .get_selection()
                     .and_then(|index| index.checked_sub(1))
                     .and_then(|i| enabled_channels.get(i as usize));
                 name.change_value(selected.map_or(&new_name, |p| &p.0));
-                preference.set(selected.map_or(new_channel_enabled, |p| p.1));
+                show_target();
+                if !has_models {
+                    save.set_label(if selected.is_some_and(|p| p.1) {
+                        "停用并更新渠道"
+                    } else {
+                        "保存为停用渠道"
+                    });
+                    dialog.layout();
+                }
+                preference.set(has_models && selected.is_none_or(|p| p.1));
                 enabled.set_value(
                     preference.get() || rows.borrow().iter().any(|(_, c)| c.is_checked()),
                 );
@@ -778,11 +945,18 @@ impl ImportPreview {
         let aliases = CheckBox::builder(&advanced_panel)
             .with_label("用本次的模型别名替换旧别名")
             .build();
+        aliases.show(has_models);
         aliases.set_tooltip(
             "重复导入同一渠道会保留旧别名，并加入新别名。勾选后会用本次导入的别名表替换旧表。",
         );
         advanced_col.add(&enabled, 0, SizerFlag::Bottom, advanced_card.from_dip(10));
         advanced_col.add(&aliases, 0, SizerFlag::default(), 0);
+        if let Some(error) = draft.model_warning.as_deref() {
+            let reason = note(&advanced_panel, error);
+            wrapped.push((reason, reason.get_label()));
+            reason.wrap(wrap_width);
+            advanced_col.add(&reason, 0, SizerFlag::Expand, 0);
+        }
         advanced_panel.set_sizer(advanced_col, false);
         advanced_fields.add(&advanced, 0, SizerFlag::Expand, 0);
         advanced.on_changed(move |_| {
@@ -799,17 +973,15 @@ impl ImportPreview {
             .with_id(ID_CANCEL)
             .with_label("取消")
             .build();
-        let save = Button::builder(&dialog)
-            .with_label("保存到 Hub")
-            .with_kind(ButtonKind::Primary)
-            .build();
         close.set_name("import-close");
         save.set_name("import-submit");
-        save.enable(false);
+        save.enable(!has_models);
         ui.actions
             .add(&close, 0, SizerFlag::Right, dialog.from_dip(10));
         ui.actions.add(&save, 0, SizerFlag::default(), 0);
+        let update_summary = show_target.clone();
         dialog.on_size(move |event| {
+            update_summary();
             let width = (dialog.get_client_size().width - dialog.from_dip(112)).max(100);
             for (label, text) in &wrapped {
                 label.set_label(text);
@@ -828,6 +1000,7 @@ impl ImportPreview {
             target_card,
             target_fields,
             target_status,
+            show_target,
             target_rows,
             enabled,
             manual_enabled,
@@ -842,6 +1015,9 @@ impl ImportPreview {
         }
     }
     fn load_targets(&self, result: Result<Vec<ClientTarget>, String>) {
+        if self.models.is_none() {
+            return;
+        }
         match result {
             Ok(targets) => {
                 self.target_status.set_label(if targets.is_empty() {
@@ -873,8 +1049,10 @@ impl ImportPreview {
                     );
                     let row_store = self.target_rows.clone();
                     let save = self.save;
+                    let show_target = self.show_target.clone();
                     let manual_enabled = manual_enabled.clone();
                     check.on_toggled(move |_| {
+                        show_target();
                         let has_targets = row_store.borrow().iter().any(|(_, c)| c.is_checked());
                         enabled.set_value(has_targets || manual_enabled.get());
                         enabled.enable(!has_targets);
@@ -902,7 +1080,11 @@ impl ImportPreview {
         self.layout();
     }
     fn request(&self) -> Result<(CommitImport, Vec<ClientTarget>, Vec<String>), String> {
-        let client_models = self.models.selected_models();
+        let client_models = self
+            .models
+            .as_ref()
+            .map(ImportModels::selected_models)
+            .unwrap_or_default();
         let targets = self
             .target_rows
             .borrow()
@@ -955,12 +1137,17 @@ impl ImportPreview {
     fn start(&self) {
         self.save.enable(false);
         self.close.enable(false);
+        self.chrome.status.set_tooltip("");
         for card in self.cards {
             card.hide();
         }
         self.result_card.show(true);
         self.results.start();
-        self.progress("正在保存并接入…");
+        self.progress(if self.models.is_some() {
+            "正在保存并接入…"
+        } else {
+            "正在保存渠道…"
+        });
         self.chrome.body.scroll_coords(0, 0);
         self.layout();
     }
@@ -1088,7 +1275,7 @@ fn preview_with_config(parent: &Frame, api: &ApiClient, draft: ImportDraft, conf
             }
         });
     }
-    {
+    if ui.models.is_some() {
         let api = api.clone();
         thread::spawn(move || {
             // Deep links may have just started Hub. Read only until the user submits.
@@ -1127,7 +1314,7 @@ mod native_import_review {
         ImportDraft {
             source: source.clone(),
             provider: ProviderConfig {
-                name: format!("synthetic-channel-{}", "long-name-".repeat(14)),
+                name: format!("synthetic-channel-{}生产", "long-name-".repeat(14)),
                 base_url: format!("https://synthetic.example/{}", "long-path/".repeat(12)),
                 api_key: "synthetic-only-never-sent".into(),
                 enabled: false,
@@ -1231,6 +1418,11 @@ mod native_import_review {
                             enabled: previously_enabled,
                             ..draft.provider.clone()
                         });
+                    config.ai_gateway.providers.push(ProviderConfig {
+                        name: draft.provider.name.replace("生产", "测试"),
+                        import_source: None,
+                        ..draft.provider.clone()
+                    });
                     let ui = ImportPreview::new(&parent, draft.clone(), config);
                     ui.load_targets(Ok(targets()));
                     assert_eq!(
@@ -1238,36 +1430,54 @@ mod native_import_review {
                         Some(1),
                         "same source/key defaults to update"
                     );
-                    assert_eq!(ui.models.selected_models(), draft.provider.models);
+                    let models = ui.models.as_ref().unwrap();
+                    assert_eq!(models.selected_models(), draft.provider.models);
                     assert!(
                         ui.target_rows
                             .borrow()
                             .iter()
                             .all(|(_, check)| !check.is_checked())
                     );
-                    let (channel_only, targets, _) = ui.request().unwrap();
-                    assert!(targets.is_empty());
+                    let (channel_only, unselected, _) = ui.request().unwrap();
+                    let label = ui.operation.get_string(1).unwrap();
+                    assert!(label.starts_with("更新已有渠道：synthetic"));
+                    assert!(label.contains('…') && label.ends_with("生产"));
+                    assert!(ui.operation.get_string(2).unwrap().ends_with("测试"));
+                    assert!(ui.chrome.status.get_label().ends_with("生产"));
+                    assert_eq!(ui.name.get_value(), draft.provider.name);
+                    assert_eq!(
+                        channel_only.update.as_ref().unwrap().name,
+                        draft.provider.name
+                    );
+                    ui.name.set_value("改名后渠道");
+                    assert!(ui.chrome.status.get_label().ends_with("生产 → 改名后渠道"));
+                    let renamed = ui.request().unwrap().0;
+                    assert_eq!(renamed.name, "改名后渠道");
+                    assert_eq!(renamed.update.as_ref().unwrap().name, draft.provider.name);
+                    ui.name.set_value(&draft.provider.name);
+                    assert!(unselected.is_empty());
                     assert_eq!(channel_only.enabled, previously_enabled);
                     assert!(!channel_only.visible_models);
-                    ui.models.search.change_value("needle");
-                    ui.models.render();
-                    assert_eq!(ui.models.list.get_count(), 1);
-                    ui.models.list.check(0, false);
-                    ui.models.update_selection(0);
-                    ui.models.search.change_value("");
-                    ui.models.render();
-                    assert_eq!(ui.models.list.get_count(), 3);
+                    models.search.change_value("needle");
+                    models.render();
+                    assert_eq!(models.list.get_count(), 1);
+                    models.list.check(0, false);
+                    models.update_selection(0);
+                    models.search.change_value("no-match");
+                    models.render();
+                    assert_eq!(models.list.get_count(), 0);
+                    assert!(!models.select_all.is_enabled() && !models.clear.is_enabled());
+                    assert!(models.clear_search.is_enabled());
+                    assert_eq!(models.selected_models().len(), 2);
+                    capture(&ui, &format!("import-no-match-{width}-{suffix}"));
+                    models.clear_search();
+                    assert_eq!(models.list.get_count(), 3);
                     assert_eq!(
-                        ui.models.selected_models().len(),
+                        models.selected_models().len(),
                         2,
                         "filtering must preserve other choices"
                     );
-                    assert!(
-                        !ui.models
-                            .selected_models()
-                            .iter()
-                            .any(|m| m == "model-needle")
-                    );
+                    assert!(!models.selected_models().iter().any(|m| m == "model-needle"));
                     for (_, check) in ui.target_rows.borrow().iter() {
                         check.set_value(true);
                     }
@@ -1275,6 +1485,8 @@ mod native_import_review {
                     assert!(request.enabled);
                     assert!(!request.visible_models);
                     assert_eq!(chosen.len(), 5);
+                    (ui.show_target)();
+                    assert!(ui.chrome.status.get_label().contains("5 个客户端位置"));
                     assert_eq!(request.models.len(), 2);
                     assert_eq!(
                         ui.complete(&batch::Report {
@@ -1292,8 +1504,8 @@ mod native_import_review {
                     for control in [
                         &ui.name as &dyn WxWidget,
                         &ui.operation,
-                        &ui.models.search,
-                        &ui.models.list,
+                        &models.search,
+                        &models.list,
                     ] {
                         let point = ui
                             .chrome
@@ -1356,11 +1568,26 @@ mod native_import_review {
                     capture(&ui, &format!("import-unknown-save-{width}-{suffix}"));
                     ui.chrome.dialog.destroy();
 
+                    let mut active = AppConfig::default();
+                    active.ai_gateway.providers.push(ProviderConfig {
+                        enabled: true,
+                        ..draft.provider.clone()
+                    });
                     let mut empty_draft = draft;
                     empty_draft.provider.models.clear();
                     empty_draft.model_warning = Some("合成目录为空，允许先保存渠道。".into());
+                    let update = ImportPreview::new(&parent, empty_draft.clone(), active);
+                    assert_eq!(update.operation.get_selection(), Some(1));
+                    assert_eq!(update.save.get_label(), "停用并更新渠道");
+                    let (request, _, _) = update.request().unwrap();
+                    assert!(request.update.is_some() && !request.enabled);
+                    update.chrome.dialog.destroy();
                     let empty = ImportPreview::new(&parent, empty_draft, AppConfig::default());
-                    empty.load_targets(Ok(vec![]));
+                    empty.load_targets(Ok(targets()));
+                    assert!(empty.models.is_none());
+                    assert!(!empty.cards[1].is_shown() && !empty.target_card.is_shown());
+                    assert_eq!(empty.save.get_label(), "保存为停用渠道");
+                    assert!(empty.save.is_enabled());
                     let (request, chosen, _) = empty.request().unwrap();
                     assert!(request.models.is_empty() && chosen.is_empty() && !request.enabled);
                     assert!(empty.target_rows.borrow().is_empty());

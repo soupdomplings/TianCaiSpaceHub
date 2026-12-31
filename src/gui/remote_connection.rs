@@ -5,6 +5,7 @@ use super::{
     controls::{Button, ButtonKind, Choice, TextCtrl},
     dialog_job::InlineJob,
     feedback,
+    setting_groups::{divider, entry, settings_group},
     shell::{PageId, Shell, SlidingStrip},
     text::GuiText,
     theme,
@@ -35,13 +36,16 @@ pub(super) struct RemotePage {
     review_request: Button,
     api: ApiClient,
     text: GuiText,
-    enabled: CheckBox,
+    enabled: Button,
     display_content: [CheckBox; 4],
     device_name: TextCtrl,
     relay: TextCtrl,
     state_label: StaticText,
     network_label: StaticText,
     code: TextCtrl,
+    code_status: StaticText,
+    code_expiry: Rc<Cell<Option<u128>>>,
+    copy: Button,
     join_code: TextCtrl,
     directories: Choice,
     remove_directory: Button,
@@ -100,10 +104,15 @@ impl RemotePage {
         scroll.set_scroll_rate(0, scroll.from_dip(12));
         scroll.set_background_color(theme::theme().bg_app);
         let column = BoxSizer::builder(Orientation::Vertical).build();
-        let views = std::array::from_fn(|_| {
+        let views = std::array::from_fn(|index| {
             let panel = Panel::builder(&scroll).build();
             panel.set_background_color(theme::theme().bg_app);
-            column.add(&panel, 0, SizerFlag::Expand, 0);
+            if index == 0 {
+                column.add(&panel, 0, SizerFlag::Expand, 0);
+            } else {
+                panel.set_min_size(Size::new(scroll.from_dip(925), -1));
+                column.add(&panel, 0, SizerFlag::AlignCenterHorizontal, 0);
+            }
             panel
         });
         let [device_card, network, settings] = views;
@@ -111,7 +120,8 @@ impl RemotePage {
         settings.hide();
         let device_fields = BoxSizer::builder(Orientation::Vertical).build();
         let network_fields = BoxSizer::builder(Orientation::Vertical).build();
-        let fields = BoxSizer::builder(Orientation::Vertical).build();
+        network.set_sizer(network_fields, false);
+        settings.set_sizer(BoxSizer::builder(Orientation::Vertical).build(), false);
         let pairing_hint = label(&network, "", theme::TextRole::Body);
         network_fields.add(
             &pairing_hint,
@@ -130,8 +140,8 @@ impl RemotePage {
             request_card.from_dip(10),
         );
         let row = BoxSizer::builder(Orientation::Horizontal).build();
-        let approve = button(&request_card, "允许连接", ButtonKind::Primary);
-        let reject = button(&request_card, "拒绝", ButtonKind::Ghost);
+        let approve = button(&request_card, "允许连接", ButtonKind::Secondary);
+        let reject = button(&request_card, "拒绝", ButtonKind::Secondary);
         row.add(&approve, 0, SizerFlag::Right, request_card.from_dip(10));
         row.add(&reject, 0, SizerFlag::default(), 0);
         request_fields.add_sizer(&row, 0, SizerFlag::All, request_card.from_dip(10));
@@ -143,13 +153,19 @@ impl RemotePage {
             network.from_dip(8),
         );
         request_card.hide();
-        let enabled = CheckBox::builder(&settings)
-            .with_label("启用远程连接")
-            .build();
-        enabled.set_foreground_color(theme::theme().ink_primary);
-        enabled.set_background_color(theme::theme().bg_app);
+        let access = Panel::builder(&settings).build();
+        let group = settings_group(&settings, access, "远程连接");
+        let row = entry(&access, &group, 64);
+        row.add(
+            &label(&access, "启用远程连接", theme::TextRole::Body),
+            0,
+            SizerFlag::AlignCenterVertical,
+            0,
+        );
+        row.add_stretch_spacer(1);
+        let enabled = Button::switch(&access, "启用远程连接", "", Size::new(46, 34));
         enabled.enable(false);
-        fields.add(&enabled, 0, SizerFlag::All, settings.from_dip(10));
+        row.add(&enabled, 0, SizerFlag::AlignCenterVertical, 0);
         let state_label = label(&device_card, "正在读取设备状态…", theme::TextRole::Body);
         device_fields.add(
             &state_label,
@@ -157,103 +173,147 @@ impl RemotePage {
             SizerFlag::Left | SizerFlag::Bottom,
             settings.from_dip(10),
         );
-        let grid = FlexGridSizer::builder(0, 2)
-            .with_hgap(14)
-            .with_vgap(10)
-            .build();
-        grid.add_growable_col(1, 1);
-        let device_name = TextCtrl::builder(&settings)
+        let info = Panel::builder(&settings).build();
+        let group = settings_group(&settings, info, "设备信息");
+        let device_name = TextCtrl::builder(&info)
             .with_size(Size::new(-1, 34))
             .build();
         device_name.set_max_length(80);
-        let relay = TextCtrl::builder(&settings)
+        let relay = TextCtrl::builder(&info)
             .with_size(Size::new(-1, 34))
             .build();
         relay.set_hint("留空使用默认公共节点");
         for (name, input) in [("设备名称", device_name), ("连接节点", relay)] {
-            grid.add(
-                &label(&settings, name, theme::TextRole::Body),
+            let row = entry(&info, &group, 58);
+            row.add(
+                &label(&info, name, theme::TextRole::Body),
                 0,
-                SizerFlag::AlignCenterVertical,
-                0,
+                SizerFlag::AlignCenterVertical | SizerFlag::Right,
+                info.from_dip(20),
             );
-            grid.add(&input, 1, SizerFlag::Expand, 0);
+            row.add(&input, 1, SizerFlag::AlignCenterVertical, 0);
+            divider(&info, &group);
         }
-        fields.add_sizer(
-            &grid,
+        let row = entry(&info, &group, 58);
+        let save = button(&info, "保存设置", ButtonKind::Secondary);
+        row.add(
+            &label(&info, "仅保存设备名称和连接节点", theme::TextRole::Caption),
             0,
-            SizerFlag::Expand | SizerFlag::All,
-            settings.from_dip(10),
-        );
-        let actions = BoxSizer::builder(Orientation::Horizontal).build();
-        let save = button(&settings, "保存设置", ButtonKind::Secondary);
-        actions.add(&save, 0, SizerFlag::Right, settings.from_dip(10));
-        fields.add_sizer(&actions, 0, SizerFlag::All, settings.from_dip(10));
-        fields.add(
-            &label(&settings, "显示内容（本机发送）", theme::TextRole::Title),
+            SizerFlag::AlignCenterVertical,
             0,
-            SizerFlag::Left | SizerFlag::Top,
-            settings.from_dip(10),
         );
-        let display_hint = label(
-            &settings,
-            "本机向网页和小程序发送会话内容时，统一使用这里的选择。访问另一台电脑时，由对方 Hub 控制。勾选后自动保存，只影响后续实时过程和新产物。",
-            theme::TextRole::Caption,
-        );
-        display_hint.wrap(settings.from_dip(560));
-        fields.add(&display_hint, 0, SizerFlag::All, settings.from_dip(10));
-        let display_row = WrapSizer::builder(Orientation::Horizontal).build();
+        row.add_stretch_spacer(1);
+        row.add(&save, 0, SizerFlag::AlignCenterVertical, 0);
+
+        let content = Panel::builder(&settings).build();
+        let group = settings_group(&settings, content, "显示内容（本机发送） · 勾选后自动保存");
+        let row = entry(&content, &group, 58);
         let display_content = ["思考过程", "工具执行", "文件变更", "产物"].map(|name| {
-            let checkbox = CheckBox::builder(&settings).with_label(name).build();
+            let checkbox = CheckBox::builder(&content).with_label(name).build();
             checkbox.set_foreground_color(theme::theme().ink_primary);
-            checkbox.set_background_color(theme::theme().bg_app);
+            checkbox.set_background_color(theme::theme().bg_card);
             checkbox.enable(false);
-            display_row.add(&checkbox, 0, SizerFlag::Right | SizerFlag::Bottom, settings.from_dip(16));
+            row.add(
+                &checkbox,
+                0,
+                SizerFlag::AlignCenterVertical | SizerFlag::Right,
+                content.from_dip(22),
+            );
             checkbox
         });
-        fields.add_sizer(&display_row, 0, SizerFlag::Left | SizerFlag::Right, settings.from_dip(10));
-        let network_label = label(
-            &network,
-            "在一台电脑获取连接码，在另一台粘贴。只需一个方向。",
-            theme::TextRole::Body,
+        let display_hint = label(
+            &content,
+            "仅影响本机之后发送的内容，另一台电脑由对方设置。",
+            theme::TextRole::Caption,
         );
-        network_fields.add(&network_label, 0, SizerFlag::All, network.from_dip(10));
-        let row = BoxSizer::builder(Orientation::Horizontal).build();
-        let create = button(&network, "获取本机连接码", ButtonKind::Primary);
-        let copy = button(&network, "复制连接码", ButtonKind::Ghost);
-        row.add(&create, 0, SizerFlag::Right, network.from_dip(10));
-        row.add(&copy, 0, SizerFlag::default(), 0);
-        network_fields.add_sizer(&row, 0, SizerFlag::All, network.from_dip(10));
-        let code = TextCtrl::builder(&network)
-            .with_style(TextCtrlStyle::ReadOnly)
-            .with_size(Size::new(-1, network.from_dip(34)))
-            .build();
-        code.set_hint("获取后发送给你自己的另一台设备，连接码限时有效");
-        network_fields.add(
-            &code,
+        group.add(
+            &display_hint,
             0,
-            SizerFlag::Expand | SizerFlag::All,
-            network.from_dip(10),
+            SizerFlag::Expand | SizerFlag::Bottom,
+            content.from_dip(14),
         );
-        let row = BoxSizer::builder(Orientation::Horizontal).build();
-        let join_code = TextCtrl::builder(&network)
-            .with_size(Size::new(-1, 36))
+
+        let workspace = Panel::builder(&settings).build();
+        let group = settings_group(&settings, workspace, "Codex 工作目录 · 添加或移除后生效");
+        let row = entry(&workspace, &group, 58);
+        let directories = Choice::builder(&workspace).build();
+        directories.set_name("已添加的本机目录");
+        directories.set_tooltip("这里添加的目录可在已配对设备的新建会话窗口中选择。");
+        row.add(&directories, 1, SizerFlag::AlignCenterVertical, 0);
+        let add_directory = button(&workspace, "添加工作目录", ButtonKind::Secondary);
+        let remove_directory = button(&workspace, "从列表移除", ButtonKind::Ghost);
+        for b in [add_directory, remove_directory] {
+            row.add(
+                &b,
+                0,
+                SizerFlag::AlignCenterVertical | SizerFlag::Left,
+                workspace.from_dip(8),
+            );
+        }
+
+        let computer = Panel::builder(&network).build();
+        let group = settings_group(&network, computer, "电脑配对 · 任选一个方向");
+        let row = entry(&computer, &group, 76);
+        let caption = BoxSizer::builder(Orientation::Vertical).build();
+        let code_status = label(&computer, "获取后 10 分钟内有效", theme::TextRole::Caption);
+        caption.add(
+            &label(&computer, "本机连接码", theme::TextRole::Body),
+            0,
+            SizerFlag::Bottom,
+            computer.from_dip(3),
+        );
+        caption.add(&code_status, 0, SizerFlag::default(), 0);
+        row.add_sizer(
+            &caption,
+            0,
+            SizerFlag::AlignCenterVertical | SizerFlag::Right,
+            computer.from_dip(14),
+        );
+        let code = TextCtrl::builder(&computer)
+            .with_style(TextCtrlStyle::ReadOnly)
+            .with_size(Size::new(-1, 34))
+            .build();
+        code.set_hint("仅发送给自己的另一台电脑");
+        row.add(&code, 1, SizerFlag::AlignCenterVertical, 0);
+        let create = button(&computer, "获取本机连接码", ButtonKind::Secondary);
+        let copy = button(&computer, "复制连接码", ButtonKind::Ghost);
+        for action in [create, copy] {
+            row.add(
+                &action,
+                0,
+                SizerFlag::AlignCenterVertical | SizerFlag::Left,
+                computer.from_dip(8),
+            );
+        }
+        divider(&computer, &group);
+        let row = entry(&computer, &group, 64);
+        row.add(
+            &label(&computer, "另一台电脑的连接码", theme::TextRole::Body),
+            0,
+            SizerFlag::AlignCenterVertical | SizerFlag::Right,
+            computer.from_dip(14),
+        );
+        let join_code = TextCtrl::builder(&computer)
+            .with_size(Size::new(-1, 34))
             .build();
         join_code.set_hint("粘贴另一台 Hub 的连接码");
-        let join = button(&network, "加入并请求连接", ButtonKind::Secondary);
+        let join = button(&computer, "加入并请求连接", ButtonKind::Secondary);
         row.add(
             &join_code,
             1,
-            SizerFlag::Expand | SizerFlag::Right,
-            network.from_dip(10),
+            SizerFlag::AlignCenterVertical | SizerFlag::Right,
+            computer.from_dip(8),
         );
-        row.add(&join, 0, SizerFlag::default(), 0);
-        network_fields.add_sizer(
-            &row,
+        row.add(&join, 0, SizerFlag::AlignCenterVertical, 0);
+
+        let network_label = label(&computer, "", theme::TextRole::Caption);
+        group.add(
+            &network_label,
             0,
-            SizerFlag::Expand | SizerFlag::All,
-            network.from_dip(10),
+            SizerFlag::Expand | SizerFlag::Bottom,
+            computer.from_dip(14),
         );
+        let mobile = mobile::MobilePanel::new(&network);
         let devices = table(
             &device_card,
             &[("设备", 250), ("连接", 150), ("授权", 130)],
@@ -274,31 +334,6 @@ impl RemotePage {
         }
         device_fields.add_sizer(&row, 0, SizerFlag::All, device_card.from_dip(10));
         device_card.set_sizer(device_fields, false);
-        let mobile = mobile::MobilePanel::new(&network, &network_fields);
-        network.set_sizer(network_fields, false);
-        fields.add(
-            &label(&settings, "Codex 工作目录", theme::TextRole::Body),
-            0,
-            SizerFlag::Left | SizerFlag::Top,
-            settings.from_dip(10),
-        );
-        let directories = Choice::builder(&settings).build();
-        directories.set_name("已添加的本机目录");
-        directories.set_tooltip("这里添加的目录可在已配对设备的新建会话窗口中选择。");
-        fields.add(
-            &directories,
-            0,
-            SizerFlag::Expand | SizerFlag::All,
-            scroll.from_dip(10),
-        );
-        let buttons = BoxSizer::builder(Orientation::Horizontal).build();
-        let add_directory = button(&settings, "添加工作目录", ButtonKind::Secondary);
-        let remove_directory = button(&settings, "从列表移除", ButtonKind::Ghost);
-        for b in [add_directory, remove_directory] {
-            buttons.add(&b, 0, SizerFlag::Right, scroll.from_dip(8));
-        }
-        fields.add_sizer(&buttons, 0, SizerFlag::All, scroll.from_dip(10));
-        settings.set_sizer(fields, false);
         let status = label(&scroll, "", theme::TextRole::Caption);
         status.hide();
         let inside = BoxSizer::builder(Orientation::Vertical).build();
@@ -330,6 +365,9 @@ impl RemotePage {
             state_label,
             network_label,
             code,
+            code_status,
+            code_expiry: Default::default(),
+            copy,
             join_code,
             request_card,
             mobile,
@@ -388,13 +426,20 @@ impl RemotePage {
                 );
             }
         });
-        ui.bind(copy, refresh);
+        ui.bind(refresh);
         ui.controls();
         ui
     }
 
-    fn bind(&self, copy: Button, refresh: Button) {
+    fn bind(&self, refresh: Button) {
         self.mobile.bind(self);
+        let ui = self.clone();
+        self.join_code
+            .on_text_changed(move |_| ui.pairing_emphasis());
+        for field in [self.device_name, self.relay] {
+            let ui = self.clone();
+            field.on_text_changed(move |_| ui.settings_emphasis());
+        }
         for checkbox in self.display_content {
             let ui = self.clone();
             checkbox.on_toggled(move |_| {
@@ -418,8 +463,8 @@ impl RemotePage {
         let ui = self.clone();
         self.review_request.on_click(move |_| ui.select_tab(1));
         let ui = self.clone();
-        self.enabled.on_toggled(move |_| {
-            let enabled = ui.enabled.is_checked();
+        self.enabled.on_click(move |_| {
+            let enabled = ui.enabled.selected();
             ui.post(
                 "settings",
                 json!({"enabled":enabled}),
@@ -429,29 +474,34 @@ impl RemotePage {
         });
         let ui = self.clone();
         self.save.on_click(move |_| {
+            let saved = ui.clone();
+            let name = ui.device_name.get_value();
+            let relay = ui.relay.get_value();
             ui.post(
                 "settings",
-                json!({"enabled":ui.state.borrow()["enabled"] == true,"deviceName":ui.device_name.get_value(),"relayUrl":ui.relay.get_value()}),
+                json!({"enabled":ui.state.borrow()["enabled"] == true,"deviceName":name,"relayUrl":relay}),
                 "保存连接设置",
-                |_| {},
+                move |value| saved.settings_saved(&value, &name, &relay),
             );
         });
         let ui = self.clone();
         self.create.on_click(move |_| {
-            let output = ui.code;
+            let output = ui.clone();
             ui.post("create", json!({}), "获取连接码", move |result| {
-                if let Some(code) = result["code"].as_str() {
-                    output.change_value(code);
+                let code = result["code"].as_str().unwrap_or_default();
+                match crate::remote_network::connection_code_expiry(code) {
+                    Some(expiry) => output.show_code(code, expiry),
+                    None => output.clear_code("连接码无效或已过期，请重新获取。"),
                 }
             });
         });
         let ui = self.clone();
-        copy.on_click(move |_| {
-            let code = ui.code.get_value();
-            if code.is_empty() {
-                feedback::error(&ui.page, "请先获取连接码");
+        self.copy.on_click(move |_| {
+            ui.expire_code(crate::types::now_ms());
+            if !ui.copy.is_enabled() || ui.code_expiry.get().is_none() {
                 return;
             }
+            let code = ui.code.get_value();
             if wxdragon::clipboard::Clipboard::get().set_text(&code) {
                 feedback::success(&ui.page, "连接码已复制，请发给你自己的设备");
             } else {
@@ -483,12 +533,10 @@ impl RemotePage {
                 json!({"deviceId":device.as_ref().and_then(|d|d["id"].as_str())}),
                 "打开会话网页",
                 move |result| {
-                    if let Some(url) = result["url"].as_str() {
-                        if let Err(error) = super::browser::open_url_in_browser(text, url) {
-                            feedback::error(&frame, &error);
-                        }
-                    } else {
-                        feedback::error(&frame, "后台未返回会话网页地址");
+                    if let Err(error) = open_session_page(&result, |url| {
+                        super::browser::open_url_in_browser(text, url)
+                    }) {
+                        feedback::error(&frame, &error);
                     }
                 },
             );
@@ -603,16 +651,54 @@ impl RemotePage {
         }
     }
 
+    fn show_code(&self, code: &str, expiry: u128) {
+        self.code_expiry.set(Some(expiry));
+        self.code.change_value(code);
+        self.create.set_label("获取本机连接码");
+        self.code_status
+            .set_label(&format!("有效至 {}", local_expiry_time(expiry)));
+        self.scroll.layout();
+        self.scroll.fit_inside();
+    }
+
+    fn clear_code(&self, message: &str) {
+        self.code_expiry.set(None);
+        self.code.change_value("");
+        self.copy.enable(false);
+        self.pairing_emphasis();
+        self.create.set_label("重新获取");
+        self.code_status.set_label(message);
+        self.scroll.layout();
+        self.scroll.fit_inside();
+    }
+
+    fn expire_code(&self, now: u128) {
+        if self.code_expiry.get().is_some_and(|expiry| now >= expiry) {
+            self.clear_code("连接码已过期，请重新获取。");
+        }
+    }
+
     fn post(&self, action: &str, body: Value, title: &str, complete: impl FnOnce(Value) + 'static) {
         self.read_generation.fetch_add(1, Ordering::SeqCst);
         let ui = self.clone();
-        self.job.start(
+        let changes_network = matches!(action, "settings" | "join");
+        self.job.start_with_feedback(
             self.api.clone(),
             title,
             &format!("/api/remote-network/{action}"),
             body,
+            !matches!(action, "create" | "open"),
             move |result| {
                 if let Ok(value) = result {
+                    if changes_network && ui.code_expiry.get().is_some() {
+                        let previous = ui.state.borrow();
+                        if value["enabled"] != true
+                            || value["networkName"] != previous["networkName"]
+                            || value["relayUrl"] != previous["relayUrl"]
+                        {
+                            ui.clear_code("网络设置已更改，请重新获取。");
+                        }
+                    }
                     complete(value);
                 }
                 ui.fetch();
@@ -651,6 +737,9 @@ impl RemotePage {
     }
 
     fn poll(&self) {
+        if self.code_expiry.get().is_some() {
+            self.expire_code(crate::types::now_ms());
+        }
         let result = self.pending.lock().ok().and_then(|mut slot| slot.take());
         if let Some((generation, result)) = result
             && generation == self.read_generation.load(Ordering::SeqCst)
@@ -708,8 +797,12 @@ impl RemotePage {
     fn render(&self) {
         let state = self.state.borrow();
         let enabled = state["enabled"] == true;
-        self.enabled.set_value(enabled);
-        for (checkbox, key) in self.display_content.into_iter().zip(["reasoning", "tool", "fileChange", "artifact"]) {
+        self.enabled.set_selected(enabled);
+        for (checkbox, key) in
+            self.display_content
+                .into_iter()
+                .zip(["reasoning", "tool", "fileChange", "artifact"])
+        {
             checkbox.set_value(state["displayContent"][key] == true);
         }
         self.state_label
@@ -766,6 +859,16 @@ impl RemotePage {
             .as_array()
             .cloned()
             .unwrap_or_default();
+        if let Some(expiry) = self.code_expiry.get() {
+            if !enabled || state["runtimeReady"] != true || state["networkReady"] == false {
+                self.clear_code("连接码已失效，请重新获取。");
+            } else if rows
+                .iter()
+                .any(|row| row["expiresAt"].as_u64().map(u128::from) == Some(expiry))
+            {
+                self.clear_code("连接码已使用。");
+            }
+        }
         rows.sort_by(|a, b| a["requestId"].as_str().cmp(&b["requestId"].as_str()));
         if *self.request_rows.borrow() != rows {
             let previous_id = selected(self.requests).and_then(|i| {
@@ -827,6 +930,47 @@ impl RemotePage {
         selected(self.devices).and_then(|index| self.device_rows.borrow().get(index).cloned())
     }
 
+    fn settings_saved(&self, result: &Value, name: &str, relay: &str) {
+        // A reply may normalize the name or expand an empty relay to the default.
+        // Do not replace edits made while that request was in flight.
+        let mut state = self.state.borrow_mut();
+        for (field, key, submitted) in [
+            (self.device_name, "deviceName", name),
+            (self.relay, "relayUrl", relay),
+        ] {
+            if let Some(saved) = result[key].as_str() {
+                if submitted != saved && field.get_value() == submitted {
+                    field.change_value(saved);
+                }
+                state[key] = result[key].clone();
+            }
+        }
+    }
+
+    fn settings_emphasis(&self) {
+        let state = self.state.borrow();
+        self.save.set_primary(
+            self.save.is_enabled()
+                && (self.device_name.get_value()
+                    != state["deviceName"].as_str().unwrap_or_default()
+                    || self.relay.get_value() != state["relayUrl"].as_str().unwrap_or_default()),
+        );
+    }
+
+    fn pairing_emphasis(&self) {
+        let join = self.join.is_enabled() && !self.join_code.get_value().trim().is_empty();
+        self.join.set_primary(join);
+        self.create
+            .set_primary(!join && self.create.is_enabled() && !self.copy.is_enabled());
+        self.copy.set_kind(if !self.copy.is_enabled() {
+            ButtonKind::Ghost
+        } else if join {
+            ButtonKind::Secondary
+        } else {
+            ButtonKind::Primary
+        });
+    }
+
     fn controls(&self) {
         let state = self.state.borrow();
         let available = self.loaded.get() && !self.job.is_running();
@@ -838,8 +982,19 @@ impl RemotePage {
             checkbox.enable(available);
         }
         self.save.enable(available);
+        self.settings_emphasis();
         self.create.enable(available && enabled && ready);
+        self.copy.enable(
+            available
+                && enabled
+                && ready
+                && self
+                    .code_expiry
+                    .get()
+                    .is_some_and(|expiry| crate::types::now_ms() < expiry),
+        );
         self.join.enable(available && enabled && ready);
+        self.pairing_emphasis();
         self.remove_directory
             .enable(available && self.directories.get_selection().is_some());
         self.open.enable(
@@ -857,6 +1012,48 @@ impl RemotePage {
         self.reject
             .enable(available && selected(self.requests).is_some());
     }
+}
+
+fn open_session_page(
+    response: &Value,
+    open: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let url = response["url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("没有收到会话地址，请重试。")?;
+    // The generic browser error includes a download URL. Avoid copying a
+    // session link into a notification or its diagnostic details.
+    open(url).map_err(|_| "无法打开浏览器，请检查系统默认浏览器后重试。".to_string())
+}
+
+#[test]
+fn session_page_requires_an_address_and_successful_system_handoff() {
+    for response in [json!({}), json!({"url":"  "})] {
+        assert!(open_session_page(&response, |_| panic!("no address")).is_err());
+    }
+    let response = json!({"url":"https://example.invalid/session"});
+    let error = open_session_page(&response, |s| Err(format!("failed: {s}"))).unwrap_err();
+    assert!(!error.contains("example.invalid"));
+    open_session_page(&response, |url| {
+        assert_eq!(url, "https://example.invalid/session");
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn local_expiry_time(expiry: u128) -> String {
+    let seconds = (expiry / 1000) as i64;
+    rusqlite::Connection::open_in_memory()
+        .and_then(|db| {
+            db.query_row(
+                "SELECT time(?1, 'unixepoch', 'localtime')",
+                [seconds],
+                |row| row.get::<_, String>(0),
+            )
+        })
+        .unwrap_or_else(|_| crate::codex_app_config::format_rfc3339_utc(seconds as u64))
 }
 
 pub(super) fn friendly_error(error: &str) -> String {
@@ -930,7 +1127,7 @@ fn pairing_guidance(state: &Value) -> String {
     if state["enabled"] != true {
         return "先在「设置」启用远程连接。".into();
     }
-    "只需一台电脑提供连接码，另一台输入；提供码的电脑在此允许。".into()
+    "提供连接码的电脑需核对设备并允许连接。".into()
 }
 
 #[cfg(test)]
@@ -985,6 +1182,70 @@ fn selected(list: ListCtrl) -> Option<usize> {
 
 #[cfg(all(test, windows))]
 #[test]
+fn computer_code_copy_follows_expiry_and_reissue() {
+    wxdragon::app::render_offscreen(|| {
+        theme::init(theme::ThemeMode::Light);
+        let frame = Frame::builder().build();
+        let host = Panel::builder(&frame).build();
+        let shell = Shell::new(&host, &frame);
+        let text = GuiText::new(super::text::GuiLocale::ZhCn);
+        let ui = RemotePage::new(&frame, &shell, ApiClient::new(String::new(), text), text);
+        ui.loaded.set(true);
+        *ui.state.borrow_mut() = json!({"runtimeReady":true,"enabled":true,"networkReady":true});
+        ui.page
+            .set_size(super::visual::dip_size(&ui.page, 780, 760));
+        ui.render();
+        let motion = theme::motion_enabled();
+        theme::set_motion_enabled(false);
+        ui.select_tab(2);
+        assert!(ui.enabled.selected() && !ui.job.is_running());
+        assert_eq!(ui.device_name.get_position().x, ui.relay.get_position().x);
+        super::native_model_review::capture(&ui.page, "remote-settings");
+        ui.page
+            .set_size(super::visual::dip_size(&ui.page, 820, 530));
+        ui.select_tab(1);
+        theme::set_motion_enabled(motion);
+        assert!(ui.create.is_primary() && !ui.join.is_primary());
+        assert!(ui.create.is_enabled() && !ui.copy.is_enabled());
+        let expiry = crate::types::now_ms() + 600_000;
+        ui.show_code("示例一", expiry);
+        ui.controls();
+        ui.expire_code(expiry - 1);
+        assert!(ui.copy.is_enabled());
+        assert!(ui.copy.is_primary() && !ui.create.is_primary());
+        assert!((ui.code.get_position().y - ui.copy.get_position().y).abs() < ui.page.from_dip(5));
+        assert!(ui.join_code.get_position().y > ui.code.get_position().y);
+        super::native_model_review::capture(&ui.page, "remote-copy");
+        ui.join_code.set_value("另一台电脑的草稿");
+        assert!(ui.join.is_primary() && !ui.copy.is_primary() && !ui.create.is_primary());
+        super::native_model_review::capture(&ui.page, "remote-join");
+        ui.join_code.clear();
+        assert!(ui.copy.is_primary() && !ui.join.is_primary());
+        assert!(ui.code_status.get_label().starts_with("有效至 "));
+        ui.expire_code(expiry);
+        assert!(ui.create.is_primary() && !ui.copy.is_primary());
+        ui.controls();
+        assert!(!ui.copy.is_enabled() && ui.code.get_value().is_empty());
+        assert_eq!(ui.create.get_label(), "重新获取");
+        ui.show_code("示例二", expiry + 1000);
+        ui.controls();
+        assert!(ui.copy.is_enabled());
+        assert_eq!(ui.code.get_value(), "示例二");
+        assert_eq!(ui.create.get_label(), "获取本机连接码");
+        ui.join_code.set_value("另一台电脑的草稿");
+        ui.state.borrow_mut()["pendingPairings"] =
+            json!([{"requestId":"example", "expiresAt":expiry + 1000}]);
+        ui.render();
+        assert!(!ui.copy.is_enabled() && ui.code.get_value().is_empty());
+        assert_eq!(ui.join_code.get_value(), "另一台电脑的草稿");
+        assert!(ui.join.is_primary() && !ui.create.is_primary());
+        frame.destroy();
+    })
+    .unwrap();
+}
+
+#[cfg(all(test, windows))]
+#[test]
 fn pairing_tabs_preserve_draft_and_offer_review_without_auto_approval() {
     wxdragon::app::render_offscreen(|| {
         theme::init(theme::ThemeMode::Light);
@@ -1008,6 +1269,7 @@ fn pairing_tabs_preserve_draft_and_offer_review_without_auto_approval() {
         assert!(!ui.review_request.is_shown());
         assert_eq!(ui.join_code.get_value(), "草稿");
         assert!(ui.request_card.is_shown() && ui.approve.is_enabled());
+        assert!(!ui.approve.is_primary() && !ui.reject.is_primary());
         assert_eq!(selected(ui.requests), Some(0));
         arrivals(&["device-b", "device-a"]);
         assert_eq!(selected(ui.requests), Some(1));
@@ -1016,6 +1278,21 @@ fn pairing_tabs_preserve_draft_and_offer_review_without_auto_approval() {
         arrivals(&[]);
         arrivals(&["device-b", "device-c"]);
         assert!(selected(ui.requests).is_none() && !ui.approve.is_enabled());
+        ui.select_tab(2);
+        ui.device_name.set_value(" 桌面 ");
+        assert!(ui.save.is_primary());
+        let reply = json!({"deviceName":"桌面","relayUrl":"示例默认节点"});
+        ui.settings_saved(&reply, " 桌面 ", "");
+        ui.controls();
+        assert_eq!(ui.device_name.get_value(), "桌面");
+        assert!(!ui.save.is_primary());
+        ui.relay.set_value("提交期间的新输入");
+        ui.settings_saved(&reply, "桌面", "");
+        ui.controls();
+        assert!(ui.save.is_primary());
+        assert_eq!(ui.relay.get_value(), "提交期间的新输入");
+        ui.relay.set_value("示例默认节点");
+        assert!(!ui.save.is_primary());
         frame.destroy();
     }).unwrap();
 }

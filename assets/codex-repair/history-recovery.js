@@ -16,6 +16,7 @@
 
   async function recover(product, args, context) {
     const { manager, isCurrent } = context;
+    const activity = root.__CODEXHUB_ENHANCED_MODE__?.activity;
     const initialRoute = route();
     const initialActivityRoute = manager.getWindowActivity?.()?.routePath;
     const current = () => enabled() && isCurrent()
@@ -67,7 +68,10 @@
         if (next.stopped) { finish(next.stopped); return next.stopped === 'canceled' ? canceled() : unwrap(outcome); }
         outcome = next.outcome;
         if (!loading(outcome.thrown ? outcome.value?.result : outcome.value)) {
-          if (!outcome.thrown && outcome.value?.status !== 'not-ready') finish('recovered');
+          if (!outcome.thrown && outcome.value?.status !== 'not-ready') {
+            finish('recovered');
+            if (activity && outcome.value?.start != null) activity.historyConfigRecovered = true;
+          }
           return unwrap(outcome);
         }
       }
@@ -98,7 +102,13 @@
       const id = key(context), href = route(), previous = pages.get(id);
       if (previous?.href === href) return previous.promise;
       const entry = { href, promise: null };
-      entry.promise = Promise.resolve().then(load).catch((error) => {
+      // A guarded retry can return "stop" without ever invoking the page
+      // loader. Only count the underlying call, before the UI handles errors.
+      const activity = retries.has(id) && root.__CODEXHUB_ENHANCED_MODE__?.activity;
+      entry.promise = Promise.resolve().then(load).then((value) => {
+        if (activity && enabled() && href === route()) activity.historyRetryReturned = true;
+        return value;
+      }, (error) => {
         if (route() !== href && error !== null && (typeof error === 'object' || typeof error === 'function')) obsoleteErrors.add(error);
         throw error;
       }).finally(() => {

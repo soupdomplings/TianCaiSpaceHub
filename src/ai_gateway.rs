@@ -17,6 +17,7 @@ pub mod handler;
 pub mod ir;
 pub(crate) mod large_request;
 pub mod model;
+pub(crate) mod predictions;
 pub mod providers;
 pub mod request_log;
 pub mod responses_compat;

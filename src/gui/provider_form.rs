@@ -81,20 +81,13 @@ pub(super) fn model_table(
     });
     let flags = SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top;
     layout.add(&list, 1, flags, 18);
-    if switches {
-        let help = StaticText::builder(parent)
-            .with_label(text.ai_gw_multimodal_help())
-            .build();
-        help.set_foreground_color(theme::theme().ink_muted);
-        help.wrap(parent.from_dip(480));
-        layout.add(&help, 0, flags, 10);
-    }
     (list, rows, model)
 }
 
 pub(super) struct ProviderFields {
     pub grid: FlexGridSizer,
     pub inputs: [TextCtrl; 6],
+    pub name_error: StaticText,
     pub chat_disable_reasoning: CheckBox,
 }
 
@@ -193,23 +186,42 @@ fn native_multimodal_switch_keeps_selection_and_survives_model_refresh() {
     .unwrap();
 }
 impl ProviderFields {
-    pub fn new<W: WxWidget>(
-        parent: &W,
+    pub fn new(
+        parent: &Panel,
         labels: [&str; 6],
         protocol: &str,
         reasoning: &str,
         models_help: &str,
+        text: GuiText,
     ) -> Self {
         let grid = FlexGridSizer::builder(0, 2)
             .with_vgap(parent.from_dip(10))
             .with_hgap(parent.from_dip(14))
             .build();
         grid.add_growable_col(1, 1);
+        let name_error = StaticText::builder(parent).build();
+        name_error.set_foreground_color(theme::theme().error);
+        name_error.set_font(&theme::font(theme::TextRole::Caption));
+        name_error.set_min_size(Size::new(0, -1));
+        name_error.hide();
         let inputs = std::array::from_fn(|i| {
             let label = StaticText::builder(parent).with_label(labels[i]).build();
             label.set_foreground_color(theme::theme().ink_secondary);
             label.wrap(parent.from_dip(118));
-            grid.add(&label, 0, SizerFlag::AlignCenterVertical, 0);
+            if i == 0 {
+                let row = BoxSizer::builder(Orientation::Horizontal).build();
+                let info = super::setting_groups::info_button(
+                    parent,
+                    text,
+                    text.ai_gw_api_protocol(),
+                    text.ai_gw_protocol_help(),
+                );
+                row.add(&label, 0, SizerFlag::AlignCenterVertical, 0);
+                row.add(&info, 0, SizerFlag::AlignCenterVertical, 0);
+                grid.add_sizer(&row, 0, SizerFlag::AlignCenterVertical, 0);
+            } else {
+                grid.add(&label, 0, SizerFlag::AlignCenterVertical, 0);
+            }
             let input = TextCtrl::builder(parent)
                 .with_value(if i == 0 {
                     protocol
@@ -220,7 +232,19 @@ impl ProviderFields {
                 })
                 .build();
             input.set_min_size(visual::dip_size(&input, 220, 36));
-            grid.add(&input, 1, SizerFlag::Expand, 0);
+            if i == 1 {
+                let name_stack = BoxSizer::builder(Orientation::Vertical).build();
+                name_stack.add(&input, 0, SizerFlag::Expand, 0);
+                name_stack.add(
+                    &name_error,
+                    0,
+                    SizerFlag::Expand | SizerFlag::Top,
+                    parent.from_dip(4),
+                );
+                grid.add_sizer(&name_stack, 1, SizerFlag::Expand, 0);
+            } else {
+                grid.add(&input, 1, SizerFlag::Expand, 0);
+            }
             input
         });
         inputs[0].set_editable(false);
@@ -233,6 +257,7 @@ impl ProviderFields {
         Self {
             grid,
             inputs,
+            name_error,
             chat_disable_reasoning,
         }
     }

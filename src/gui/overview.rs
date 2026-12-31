@@ -63,6 +63,7 @@ pub(super) struct Overview {
     scroll: ScrolledWindow,
     chart: Panel,
     dashboard: dashboard::Dashboard,
+    usage_view: super::usage_view::UsageView,
     summary_days: Rc<Cell<i64>>,
     stats: [StaticText; 4],
     status: StaticText,
@@ -142,6 +143,7 @@ impl Overview {
             status,
             mode: Rc::new(Cell::new(SUMMARY)),
             dashboard,
+            usage_view: usage_view.clone(),
             summary_days: Rc::new(Cell::new(1)),
             days,
             scene: Default::default(),
@@ -456,6 +458,25 @@ impl Overview {
         }
         if index == 0 {
             self.reset_scene();
+        } else if index == 1 {
+            // This is a drill-down from the summary, not a return to the
+            // previous statistics search. Start with exactly the same data.
+            let days = self.summary_days.get();
+            self.days.set(days);
+            *self.filters.borrow_mut() = LogFilter::default();
+            self.usage_view.show_summary_range(days);
+            self.chart_hover.set(None);
+            let snapshot = self.dashboard.usage_snapshot();
+            if snapshot.is_null() {
+                for stat in self.stats {
+                    stat.set_label("—");
+                }
+            } else {
+                self.render_stats(&snapshot);
+            }
+            *self.usage.borrow_mut() = snapshot;
+            self.render_breakdown();
+            self.chart.refresh(false, None);
         }
         self.usage_dirty.set(true);
         super::motion::change_page(self.book, index);

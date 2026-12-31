@@ -92,6 +92,9 @@ pub struct AiGatewayConfig {
     /// Hub 受管 Codex 客户端的默认生图模型；未设置时保留客户端请求。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_image_model: Option<String>,
+    /// Optional next-message drafts, independent of the primary conversation.
+    #[serde(skip_serializing_if = "super::predictions::Settings::is_empty")]
+    pub codex_predictions: super::predictions::Settings,
     /// 转发大请求前通过当前渠道的 Responses 压缩历史，明确不支持触发项时再试独立压缩接口。
     pub codex_auto_compact_large_requests: bool,
     /// 是否启用请求日志记录。
@@ -119,6 +122,7 @@ impl Default for AiGatewayConfig {
             codex_model_profiles: Vec::new(),
             filter_image_generation_tool: false,
             codex_image_model: None,
+            codex_predictions: Default::default(),
             codex_auto_compact_large_requests: true,
             request_logging_enabled: false,
             request_log_details_enabled: false,

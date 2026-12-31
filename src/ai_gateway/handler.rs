@@ -492,11 +492,10 @@ pub(crate) async fn handle_local_assistance_responses(
     guard.response(response)
 }
 
-/// A local-assistance task fixes its chosen ordinary provider for every turn.
-/// Only the authenticated task endpoint supplies a pin; public headers cannot.
+/// Only local assistance supplies a direct provider pin.
 pub(crate) async fn handle_responses_pinned(
     state: SharedState,
-    headers: HeaderMap,
+    mut headers: HeaderMap,
     body: Bytes,
     scope: Option<(crate::desktop::clients::ClientId, String)>,
     original: Option<serde_json::Value>,
@@ -533,6 +532,15 @@ pub(crate) async fn handle_responses_pinned(
         }
     };
 
+    let codex_request = scope.is_none() && pin.is_none() && original.is_none();
+    let sample = if codex_request {
+        match super::predictions::take_stamp(&mut raw_body, &mut headers) {
+            Ok(stamp) => stamp,
+            Err(err) => return err.into_response(),
+        }
+    } else {
+        None
+    };
     // 2. 提取上下文
     let body_cache_key = envelope.prompt_cache_key.as_deref();
     let mut ctx = GatewayContext::extract(&headers, body_cache_key).with_state(&state);
@@ -568,6 +576,8 @@ pub(crate) async fn handle_responses_pinned(
                 |p| !p.is_client_reserved() && super::config::provider_route_id(p) == *pin &&
                     crate::local_assistance::settings::source_fingerprint(p).ok().as_ref()==Some(fingerprint),
             )
+        } else if let Some(stamp) = &sample {
+            super::predictions::route(stamp, &mut raw_body, &gw_config, &routing, media)
         } else {
             super::router::resolve_input_provider(
                 &envelope.model,
@@ -579,7 +589,14 @@ pub(crate) async fn handle_responses_pinned(
             )
         };
         match resolved {
-            Ok((provider, route_id)) => (provider, route_id),
+            Ok((provider, route_id)) => {
+                if codex_request && sample.is_none() && gw_config.codex_predictions.enabled {
+                    super::predictions::remember_parent(
+                        &mut routing, &ctx, &raw_body, &route_id, routing_now,
+                    );
+                }
+                (provider, route_id)
+            }
             Err(e) => {
                 drop(routing);
                 let log_context = request_logging_enabled
@@ -686,12 +703,11 @@ pub(crate) async fn handle_responses_pinned(
         | ProviderType::DeepSeekResponses
         | ProviderType::KimiResponses
         | ProviderType::GrokResponses => {
-            let codex_request = scope.is_none() && pin.is_none() && original.is_none();
             if codex_request {
                 normalize_codex_effort(&mut raw_body, &provider.provider_type);
             }
             ctx.watch_large_codex_requests =
-                codex_request && gw_config.codex_auto_compact_large_requests;
+                codex_request && sample.is_none() && gw_config.codex_auto_compact_large_requests;
             if scope.is_none() && pin.is_none() && !filter_image_generation_tool {
                 let default = openai_images::codex_default_model(
                     gw_config.codex_image_model.as_deref(),
@@ -1433,7 +1449,7 @@ fn is_circuit_breaker_failure(status: axum::http::StatusCode) -> bool {
 
 // Codex can send the global TOML effort in preference to a model's catalog
 // default. Only translate unsupported levels on the corresponding native route.
-fn normalize_codex_effort(body: &mut serde_json::Value, provider: &ProviderType) {
+pub(super) fn normalize_codex_effort(body: &mut serde_json::Value, provider: &ProviderType) {
     let Some(effort) = body.pointer_mut("/reasoning/effort") else { return };
     match (provider, effort.as_str()) {
         (ProviderType::DeepSeekResponses | ProviderType::KimiResponses, Some("medium")) => {

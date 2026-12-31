@@ -20,6 +20,14 @@ enum Operation {
     Restore,
 }
 impl Operation {
+    fn supports(self, row: &Value) -> bool {
+        match self {
+            Self::Read => true,
+            Self::Move => row["canMove"] == true,
+            Self::Restore => row["canRestore"] == true,
+        }
+    }
+
     fn request(self, selected: &[Value]) -> Result<(&'static str, Value), String> {
         if self == Self::Read {
             return Ok(("/api/gmclaw/history/read", json!({})));
@@ -27,13 +35,8 @@ impl Operation {
         if selected.is_empty() {
             return Err("请先选择要管理的会话，可按 Ctrl 或 Shift 多选".into());
         }
-        let capability = if self == Self::Move {
-            "canMove"
-        } else {
-            "canRestore"
-        };
         for row in selected {
-            if row[capability] != true {
+            if !self.supports(row) {
                 return Err(row["unavailableReason"]
                     .as_str()
                     .filter(|s| !s.is_empty())
@@ -76,6 +79,19 @@ fn filtered(entries: &[Value], selection: u32) -> Vec<Value> {
         .collect()
 }
 
+fn available_actions<'a>(selected: impl Iterator<Item = &'a Value>) -> (bool, bool) {
+    let (mut any, mut move_to, mut restore) = (false, true, true);
+    for row in selected {
+        any = true;
+        move_to &= Operation::Move.supports(row);
+        restore &= Operation::Restore.supports(row);
+        if !move_to && !restore {
+            break;
+        }
+    }
+    (any && move_to, any && restore)
+}
+
 #[derive(Clone)]
 struct HistoryUi {
     dialog: Dialog,
@@ -91,24 +107,37 @@ struct HistoryUi {
     api: ApiClient,
 }
 impl HistoryUi {
-    fn selected(&self) -> Vec<Value> {
-        let rows = self.rows.borrow();
-        let mut result = Vec::new();
+    fn selected_indices(&self) -> impl Iterator<Item = usize> {
         let mut index = -1_i32;
-        loop {
+        std::iter::from_fn(move || {
             index = self.list.get_next_item(
                 index.into(),
                 ListNextItemFlag::All,
                 ListItemState::Selected,
             );
-            if index < 0 {
-                break;
-            }
-            if let Some(row) = rows.get(index as usize) {
-                result.push(row.clone());
-            }
-        }
-        result
+            usize::try_from(index).ok()
+        })
+    }
+    fn selected(&self) -> Vec<Value> {
+        let rows = self.rows.borrow();
+        self.selected_indices()
+            .filter_map(|i| rows.get(i).cloned())
+            .collect()
+    }
+    fn update_selection(&self) {
+        let rows = self.rows.borrow();
+        let (move_to, restore) = if self.job.is_running() {
+            (false, false)
+        } else {
+            available_actions(
+                self.selected_indices()
+                    .map(|i| rows.get(i).unwrap_or(&Value::Null)),
+            )
+        };
+        self.move_to.enable(move_to);
+        self.restore.enable(restore);
+        self.move_to.set_primary(move_to);
+        self.restore.set_primary(restore && !move_to);
     }
     fn render(&self) {
         let rows = filtered(
@@ -165,8 +194,7 @@ impl HistoryUi {
         self.read.enable(idle);
         self.filter.enable(idle);
         self.list.enable(idle);
-        self.move_to.enable(idle);
-        self.restore.enable(idle);
+        self.update_selection();
     }
     fn run(&self, operation: Operation) {
         if self.job.is_running() {
@@ -307,6 +335,10 @@ pub(super) fn show(parent: &Frame, api: &ApiClient) {
     };
     let u = ui.clone();
     filter.on_selection_changed(move |_| u.render());
+    let u = ui.clone();
+    list.on_item_selected(move |_| u.update_selection());
+    let u = ui.clone();
+    list.on_item_deselected(move |_| u.update_selection());
     for (button, op) in [
         (read, Operation::Read),
         (move_to, Operation::Move),
@@ -332,6 +364,14 @@ mod tests {
         let gateway =
             json!({"sessionId":"s2","userId":"ai-gateway","canMove":false,"canRestore":true});
         let entries = vec![old.clone(), gateway.clone()];
+        assert_eq!(available_actions(std::iter::empty()), (false, false));
+        assert_eq!(available_actions(entries.iter()), (false, false));
+        assert_eq!(available_actions([&old, &old].into_iter()), (true, false));
+        assert_eq!(available_actions([&gateway].into_iter()), (false, true));
+        assert_eq!(
+            available_actions([&old, &Value::Null].into_iter()),
+            (false, false)
+        );
         assert_eq!(filtered(&entries, 1), vec![gateway.clone()]);
         assert_eq!(filtered(&entries, 2), vec![old.clone()]);
         assert_eq!(

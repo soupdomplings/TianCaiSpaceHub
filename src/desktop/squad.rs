@@ -189,7 +189,10 @@ impl ServiceCache {
 }
 
 pub const ORIGIN: &str = "https://tiancai.yc99.space";
-pub(super) static SESSION_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+// Reads on different pages may overlap. Login changes, writes and a token
+// rotation remain exclusive, including across a replacement service instance.
+pub(super) static SESSION_GATE: tokio::sync::RwLock<()> =
+    tokio::sync::RwLock::const_with_max_readers((), 4);
 pub(super) static WRITE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -207,6 +210,12 @@ pub struct Session {
 pub struct ExpectedAccount {
     pub user_id: i64,
     pub generation: String,
+}
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct PageOptions {
+    pub list_first: bool,
+    pub force_refresh: bool,
 }
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
@@ -472,7 +481,7 @@ impl Squad {
     }
     pub async fn login(&self, mut session: Session) -> Result<Value> {
         let _write = WRITE_GATE.lock().await;
-        let _guard = SESSION_GATE.lock().await;
+        let _guard = SESSION_GATE.write().await;
         self.secrets.delete("browser-login")?;
         self.accept_session(&mut session).await
     }
@@ -513,21 +522,103 @@ impl Squad {
         query: &[(String, String)],
         body: Option<&Value>,
     ) -> Result<Value> {
-        let _guard = SESSION_GATE.lock().await;
+        self.authenticated_checked(method, path, query, body, None, PageOptions::default())
+            .await
+    }
+
+    async fn authenticated_checked(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<&Value>,
+        expected: Option<&ExpectedAccount>,
+        options: PageOptions,
+    ) -> Result<Value> {
+        let read = method == Method::GET;
+        let shared = if read {
+            Some(SESSION_GATE.read().await)
+        } else {
+            None
+        };
+        let mut exclusive = if read {
+            None
+        } else {
+            Some(SESSION_GATE.write().await)
+        };
         let mut session = self.session()?.context("请先登录天才小分队")?;
+        if let Some(expected) = expected {
+            ensure!(
+                expected.user_id == session.user_id && expected.generation == session.generation,
+                "账户已切换，请刷新后重新确认操作"
+            );
+        }
         let key = cache::Key::new(Some(&session), path, query);
-        let (epoch, hit) = if method == Method::GET {
-            self.cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .read(&key, Instant::now())
+        let (mut epoch, lane) = if read {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if options.force_refresh && cache::organization_list(&key) {
+                cache.forget(&key);
+            }
+            let (epoch, hit) = cache.read(&key, Instant::now());
+            if let Some(hit) = hit {
+                return Ok(hit);
+            }
+            (epoch, cache.lane(&key))
         } else {
             (0, None)
         };
-        if let Some(hit) = hit {
-            return Ok(hit);
+        let lane = if let Some(lane) = lane {
+            let lock = match lane.clone().try_lock_owned() {
+                Ok(lock) => lock,
+                Err(_) => {
+                    let lock = lane.lock_owned().await;
+                    if let Some(hit) = self
+                        .cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .read(&key, Instant::now())
+                        .1
+                    {
+                        return Ok(hit);
+                    }
+                    lock
+                }
+            };
+            Some(lock)
+        } else {
+            None
+        };
+        // The GUI may ask for names first. Its second read enriches the same
+        // list under the same account/query lane without fetching it again.
+        let list_key =
+            (read && path == "/keys").then(|| cache::Key::new(Some(&session), "/keys#list", query));
+        if let Some(list_key) = &list_key {
+            let pending = self
+                .cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .read(list_key, Instant::now())
+                .1;
+            if let Some(mut list) = pending {
+                if options.list_first {
+                    return Ok(list);
+                }
+                if let Some(fields) = list.as_object_mut() {
+                    fields.remove("usagePending");
+                }
+                self.enrich_key_usage(&session, &mut list).await;
+                if list["usageLoadError"].is_null() {
+                    self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                        key,
+                        &list,
+                        epoch,
+                        Instant::now(),
+                    );
+                }
+                return Ok(list);
+            }
         }
-        let (status, value) = self
+        let (mut status, mut value) = self
             .send(
                 method.clone(),
                 path,
@@ -536,21 +627,64 @@ impl Squad {
                 Some(&session.access_token),
             )
             .await?;
-        if status != StatusCode::UNAUTHORIZED {
-            let mut value = Self::unwrap(status, value)?;
-            if method == Method::GET && path == "/keys" {
-                self.enrich_key_usage(&session, &mut value).await;
+        if status == StatusCode::UNAUTHORIZED {
+            // Do not upgrade a held read lock: several pages can expire together.
+            drop(lane);
+            drop(shared);
+            if exclusive.is_none() {
+                exclusive = Some(SESSION_GATE.write().await);
+                let current = self.session()?.context("请先登录天才小分队")?;
+                ensure!(
+                    current.user_id == session.user_id && current.generation == session.generation,
+                    "账户已切换，请刷新后重新确认操作"
+                );
+                if current.access_token != session.access_token {
+                    session = current;
+                } else {
+                    self.rotate_session(&mut session).await?;
+                }
+                let (fresh_epoch, hit) = self
+                    .cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .read(&key, Instant::now());
+                if let Some(hit) = hit {
+                    return Ok(hit);
+                }
+                epoch = fresh_epoch;
+            } else {
+                self.rotate_session(&mut session).await?;
             }
-            if method == Method::GET && value["usageLoadError"].is_null() {
+            // Only explicit 401 can replay. No timeout, 5xx or second retry.
+            (status, value) = self
+                .send(method, path, query, body, Some(&session.access_token))
+                .await?;
+        }
+        let _exclusive = exclusive;
+        let mut value = Self::unwrap(status, value)?;
+        if let Some(list_key) = list_key {
+            if options.list_first && key_usage::prepare_list(&mut value) {
                 self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
-                    key,
+                    list_key,
                     &value,
                     epoch,
                     Instant::now(),
                 );
+                return Ok(value);
             }
-            return Ok(value);
+            self.enrich_key_usage(&session, &mut value).await;
         }
+        if read && value["usageLoadError"].is_null() {
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                key,
+                &value,
+                epoch,
+                Instant::now(),
+            );
+        }
+        Ok(value)
+    }
+    async fn rotate_session(&self, session: &mut Session) -> Result<()> {
         self.invalidate();
         if session.refresh_token.is_empty() {
             return Err(Rejection {
@@ -579,21 +713,11 @@ impl Squad {
             .into();
         session.expires_at = crate::ai_gateway::request_log::now_ms()
             + fresh["expires_in"].as_i64().unwrap_or(0) * 1000;
-        self.save(&session)?;
-        // Only an explicit 401 can replay after refresh. Timeouts and 5xx never do.
-        let read_keys = method == Method::GET && path == "/keys";
-        let (status, value) = self
-            .send(method, path, query, body, Some(&session.access_token))
-            .await?;
-        let mut value = Self::unwrap(status, value)?;
-        if read_keys {
-            self.enrich_key_usage(&session, &mut value).await;
-        }
-        Ok(value)
+        self.save(session)
     }
     pub async fn logout(&self) -> Result<Value> {
         let _write = WRITE_GATE.lock().await;
-        let _guard = SESSION_GATE.lock().await;
+        let _guard = SESSION_GATE.write().await;
         self.invalidate();
         self.secrets.delete("browser-login")?;
         let old = self.session()?;
@@ -637,10 +761,11 @@ impl Squad {
             }
             Err(error) => return Err(error),
         };
-        let settings = self.public_settings().await?;
-        let organization = self
-            .authenticated(Method::GET, "/user/organization", &[], None)
-            .await;
+        let (settings, organization) = tokio::join!(
+            self.public_settings(),
+            self.authenticated(Method::GET, "/user/organization", &[], None)
+        );
+        let settings = settings?;
         let permissions = organization.as_ref().ok().cloned().unwrap_or(Value::Null);
         let menus = menus(&settings, &user, &permissions);
         let money = self.display_money().await;
@@ -754,6 +879,19 @@ impl Squad {
         body: Option<Value>,
         expected: Option<&ExpectedAccount>,
     ) -> Result<Value> {
+        self.request_page(method, path, query, body, expected, PageOptions::default())
+            .await
+    }
+
+    pub(crate) async fn request_page(
+        &self,
+        method: &str,
+        path: &str,
+        query: Vec<(String, String)>,
+        body: Option<Value>,
+        expected: Option<&ExpectedAccount>,
+        options: PageOptions,
+    ) -> Result<Value> {
         ensure!(allowed(method, path), "不支持此账户操作");
         ensure!(
             query.len() <= 48
@@ -770,7 +908,7 @@ impl Squad {
         } else {
             None
         };
-        if let Some(expected) = expected {
+        if mutation && let Some(expected) = expected {
             ensure!(
                 self.session()?.is_some_and(
                     |s| s.user_id == expected.user_id && s.generation == expected.generation
@@ -792,13 +930,21 @@ impl Squad {
             );
             self.mark_pending(&id, path, method.as_str())?;
         }
-        let result = if path == "/settings/public" && self.session()?.is_none() {
-            let (status, value) = self.send(method, path, &query, body.as_ref(), None).await?;
-            Self::unwrap(status, value)
-        } else {
-            self.authenticated(method, path, &query, body.as_ref())
+        let result =
+            if path == "/settings/public" && expected.is_none() && self.session()?.is_none() {
+                let (status, value) = self.send(method, path, &query, body.as_ref(), None).await?;
+                Self::unwrap(status, value)
+            } else {
+                self.authenticated_checked(
+                    method,
+                    path,
+                    &query,
+                    body.as_ref(),
+                    if mutation { None } else { expected },
+                    options,
+                )
                 .await
-        };
+            };
         if path == "/payment/orders" {
             if let Ok(order) = &result {
                 if let Some(order_id) = order["order_id"].as_u64() {

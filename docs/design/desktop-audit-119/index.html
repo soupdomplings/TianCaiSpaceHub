@@ -1,0 +1,1678 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hub 桌面体验审查 · 1.1.9</title>
+<style>
+:root{font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;color:#1d1d1f;background:#fff;--muted:#63666f;--stroke:#dedfe5;--soft:#f5f5f7;--blue:#0664c5;--wash:#e5efff;--head:74px;--accent:#b94b13}
+*{box-sizing:border-box}
+body,h1,h2,p,figure{margin:0}button,select,input{font:inherit;color:inherit;min-width:0;border:none;background:transparent}button,select,summary{cursor:pointer}button{color:var(--blue);padding:5px 9px;border-radius:8px;font-size:14px}button:hover{background:var(--wash)}button:disabled{opacity:.38;pointer-events:none}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #1486ef;outline-offset:2px}a{color:var(--blue);text-underline-offset:3px}a:hover{text-decoration:underline}
+[hidden]{display:none!important}
+header,.top,.brand,.total,.arrows,.tools,figcaption,.viewerbar,.picks,.tiny,.tabs,.segment,#tags,.footer,.smallgroup{display:flex;align-items:center;gap:10px}
+header{height:var(--head);padding:0 26px 0 21px;border-bottom:1px solid var(--stroke);background:white}
+.brand{gap:12px;margin-right:auto;line-height:1.35}.brand strong{font-size:17px}.brand span{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.total{font-size:13px;color:var(--muted);padding-right:18px;border-right:1px solid var(--stroke)}#menu{display:none}
+.layout{display:grid;grid-template-columns:288px minmax(0,1fr);height:calc(100dvh - var(--head))}
+aside{background:var(--soft);min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--stroke)}
+.filters{padding:18px 15px 0}.filters input,.picks select{width:100%;background:white;border:1px solid #d9dbe1;border-radius:8px;padding:7px 10px;font-size:13px}
+.segment{background:#e6e6ea;border-radius:9px;gap:0;padding:3px;margin:12px 0}.segment button{flex:1;color:#454550;font-size:13px;white-space:nowrap;padding:4px 0}
+.segment button[aria-pressed=true]{background:white;border-radius:7px;box-shadow:0 1px 4px #0002;color:#17171c;font-weight:600}
+.picks{gap:6px}.picks select{flex:1;padding:6px 3px}.picks select:first-child{flex:1.32}
+.tiny{justify-content:space-between;color:var(--muted);font-size:12px;margin:7px 0 4px}.tiny button{font-size:12px}
+nav{padding:0 10px 20px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#c8cad1 transparent}
+nav h2{font-size:12px;color:var(--muted);font-weight:600;padding:10px 9px 4px}
+nav button{display:block;width:100%;text-align:left;color:inherit;line-height:1.45;padding:10px 10px 11px;margin:2px 0;border-radius:10px;font-size:13px}
+nav button:hover{background:#ebebef}
+nav button span{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:12px;margin-bottom:4px}
+nav button b{margin-left:auto;font-size:11px;font-weight:600;white-space:nowrap}
+nav button[aria-current=true]{background:var(--wash);color:#074f9b;font-weight:600}
+nav button[aria-current=true] span{color:#125894}
+.p1{color:#a33e18}.p2{color:#125fab}.p0{color:#117548}
+main{overflow:auto;padding:22px clamp(20px,2.5vw,52px) 30px;min-width:0}main>*{max-width:1600px;margin-inline:auto}
+.top,.viewerbar,.footer,figcaption,.tools{justify-content:space-between}
+.bread{font-size:14px;font-weight:550;color:var(--blue)}
+.arrows{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.arrows button,header button{background:var(--soft);padding:6px 11px}
+.arrows button[aria-label^=上],.arrows button[aria-label^=下]{font:24px/20px "Segoe UI",sans-serif}
+h1{font-size:clamp(22px,1.9vw,32px);letter-spacing:-.025em;line-height:1.35;margin-block:10px 12px;text-wrap:balance}
+#tags{gap:7px;flex-wrap:wrap;color:var(--muted);font-size:12px}#tags span{padding:3px 9px;border-radius:6px;background:var(--soft)}#tags .p1{background:#fff0e8}#tags .p2{background:#eaf3ff}#tags .p0{background:#e8f8ee}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(292px,29%);align-items:start;gap:clamp(20px,2.2vw,40px);margin-top:22px}
+article,.notes{min-width:0}.tools{margin-bottom:12px;gap:5px}.tools button{font-size:13px}.tools>button{flex-shrink:0}
+.tabs{gap:4px;flex-wrap:wrap}.tabs button{color:var(--muted);font-weight:500}.tabs button[aria-pressed=true]{background:var(--wash);color:#0659b5;font-weight:600}
+#zoom{background:#f0f1f4;padding:12px;cursor:zoom-in;border-radius:14px;display:grid;place-items:center;width:100%;min-height:230px;border:1px solid #e1e2e7}
+.picture{position:relative;display:block;line-height:0;max-width:100%}.picture img{display:block;max-width:100%;height:auto;box-shadow:0 2px 10px #14203114}
+.marker{position:absolute;border:2px solid #e05016;box-shadow:0 0 0 1px #fff9,0 0 0 3px #ed712c24;border-radius:6px;pointer-events:none}
+figcaption{padding:10px 0;font-size:13px;gap:5px}figcaption button{flex-shrink:0;font-size:13px}
+#caption:before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;border:2px solid #e05016;margin-right:7px;vertical-align:-1px}#caption.plain:before{display:none}
+#evidence,.footer,.reading,.smallgroup{color:var(--muted);font-size:13px}#evidence{padding:11px 0;border-top:1px solid var(--stroke)}
+.smallgroup{flex-wrap:wrap;gap:6px}.smallgroup button{font-size:13px;background:var(--soft)}.smallgroup:empty{display:none}
+.notes section{padding:16px 0;border-top:1px solid var(--stroke)}
+.notes section:first-child{padding-top:4px;border:none}
+h2{font-size:16px;font-weight:650}.notes p{line-height:1.78;font-size:14px;color:#393940;margin-top:6px}
+#copybox{background:#f1f6fe;border-radius:12px;color:#203e67;font-size:13px;line-height:1.65;margin-top:12px;padding:12px 14px}
+#copybox strong{color:#115caa;display:block;margin-bottom:6px;font-size:12px}
+#copybox>div+div{padding-top:6px;margin-top:6px;border-top:1px solid #dce6f5}
+details{padding:12px 0;border-top:1px solid var(--stroke);font-size:13px;color:var(--muted)}
+#source{font:12px/1.8 Consolas,monospace;margin:8px 0;overflow-wrap:anywhere}
+.footer{border-top:1px solid var(--stroke);margin-top:22px;padding-top:13px}
+#none{padding:80px;text-align:center}
+
+.viewerbar{padding:13px 18px;border-bottom:1px solid var(--stroke);position:sticky;top:0;background:#fff;z-index:1}.viewerbar strong{font-size:16px}.viewerbar button{white-space:nowrap}.viewerbar .arrows{gap:4px}
+dialog{border:1px solid var(--stroke);border-radius:16px;padding:0;max-width:min(96vw,1500px);max-height:95vh;width:min(96vw,1500px);height:95vh;box-shadow:0 18px 60px #1115;color:#1d1d1f}dialog::backdrop{background:#0007}#viewscroll{overflow:auto;display:grid;place-items:center;padding:26px;background:#f4f5f7;height:calc(100% - 58px)}#viewscroll .picture{display:block;max-width:none}#big{max-width:92vw;max-height:82vh}#method{width:min(720px,92vw);height:auto;max-height:84vh}.reading{padding:22px 25px 27px;overflow:auto;color:#3d3d43}.reading h2{margin:15px 0 4px;color:#17171b}.reading p{margin:7px 0 14px}.reading ul{margin:5px 0 15px;padding-left:22px}.reading a{color:var(--blue)}
+@media(max-width:1080px){.split{grid-template-columns:minmax(0,1fr) 34%}.total{display:none}}
+@media(max-width:760px){:root{--head:62px}header{padding:0 13px}.brand svg{width:30px;height:30px}.brand strong{font-size:14px}.brand span{font-size:11px}.total,#about{display:none}#menu{display:block}.layout{display:block;height:calc(100dvh - var(--head));position:relative}aside{position:absolute;left:-300px;top:0;bottom:0;width:288px;z-index:2;box-shadow:4px 0 20px #0002;transition:left .18s}aside.open{left:0}main{padding:16px 15px 28px}.split{display:block;margin-top:16px}.notes{margin-top:18px}.tools{align-items:flex-start}.tabs{max-width:75%}#zoom{min-height:180px}.footer{margin-top:14px}}
+
+#zoom .picture,#viewscroll .picture{width:fit-content}
+#zoom .picture img{max-height:62vh}
+#viewscroll.pixel{display:block;text-align:center}#viewscroll.pixel .picture{margin:auto}#viewscroll.pixel #big{max-width:none;max-height:none}
+#viewscroll:not(.pixel) #big{max-width:calc(95vw - 55px);max-height:calc(94dvh - 120px)}
+.arrows button:hover,header button:hover{background:var(--wash)}
+nav button span{line-height:1.25}nav button b{flex-shrink:0}
+.reading{font-size:14px}.reading h2:first-child{margin-top:0}
+@media(max-width:1180px){.layout{grid-template-columns:256px minmax(0,1fr)}.split{grid-template-columns:1fr}#zoom .picture img{max-height:62vh}.notes{display:grid;grid-template-columns:1fr 1fr;gap:16px}.notes section,.notes section:first-child{padding:12px 0;border-top:1px solid var(--stroke)}#source{font-size:11px}}
+@media(max-width:760px){.notes{display:block}.layout{height:auto;min-height:calc(100dvh - var(--head))}aside{position:fixed;top:var(--head);display:none}aside.open{display:flex}header{position:sticky;top:0;z-index:3;gap:4px}#about{display:block;font-size:12px;padding:6px}#menu{font-size:12px;padding:6px}
+main{overflow:visible}.viewerbar{flex-wrap:wrap}.viewerbar .arrows button{font-size:12px;padding:5px 7px}#stepname{font-size:12px}#viewscroll{height:calc(100% - 125px)}#viewscroll:not(.pixel) #big{max-height:calc(94dvh - 175px)}
+#none{padding:40px}#zoom{padding:6px}#zoom .picture img{max-width:100%}.footer{font-size:11px}.footer button{white-space:nowrap}.bread{font-size:12px}.top{gap:6px}.arrows{gap:5px}.tabs button{font-size:12px;padding:4px 5px}}
+@media(max-width:390px){.brand svg{display:none}.brand span{font-size:10px}}
+@media(prefers-reduced-motion:reduce){aside{transition:none}}
+
+.sketch{width:100%;background:#f5f5f7;padding:12px 16px 16px;border-radius:13px}.legend{font-size:12px;font-weight:550;margin-bottom:8px;color:#626770}
+.mock{padding:12px 18px 6px;background:white;border-radius:11px;color:#27272b}.mock b{font-size:15px}
+.line{display:flex;align-items:center;justify-content:space-between;gap:3px 12px;padding:7px 0;flex-wrap:wrap;overflow-wrap:anywhere}
+.line+.line{border-top:1px solid #ebebed}.line span+span{color:#5d626d}.line.good span+span{color:#187341;font-weight:550}.line.action span+span{color:#0061c4;font-weight:550}.line.danger span+span,.line.bad span:first-child{color:#b42820}
+:root{--bar:#eef0f4}
+button.primary,#choices button[aria-pressed=true]{background:#0664c5;color:white;font-weight:600}
+button.primary:hover,#choices button[aria-pressed=true]:hover{background:#064f9d}
+.progress{display:grid;gap:4px;min-width:135px;margin-right:10px;font-size:13px;font-variant-numeric:tabular-nums}
+#meter{appearance:none;border:none;border-radius:10px;height:4px;width:100%;background:#e6e8ed;accent-color:var(--blue)}
+#meter::-webkit-progress-bar{background:#e6e8ed;border-radius:10px}
+#meter::-webkit-progress-value{background:var(--blue);border-radius:10px}
+.tiny{gap:4px}.tiny button{padding:6px 4px}
+#status{font-size:13px;max-width:111px;flex:1;color:#262731;padding:5px 2px;border:1px solid #d9dbe1;border-radius:8px;background:white}
+#list small{display:block;color:var(--muted);font-size:12px;font-weight:500;line-height:1.25;margin-top:5px}
+#list small[data-state=pending]{font-weight:400}
+#list small[data-state=accept],#list small[data-state=custom]{color:#0c714a;font-weight:600}
+#list small[data-state=draft],#list small[data-state=later],.warning,#required{color:#9d4214}
+#list small:not([data-state=pending])::before{content:'';display:inline-block;width:6px;height:6px;margin:0 6px 2px 0;border-radius:50%;background:currentColor}
+#workspace{display:grid;grid-template-rows:minmax(0,1fr) auto;min-width:0;min-height:0}
+#decision{border-top:1px solid var(--stroke);background:#fcfcfd;box-shadow:0 -4px 14px #25374405;padding:14px clamp(20px,2.5vw,52px)}
+.decisionBar,#editor{max-width:1600px;margin-inline:auto}
+.decisionBar,.editTitle{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.decisionTitle{font-size:14px;line-height:1.5;white-space:nowrap;margin-right:9px}
+#saveState{display:block;color:var(--muted);font-size:12px}
+#saveState.warning,#storageInfo.warning{color:#9d4214;font-weight:600}
+#choices{margin:0;background:#e8eaef;flex-wrap:wrap;max-width:100%}
+#choices button{flex:auto;padding:6px 14px;color:#2e303a}
+#choices button[aria-pressed=true]{color:#fff}
+#choices button:hover:not([aria-pressed=true]){background:#fff9}
+#unread{margin-left:auto;font-weight:550}
+#undo{font-size:13px;color:var(--muted)}
+#editor{margin-bottom:10px}
+.editTitle{font-size:13px;margin-bottom:6px;min-height:28px}
+.editTitle label{font-weight:600}
+#quote{margin-left:auto;padding:3px 8px;font-size:13px}
+textarea{font-family:inherit;font-size:14px;line-height:1.6;color:inherit;display:block;border-radius:9px;background:white;border:1px solid #c5c8d1;width:100%;resize:vertical;padding:8px 12px;min-height:56px;max-height:28vh}
+textarea:focus-visible{outline:3px solid #1486ef;outline-offset:1px}
+#review{width:min(760px,94vw);height:auto;max-height:min(88dvh,910px);overflow:hidden}
+#review[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+#reviewBody{padding:18px 24px;overflow:auto;font-size:14px;overscroll-behavior:contain}
+#totals{font-size:18px;font-weight:600;margin-bottom:8px}
+.hint{font-size:13px;color:var(--muted);margin:4px 0}
+#notice:not(:empty),#recovery{padding:10px 14px;background:#eff6ff;border-radius:10px;color:#144782;margin:12px 0}
+#recovery{background:#fff3e8;color:#702e10}
+#recovery p{margin-bottom:10px}
+#groups{margin-top:18px}
+#groups summary{font-size:15px;font-weight:600;color:#212327}
+#groups details[open] summary{margin-bottom:8px}
+.entry{padding:5px 0}
+.entry button{display:block;text-align:left;font-weight:550;padding:4px 8px;margin-left:-8px}
+.entry p{white-space:pre-wrap;overflow-wrap:anywhere;color:#38383f;font-size:14px}
+.reviewTools{border-top:1px solid var(--stroke);display:flex;align-items:center;padding:15px 22px;gap:8px;flex-wrap:wrap}
+.reviewTools button{font-size:13px;padding:7px 10px}
+#backup{margin-left:auto}
+@media(max-width:1180px){
+ .decisionBar{gap:5px}.decisionTitle{margin-right:6px}
+ #choices button{padding:6px 10px}#undo,#unread{padding:6px 5px;font-size:13px}
+}
+@media(max-width:1000px){
+ .decisionTitle{display:flex;gap:12px;align-items:center;width:100%;justify-content:space-between}
+ #decision{padding-block:10px}.progress{min-width:110px}
+}
+@media(max-width:855px){
+ #choices button{padding-inline:7px}#undo{padding-inline:3px}
+}
+@media(max-width:760px){
+ #workspace{display:block}
+ #decision{position:sticky;bottom:0;padding:10px 14px calc(10px + env(safe-area-inset-bottom));z-index:1}
+ #choices{flex:1 0 100%}#choices button{font-size:13px;padding:7px 4px}
+ #editor textarea{max-height:20dvh}
+ .decisionTitle{width:auto;flex:1;gap:6px;font-size:13px;justify-content:flex-start}
+ #saveState{font-size:11px}
+ #unread,#undo{font-size:12px}
+ #undo{order:-1}#unread{order:-1}.decisionTitle{order:-2}
+ header{gap:6px}#results{padding:7px 9px;font-size:13px;white-space:nowrap}
+ .progress{min-width:0;margin-right:4px;font-size:12px}
+ #reviewBody{padding:15px 17px}
+ .reviewTools{gap:5px;padding:10px 12px;justify-content:space-between}
+ .reviewTools button{font-size:12px;padding:6px 4px}
+ #backup{margin-left:0}
+}
+@media(max-width:570px){
+ .brand svg{display:none}.brand span{font-size:10px}
+ #about{font-size:11px;padding-inline:3px}
+ .decisionTitle{display:block;margin-right:0}#saveState{display:block}
+}
+@media(max-width:465px){
+ .brand span{display:none}.brand strong{font-size:13px}.progress{font-size:11px}
+ #about{display:none}
+}
+@media(max-width:355px){
+ header{padding-inline:8px}.brand strong{font-size:12px}
+ #decision{padding-inline:8px}#choices button{font-size:12px}#results{padding-inline:6px}
+}
+
+
+</style>
+</head>
+<body>
+<header>
+ <div class="brand"><svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#0767d3"/><path d="M9 11.5h18m-9 0v15" stroke="white" stroke-linecap="round" stroke-width="3.1"/></svg><div><strong>Hub 桌面体验审查</strong><span>Windows　·　V1.1.9　·　2026.12.30</span></div></div>
+ <div class="progress"><span id="progress"></span><progress id="meter" aria-label="已评审"></progress></div>
+ <button id="about">审查说明</button><button id="results" class="primary" aria-haspopup="dialog">评审结果</button><button id="menu" aria-expanded="false" aria-controls="side">目录</button>
+</header>
+<div class="layout">
+<aside id="side" aria-label="审查目录">
+ <section class="filters">
+ <input id="query" type="search" placeholder="搜索入口、问题或编号" aria-label="搜索入口、问题或编号">
+ <div class="segment" id="levels" role="group" aria-label="优先级"></div>
+ <div class="picks"><select id="part" aria-label="筛选入口"></select><select id="proof" aria-label="筛选依据"><option value="">全部依据</option><option value="0">离屏复现</option><option value="1">画面可见</option><option value="2">源码推断</option></select></div>
+ <div class="tiny"><select id="status" aria-label="筛选评审决定">
+  <option value="">全部决定</option><option value="pending">待评审</option><option value="draft">待补充</option>
+  <option value="accept">按建议改</option><option value="custom">按我的意见改</option><option value="keep">不改</option><option value="later">暂缓</option>
+ </select><span id="count" aria-live="polite"></span><button id="reset">清除筛选</button></div>
+ </section>
+ <nav id="list" aria-label="审查条目"></nav>
+</aside>
+<div id="workspace">
+<main id="main">
+ <div class="top"><div class="bread" id="crumb"></div><div class="arrows"><button id="prev" aria-label="上一项">‹</button><span id="idx"></span><button id="next" aria-label="下一项">›</button></div></div>
+ <h1 id="title"></h1>
+ <div id="tags"></div>
+ <div class="split">
+ <article>
+  <div class="tools"><div class="tabs" id="steps" role="group" aria-label="切换截图"></div><button id="marks" aria-pressed="true">隐藏标注</button></div>
+  <figure>
+   <button id="zoom" aria-label="放大当前截图"><span class="picture"><img id="shot" alt=""><i class="marker" aria-hidden="true"></i></span></button>
+   <figcaption><span id="caption"></span><button id="expand">放大查看 ↗</button></figcaption>
+  </figure>
+  <div id="evidence"></div><div id="launch" class="smallgroup"></div>
+
+ </article>
+ <div class="notes">
+  <section><h2>当前体验</h2><p id="now"></p></section>
+  <section><h2 id="changeLabel">建议改法</h2><p id="change"></p><div id="copybox"></div></section>
+  <section><h2>验收要点</h2><p id="check"></p></section>
+  <details><summary>查看代码位置</summary><div id="source"></div></details>
+ </div>
+ </div>
+ <div class="footer"><span>Windows 原生控件离屏截图 · 合成数据</span><button id="advance">下一项 →</button></div>
+</main>
+<section id="decision" aria-labelledby="decideLabel">
+ <div id="editor" hidden>
+  <div class="editTitle"><label for="instruction">具体怎么改</label><span id="required">待补充，暂不列入改动</span><button id="quote">填入原建议</button></div>
+  <textarea id="instruction" rows="3" placeholder="写下要改的地方和希望保留的部分。以这里的内容为准。"></textarea>
+ </div>
+ <div class="decisionBar">
+  <div class="decisionTitle"><strong id="decideLabel">我的决定</strong><span id="saveState" role="status"></span></div>
+  <div id="choices" class="segment" role="group" aria-labelledby="decideLabel">
+   <button data-choice="accept" aria-pressed="false">按建议改</button>
+   <button data-choice="custom" aria-pressed="false">按我的意见改</button>
+   <button data-choice="keep" aria-pressed="false">不改</button>
+   <button data-choice="later" aria-pressed="false">暂缓</button>
+  </div>
+  <button id="undo" title="恢复为待评审，保留自定义草稿">撤回</button>
+  <button id="unread">下一条待评审 →</button>
+ </div>
+</section>
+</div>
+<section hidden id="none"><h2>没有匹配的条目</h2><button id="clear">清除筛选</button></section>
+</div>
+<dialog id="review" aria-labelledby="resultsTitle">
+ <div class="viewerbar"><strong id="resultsTitle">评审结果</strong><button id="closeReview">完成</button></div>
+ <div id="reviewBody">
+  <p id="totals"></p>
+  <p class="hint" id="storageInfo"></p>
+  <p class="hint">图册只记录决定。复制清单发给 Codex，或发送导出的文件。只有「按建议改」和已写明改法的「按我的意见改」列入改动。</p>
+  <div id="recovery" hidden>
+   <p id="conflict"></p>
+   <button id="replace" class="primary">替换当前进度</button><button id="cancelImport">取消</button>
+  </div>
+  <div id="notice" role="status"></div>
+  <textarea id="manualCopy" aria-label="选中后手动复制评审清单" rows="5" readonly hidden></textarea>
+  <div id="groups"></div>
+ </div>
+ <div class="reviewTools">
+  <button class="primary" id="copyResults">复制给 Codex</button>
+  <button id="exportText">导出清单</button>
+  <button id="backup">备份 JSON</button>
+  <button id="restore">导入 JSON</button>
+  <input id="readFile" type="file" accept=".json,application/json" hidden>
+ </div>
+</dialog>
+<dialog id="viewer" aria-label="查看大图">
+ <div class="viewerbar"><div id="stepname"></div><div class="arrows"><button id="lastshot" aria-label="上一张">‹</button><button id="nextshot" aria-label="下一张">›</button><button id="mark2">隐藏标注</button><button id="actual">原始尺寸</button><button id="closeviewer" aria-label="关闭大图">关闭</button></div></div>
+ <div id="viewscroll"><span class="picture"><img id="big" alt=""><i class="marker" aria-hidden="true"></i></span></div>
+</dialog>
+<dialog id="method">
+ <div class="viewerbar"><strong>审查说明</strong><button id="done">完成</button></div>
+ <div class="reading"><h2>怎么确认改动</h2><p>在每项底部选「按建议改」，或选「按我的意见改」后写下具体做法。也可以填入原建议再编辑。选「不改」表示保留现状，「暂缓」表示以后再看。「撤回」可恢复待评审，已写的草稿仍会保留。G01 的建议就是保留现状。</p><p>在目录按决定筛选。右上角「评审结果」可回看、复制或导出，支持只评一部分。清单只包含生效的决定；JSON 备份还包含自定义草稿，可在换浏览器或文件时恢复。图册不会修改 Hub，也不会自动发送意见。</p>
+<h2>先看这五处</h2><p>优先看 C01 增强启动、C08 / C09 模型编辑、W03 厂商重名、S01 日志筛选、S03 客户端切换。可以直接在目录搜索编号。左右方向键切换条目，放大后切换同组图片。橙框是可隐藏的标注。</p>
+<h2>怎么判断优先级</h2><p>11 项 P1 涉及输入丢失、配置变更、错误结果或影响决策的状态。19 项 P2 涉及操作指引、布局和易读性。G01 是建议保留的交互。条目按入口计，跨端同一根因可一起改。</p>
+<h2>证据能说明什么</h2><p>Windows 原生界面取自 1.1.9 工作区的离屏控件，共生成 136 张，图册选取 50 张。16 个侧栏入口含可选的 Dumpling-MCP，另列全局反馈。合成数据和手动装配的页面可复核布局及部分控件行为，不代表所有业务路径都已在实机验收。</p><ul><li>离屏复现：使用示例数据触发控件逻辑或校验，具体范围见各图。</li><li>画面可见：文字、层级或排版在图上可见。</li><li>源码推断：截图只定位入口，运行后果仍待实机核对。</li></ul>
+<h2>设计取舍</h2><p>参考项目指定的 <a href="https://github.com/NutshellEngineering/apple-design-skill/tree/main/skills/apple-design-skill">apple-design-skill</a> 和 Apple 人机界面指南。借鉴桌面端的层级、就地反馈与分组方式，沿用 Windows 键盘行为和 Hub 原生控件。图册右侧给出的文案和图标均为设计建议。</p><p><a href="https://developer.apple.com/design/human-interface-guidelines/feedback">反馈</a>　<a href="https://developer.apple.com/design/human-interface-guidelines/lists-and-tables">列表与表格</a>　<a href="https://developer.apple.com/design/human-interface-guidelines/settings">设置</a>　<a href="https://developer.apple.com/design/human-interface-guidelines/designing-for-macos">macOS 设计</a></p></div>
+</dialog>
+<noscript>图册使用本地脚本切换图片。也可阅读同目录的 README.md。</noscript>
+<script>
+const {modules, rows, media} = {
+ "modules": [
+  "概览",
+  "模型与渠道",
+  "天才小分队",
+  "ChatGPT / Codex",
+  "WorkBuddy",
+  "天工 Work",
+  "DeepSeek Harness",
+  "ZCode",
+  "请求日志",
+  "天才搭档",
+  "Dumpling-MCP",
+  "XshellB-MCP",
+  "聊天接入",
+  "远程连接",
+  "设置",
+  "帮助",
+  "全局反馈"
+ ],
+ "rows": [
+  [
+   "C01",
+   3,
+   1,
+   1,
+   "增强启动",
+   "「客户端允许」和「调用成功」都打了绿勾",
+   "复检后，内置浏览器显示「调用成功」，外部浏览器显示「客户端允许」，两项都计入「已确认」。插件安装一行写着「侧栏可见」。看总数容易高估实际用过的工具。",
+   "保留横线下的三组 18 项。工具实际调用成功时用绿勾；仅允许或入口可见时用中性图标。「插件安装」改为「插件入口」。汇总区单列本次有调用记录的工具数。",
+   "内置浏览器　✓ 本次调用成功｜外部浏览器　ⓘ 已允许，未验证调用｜插件入口　ⓘ 侧栏可见",
+   "用同一组数据从首次启动切到复检。只有收到实际调用证据的工具才出现成功标志。启动时间、3 / 10 / 30 秒静默复检和手动检测均保留。",
+   "离屏只验证了模拟证据的呈现，没有在 26.1218.102019 上调用浏览器。",
+   "clients/enhanced/summary.rs:142,651,965,984",
+   [
+    [
+     "enhanced-rechecked-light",
+     "复检后",
+     72,
+     56,
+     25,
+     10,
+     "对照工具名称、结果与右侧图标"
+    ],
+    [
+     "enhanced-initial-light",
+     "复检前",
+     72,
+     57,
+     25,
+     9,
+     "内置浏览器还在待确认"
+    ],
+    [
+     "enhanced-rechecked-narrow-section",
+     "窄窗",
+     3,
+     72,
+     94,
+     26,
+     "两列时仍要区分实际调用和入口"
+    ],
+    [
+     "enhanced-rechecked-dark",
+     "深色",
+     72,
+     56,
+     25,
+     23,
+     "深色下也需要文字区分"
+    ]
+   ]
+  ],
+  [
+   "C02",
+   3,
+   2,
+   1,
+   "模型",
+   "「删除模型」容易让人以为会删掉来源模型",
+   "左边是 Codex 可见名单，右边是渠道候选。右上角的「删除模型」作用于可见名单。移除、勾选、保存之间缺少醒目的未保存状态。",
+   "把移除放到左侧选中项旁。右侧只做筛选和勾选，底部沿用一个保存操作。搜索结果数和全部已选数分开写。",
+   "从可见列表移除｜已选 1 个 · 有未保存的修改｜保存列表",
+   "移除后来源模型仍在，保存前显示未保存。切换渠道时保留跨渠道选择。",
+   "名单变更由选择器处理，未向真实客户端写入。",
+   "model_fields.rs:47 codex_tab.rs:398 clients.rs:330",
+   [
+    [
+     "codex-candidates-ready-light",
+     "已选模型",
+     80,
+     10,
+     17,
+     9,
+     "右上操作没有说明移除范围"
+    ]
+   ]
+  ],
+  [
+   "C03",
+   3,
+   1,
+   2,
+   "接入设置 · 会话历史",
+   "批量移动中断后，看不出哪几条已经移走",
+   "确认框会写明条数和目的地。随后程序逐条移动，遇到错误就返回。只有全成功才刷新两边列表，部分成功时界面可能还在显示移动前的归属。",
+   "保留当前一次确认。中断后先重读两边列表，分别列出已移动、失败和未执行。有写入结果未知的条目时先核对，避免重复移动。",
+   "3 条中已移动 1 条，1 条待核对，1 条未执行。",
+   "让第二条返回超时。第一条出现在目标列表，第三条留在原处，待核对项不能自动重试。",
+   "截图只展示移动前的确认。部分成功依据循环和返回分支推断，未移动会话。",
+   "session_history.rs:186,193,443,454",
+   [
+    [
+     "audit-move",
+     "确认框",
+     6,
+     10,
+     86,
+     46,
+     "现有确认框已经说明数量和去向"
+    ]
+   ]
+  ],
+  [
+   "C04",
+   3,
+   2,
+   1,
+   "客户端管理 · 版本回退",
+   "窗口变宽后，「回退」变成了版本号",
+   "窄窗直接写「回退」，宽窗只显示蓝色版本号和箭头。进入选择窗后默认选中第一项，主按钮没有重述目标版本。",
+   "宽窄窗统一保留「回退…」。版本选择窗在操作上方并排列出当前版本和选定版本，沿用这一次确认。",
+   "当前 26.1215.2850.0 → 已选的历史版本｜下载并回退",
+   "调整窗口宽度时入口名称不变。改变目标后同步更新版本说明，取消不下载。",
+   "两图为同一组示例版本，涉及下载的路径只读源码。",
+   "client_management/view.rs:691,831 client_management/view/history.rs:79,93,128",
+   [
+    [
+     "clients-history-entry",
+     "宽窗",
+     33,
+     38,
+     20,
+     10,
+     "蓝色版本号就是回退入口"
+    ],
+    [
+     "clients-history-narrow",
+     "窄窗",
+     49,
+     35,
+     14,
+     11,
+     "窄窗直接标注了动作"
+    ]
+   ]
+  ],
+  [
+   "C05",
+   3,
+   2,
+   1,
+   "接入设置 · 上下文",
+   "两项压缩设置，生效方式不同",
+   "上半区的自动压缩阈值跟随「保存设置」，下方按请求体大小自动压缩则立即生效。两项都写压缩，单位和生效方式容易混读。",
+   "把上半区标成「客户端上下文」，下半区单独标成「Hub 请求压缩」。在开关旁写生效时间，用短说明保留可能增加额度消耗的提示。",
+   "客户端上下文 · 保存并重启客户端后生效｜Hub 请求压缩 · 立即生效",
+   "只改开关时无需保存。只改阈值时清楚看见需要保存且重启。",
+   "仅比较当前文案与位置。未向模型发送请求。",
+   "codex_tab/context_settings.rs:104,138,319",
+   [
+    [
+     "codex-efforts-subset",
+     "接入设置",
+     1,
+     42,
+     98,
+     34,
+     "上方保存行与下方立即生效的开关相邻"
+    ]
+   ]
+  ],
+  [
+   "C06",
+   4,
+   2,
+   1,
+   "模型 · 新建",
+   "填好渠道和模型后，提示还在让人选择",
+   "左边已经选中「新建模型」，右边的标题只是「模型配置」。来源和模型都有值，底部仍提示「选择渠道和模型后保存」。",
+   "用「新建模型」作为表单标题。把待补字段的提示放回对应控件，条件满足时在保存旁写「尚未保存」。把「放弃新建」与保存成组排列，减少视线来回移动。",
+   "新建模型 · 尚未保存｜放弃新建　保存模型",
+   "换到另一来源后重新校验模型。无效时指出缺项，有效时去掉选择提示。",
+   "合成来源用于展示跨客户端的选择，未验证渠道连通性。",
+   "workbuddy.rs:147,1206",
+   [
+    [
+     "native-model-workbuddy-light",
+     "新增草稿",
+     26,
+     77,
+     70,
+     15,
+     "已有选择，提示和动作还分散在左右两端"
+    ]
+   ]
+  ],
+  [
+   "C07",
+   5,
+   2,
+   1,
+   "模型 · 新建",
+   "「使用中」和「尚未接入 Hub」同时出现",
+   "左侧已存模型显示「使用中」，新建页底部却说「尚未接入 Hub」。两处描述可能指不同对象，但提示没有说清当前草稿会影响谁。",
+   "保留已有模型的行状态。把新建状态放到表单标题旁，只在客户端确实未接入时显示带客户端名称的说明。",
+   "新建模型 · 尚未保存｜当前使用 gpt-6",
+   "已有模型、新建草稿、尚无模型分别进入一次。新建或放弃草稿不改变已存模型的状态。",
+   "截图展示合成状态的组合，不能据此判断真实客户端接入失败。",
+   "gmclaw.rs:1109,1217,1615",
+   [
+    [
+     "native-model-tiangong-light",
+     "新建与已有",
+     26,
+     76,
+     43,
+     9,
+     "对照左侧已有模型与底部提示"
+    ]
+   ]
+  ],
+  [
+   "C08",
+   6,
+   1,
+   0,
+   "模型 · 编辑已有模型",
+   "DeepSeek 切到模型 B 再回到 A，刚改的名称消失了",
+   "把已保存的 A 改成「模型 A 修改中」，再选 B，回到 A 时显示名称恢复成「模型 A」。当前逻辑只为新增草稿留存输入。",
+   "切换时按模型分别保留本次编辑，在左侧名称后标记「未保存」。返回时恢复输入和展开位置。外部配置有变动时先核对版本，再允许保存。",
+   "模型 A · 未保存｜放弃修改　保存模型",
+   "按图依次切换。回到 A 仍显示修改中的名称，B 使用自己的值。主动放弃后才恢复原名。",
+   "原生控件离屏切换并断言返回后的显示名称。未触发真实保存。",
+   "clients.rs:886,891,943 model_fields.rs:644",
+   [
+    [
+     "audit-deepseek-harness-unsaved",
+     "1　编辑 A",
+     22,
+     24,
+     74,
+     9,
+     "保存前输入了「模型 A 修改中」"
+    ],
+    [
+     "audit-deepseek-harness-other",
+     "2　选中 B",
+     2,
+     23,
+     19,
+     8,
+     "选择第二行模型 B"
+    ],
+    [
+     "audit-deepseek-harness-returned",
+     "3　返回 A",
+     22,
+     24,
+     74,
+     9,
+     "未执行保存或放弃，名称已经还原"
+    ]
+   ]
+  ],
+  [
+   "C09",
+   7,
+   1,
+   0,
+   "模型 · 编辑已有模型",
+   "ZCode 切到模型 B 再回到 A，刚改的名称消失了",
+   "把已保存的 A 改成「模型 A 修改中」，再选 B，回到 A 时显示名称恢复成「模型 A」。当前逻辑只为新增草稿留存输入。",
+   "切换时按模型分别保留本次编辑，在左侧名称后标记「未保存」。返回时恢复输入和展开位置。外部配置有变动时先核对版本，再允许保存。",
+   "模型 A · 未保存｜放弃修改　保存模型",
+   "按图依次切换。回到 A 仍显示修改中的名称，B 使用自己的值。主动放弃后才恢复原名。",
+   "原生控件离屏切换并断言返回后的显示名称。未触发真实保存。",
+   "clients.rs:886,891,943 model_fields.rs:644",
+   [
+    [
+     "audit-zcode-unsaved",
+     "1　编辑 A",
+     22,
+     24,
+     74,
+     9,
+     "保存前输入了「模型 A 修改中」"
+    ],
+    [
+     "audit-zcode-other",
+     "2　选中 B",
+     2,
+     23,
+     19,
+     8,
+     "选择第二行模型 B"
+    ],
+    [
+     "audit-zcode-returned",
+     "3　返回 A",
+     22,
+     24,
+     74,
+     9,
+     "未执行保存或放弃，名称已经还原"
+    ]
+   ]
+  ],
+  [
+   "C10",
+   [
+    6,
+    7
+   ],
+   1,
+   2,
+   "模型 · 外部配置变化",
+   "「载入更新」没有说会放弃输入",
+   "编辑时配置在别处变动，表单底部出现「载入更新」。放弃当前改动的说明藏在鼠标提示中，键盘用户也容易错过。",
+   "将冲突说明放到保存行。有未保存内容时提供「保留编辑」和「放弃修改并载入」，无修改时只用普通载入。",
+   "配置已在别处更改。载入会替换当前输入。",
+   "选择保留后能继续编辑，保存仍需核对版本。明确放弃后才以最新内容替换。",
+   "图为新增草稿遇到另一版本的样例。放弃行为从重载逻辑推断。",
+   "model_fields.rs:504,507 clients.rs:966,979",
+   [
+    [
+     "native-model-deepseek-harness-light",
+     "DeepSeek",
+     46,
+     87,
+     12,
+     7,
+     "左下角的「载入更新」"
+    ],
+    [
+     "native-model-zcode-light",
+     "ZCode",
+     46,
+     87,
+     12,
+     7,
+     "同一动作也会出现在 ZCode"
+    ]
+   ]
+  ],
+  [
+   "C11",
+   [
+    6,
+    7
+   ],
+   2,
+   1,
+   "模型 · 参数",
+   "展开后箭头仍指向右侧",
+   "上下文、输出上限等参数已展示，展开箭头与折叠时方向相同。",
+   "展开时箭头向下，收起时向右。标题整行可点，并同步读屏状态。保持键盘焦点，收起后保留数值。",
+   "可选参数 · 已展开｜可选参数 · 已收起",
+   "用键盘和鼠标切换两次，箭头、内容可见性和读屏状态一致。",
+   "对照同一表单两种显示，读屏结果待验。",
+   "model_fields.rs:405,565",
+   [
+    [
+     "audit-zcode-unsaved",
+     "已展开",
+     22,
+     33,
+     24,
+     14,
+     "可选参数下方已经显示上下文长度"
+    ],
+    [
+     "audit-zcode-returned",
+     "已折叠",
+     22,
+     33,
+     24,
+     14,
+     "折叠状态仍是同一个箭头"
+    ]
+   ]
+  ],
+  [
+   "W01",
+   0,
+   2,
+   1,
+   "请求趋势 · 使用统计",
+   "从「今天」进入统计，默认变成「近 7 天」",
+   "概览与统计各自记住时间范围，统计还会沿用之前的来源筛选。用户点同一张卡片看明细，数字却可能对不上。",
+   "从概览进入时继承卡片周期，先展示同范围的全部来源。统计页把生效条件放在图上方，保留用户主动筛选的入口。",
+   "今天 · 全部来源｜清除筛选",
+   "分别从今天、近 7 天进入。明细首屏与概览周期一致，返回后保留原周期。",
+   "两张图为独立初始状态，只对比选中的周期。统计值来自不同测试数据。",
+   "overview.rs:145,248,474 usage_view.rs:12",
+   [
+    [
+     "v44-overview-native",
+     "概览",
+     52,
+     8,
+     13,
+     7,
+     "趋势图右上角选中今天"
+    ],
+    [
+     "audit-usage",
+     "使用统计",
+     2,
+     0,
+     28,
+     6,
+     "统计页选择近 7 天"
+    ]
+   ]
+  ],
+  [
+   "W02",
+   0,
+   2,
+   2,
+   "使用统计 · 明细",
+   "新条件加载时，旧图表可能仍能打开明细",
+   "周期按钮立即更新，图表等请求完成再更新。此时按旧图上的时间点或来源打开日志，可能带上新的查询条件。",
+   "保留图表位置，在标题旁说明正在更新。待结果和筛选匹配再恢复明细入口，失败时标明仍显示哪个范围。",
+   "正在读取今天的数据，图中仍为近 7 天。",
+   "连续切换周期再切换来源。旧请求晚返回不能改变新视图，失败后旧数据有范围说明。",
+   "截图定位筛选和图表。没有模拟网络竞态。",
+   "overview.rs:110,221,323,394,533",
+   [
+    [
+     "audit-usage",
+     "周期与图表",
+     2,
+     0,
+     60,
+     6,
+     "切换周期后应同步标明图表范围"
+    ]
+   ]
+  ],
+  [
+   "W03",
+   1,
+   1,
+   0,
+   "普通厂商 · 新增与改名",
+   "新增厂商或改名时，重名仍能通过校验",
+   "示例已有渠道 A 和 B。新建 B，或把 A 改成 B，本地校验都通过。保存按最终名称替换同名记录，可能覆盖 B。改成新名称也可能留下 A。",
+   "在名称下方提示重名并保留输入。编辑时按原厂商核对，明确区分改名与另存，发生冲突时让用户回到名称字段。",
+   "「示例渠道 B」已存在，请换一个名称。",
+   "新建 B、A 改为 B 都不应改动既有记录。A 改为新名 C 后只应保留 B、C。取消或失败时原内容完整。",
+   "离屏确认的是表单放行。覆盖和旧记录残留由保存分支推断，未执行写入。",
+   "@gui.rs:3120,3711,3979 ai_gateway.rs:124",
+   [
+    [
+     "workspace-provider-duplicate-new-light",
+     "新增同名",
+     26,
+     21,
+     72,
+     7,
+     "已存在的名称没有原位提示"
+    ],
+    [
+     "workspace-provider-edit-light",
+     "原名称 A",
+     26,
+     21,
+     72,
+     7,
+     "示例 A 的原始名称"
+    ],
+    [
+     "workspace-provider-duplicate-rename-light",
+     "改成 B",
+     26,
+     21,
+     72,
+     7,
+     "名称变成 B，地址仍对应 A"
+    ]
+   ]
+  ],
+  [
+   "W04",
+   1,
+   1,
+   2,
+   "厂商列表 · 删除",
+   "删除前缺少对象确认，失败提示却写保存",
+   "新增、修改和删除三个长按钮并排，权重相同。已有选中项时删除直接进入写入路径，刷新还可能按行号重选。删除失败沿用保存失败提示。",
+   "突出「新增厂商」，修改和删除紧跟选中行。刷新按原对象保持选中，删除前用现有确认框展示名称和影响，失败用统一的错误悬浮提示。",
+   "删除「示例渠道 A」？｜删除后，Hub 不再通过该渠道转发请求。｜取消　删除厂商",
+   "刷新重排后仍指向原对象。无选中项不能删除，取消不写入，失败时明确显示「删除厂商失败」。",
+   "图中只看工具栏。离屏虚拟列表未绘制行内容，不能据此判断实际列表为空。未执行删除。",
+   "@gui.rs:1719 ai_gateway.rs:138,280,495",
+   [
+    [
+     "workspace-provider-list-light",
+     "列表工具栏",
+     61,
+     23,
+     36,
+     6,
+     "并排的三个动作中包含删除"
+    ]
+   ]
+  ],
+  [
+   "W05",
+   1,
+   1,
+   1,
+   "网页导入 · 接入结果",
+   "同样是写入超时，一处写「未完成」，另一处写「未确认」",
+   "客户端一行是红色「未完成」，下方详情却说结果未知。来源渠道超时则标为「未确认」。用户容易把未知当成失败，再提交一次。",
+   "让列表、摘要和详情共用「已保存、待核对、失败」。待核对项标明到哪个页面查看，保留成功项，沿用现有的不自动重试策略。",
+   "待核对 · 写入超时，请到 DeepSeek 的模型页查看结果。",
+   "分别模拟渠道和客户端超时。两处都标为待核对，明确拒绝的写入才显示失败。",
+   "图中为两次独立的合成超时结果，未真实写入。",
+   "external_import.rs:562,569,1326,1350",
+   [
+    [
+     "import-partial-results-1168-light",
+     "客户端超时",
+     5,
+     29,
+     89,
+     7,
+     "表格的未完成与下方详情含义不一致"
+    ],
+    [
+     "import-unknown-save-1168-light",
+     "渠道超时",
+     5,
+     21,
+     89,
+     6,
+     "同类结果在渠道行写成未确认"
+    ]
+   ]
+  ],
+  [
+   "W06",
+   1,
+   2,
+   2,
+   "网页导入 · 保存范围",
+   "「只保存到 Hub」没有说明新渠道是否启用",
+   "不选客户端时，顶部只说明保存位置。新建且有模型时，启用状态默认打开，渠道可能参与转发。实际开关藏在更多设置里。",
+   "在提交区显示即将产生的结果。根据新建、更新、停用及客户端选择实时改变摘要，保留现有默认值。",
+   "保存并启用渠道 · 不修改客户端｜保存为停用渠道",
+   "新建、更新和关闭启用时逐一核对摘要，选中客户端后写明会改动的客户端数量。",
+   "图为有模型的更新表单。新建默认值查自源码，未提交。",
+   "external_import.rs:748,850,931,1213",
+   [
+    [
+     "import-selected-1168-light",
+     "提交区",
+     66,
+     90,
+     31,
+     9,
+     "保存前看不出渠道启用状态"
+    ]
+   ]
+  ],
+  [
+   "W07",
+   1,
+   2,
+   1,
+   "网页导入 · 空目录",
+   "没有可选模型时仍显示搜索和批选",
+   "说明重复，零项计数、搜索、批选和大片空列表抢占了空间。真正能做的事在底部。",
+   "未取得目录时收成一行原因和可执行动作。搜索无匹配时保留搜索框、清除搜索和已有选择。",
+   "暂未获取到模型，可先保存渠道，稍后再补充。｜保存为停用渠道",
+   "分别展示空目录、搜索无匹配和恢复目录三种状态。清除搜索后先前的勾选仍在。",
+   "截图为无目录样例，未尝试从实际站点获取。",
+   "external_import.rs:684,695,709,865,913",
+   [
+    [
+     "import-empty-catalog-1168-light",
+     "无目录",
+     4,
+     43,
+     92,
+     27,
+     "重复空状态与无结果可选的工具栏"
+    ]
+   ]
+  ],
+  [
+   "W08",
+   2,
+   2,
+   1,
+   "登录恢复",
+   "登录状态已保留，却和错误一起标红",
+   "两行提示加一个按钮，三次出现「重试」。整段红字把已保留的登录状态也显示成错误，还容易让人以为故障一定来自网络。",
+   "原因用主文字或错误色。保留状态改用次级文字，下方只留一个重试按钮。等待中复用原位置，避免反复弹窗。",
+   "暂时无法连接站点｜登录状态已保留｜重试",
+   "恢复失败后只出现一次重试指令，重新尝试期间不能重复提交，恢复成功后说明消失。",
+   "图中故障为模拟站点无响应。",
+   "squad_browser.rs:110,134 squad_view.rs:856",
+   [
+    [
+     "squad-restore-retry-light",
+     "恢复失败",
+     33,
+     43,
+     34,
+     25,
+     "两行红字与重试按钮"
+    ]
+   ]
+  ],
+  [
+   "W09",
+   2,
+   2,
+   2,
+   "使用记录 · 日期筛选",
+   "改完日期还没点筛选，翻页就可能带入新值",
+   "筛选按钮有单独的校验逻辑，翻页读取时却直接取日期控件的当前值。用户可能在同一份记录中翻到另一段日期。",
+   "区分正在输入和已经应用的日期。翻页保持当前结果的范围，点筛选后再校验并回到第一页。",
+   "日期有修改，点「筛选」后生效。",
+   "修改起止日期后直接翻页，仍用原条件。起止倒置时保留输入并在日期旁指出原因。",
+   "图中只展示日期控件，翻页行为来自代码。",
+   "squad.rs:252,272,752,778 squad_view/filters.rs:130,187",
+   [
+    [
+     "squad-filter-native-dates-light",
+     "日期控件",
+     18,
+     4,
+     65,
+     91,
+     "日期字段和筛选按钮应指向同一组条件"
+    ]
+   ]
+  ],
+  [
+   "S01",
+   8,
+   1,
+   0,
+   "更多条件 · 日期",
+   "日期错误被下一次列表刷新盖掉",
+   "起始日为 12 月 25 日，结束日为 12 月 15 日。底部先提示起始日过晚，再绘制相同的两条结果时只剩「2 条 · 第 1 页」。日期仍倒置。",
+   "把错误紧跟在日期控件下方，聚焦起始日。底部只报条数和页码。刷新保留字段错误，直到修正或重置。",
+   "开始日期不能晚于结束日期。仍显示上次筛选结果。",
+   "错误日期应用后，等待两次刷新。错误仍在，旧结果有说明。修正并应用后错误清除。",
+   "离屏运行日期校验并再次绘制相同列表。首页约 5 秒一次的刷新条件来自源码，未连服务计时。",
+   "request_browser.rs:147,234,346,430 request_view.rs:106,113",
+   [
+    [
+     "audit-logs-error",
+     "1　日期倒置",
+     0.3,
+     94.6,
+     19,
+     5,
+     "起止日期在上方，错误远在左下角"
+    ],
+    [
+     "audit-logs-refresh",
+     "2　再次绘制",
+     0.3,
+     94.6,
+     19,
+     5,
+     "上方日期没变，左下角已改成条数"
+    ]
+   ]
+  ],
+  [
+   "S02",
+   9,
+   1,
+   2,
+   "搭档设置与对话框",
+   "「清理搭档临时内容」会停止任务并清空对话",
+   "设置页的文字按钮和对话框里的垃圾桶都提交清空请求。正在执行的任务会停止，当前对话与未发送的输入也会被清空。只有垃圾桶的悬停提示写明停止任务。",
+   "两个入口统一为「清空本次对话…」。有内容或运行中的任务时只确认一次，明确保留哪些内容。空会话禁用。",
+   "清空本次对话？｜将停止当前任务，清空消息和未发送的草稿。已保存的模型配置不受影响。｜取消　清空对话",
+   "有任务时取消，消息、草稿和任务均保留。确认后再清空。纯空会话无可清空项。",
+   "两图仅定位两个入口。清理范围来自处理函数，未执行清空。",
+   "assistant.rs:640,722,1075,1650 @assistant/mod.rs:401",
+   [
+    [
+     "audit-assistant",
+     "设置页",
+     43,
+     48,
+     16,
+     8,
+     "清理动作与使用帮助并排"
+    ],
+    [
+     "assistant-chat-light",
+     "对话框",
+     73,
+     1,
+     10,
+     11,
+     "右上垃圾桶指向同一操作"
+    ]
+   ]
+  ],
+  [
+   "S03",
+   10,
+   1,
+   0,
+   "客户端接入 · 切换与失败",
+   "同一页同时说「连接未完成」和「MCP 连接成功」",
+   "在示例环境里，Codex 返回两个工具。切换为 WorkBuddy 后，概览仍保留旧结果。即便 WorkBuddy 连接失败，下面也继续显示成功。",
+   "切换环境或客户端时立即清掉旧概览。当前结果显示客户端名和工具数。失败时只留当前失败原因，旧请求晚到也不能覆盖。",
+   "WorkBuddy · 连接未完成｜未读取到本次工具列表，请重新连接。",
+   "按图依次切换，失败后没有旧成功提示。让 Codex 的结果晚到，也不能写入 WorkBuddy。",
+   "在原生控件中注入成功与失败响应，核对切换前后文本。没有建立真实连接。",
+   "nvwa.rs:507,657,2072,2255",
+   [
+    [
+     "dumpling-codex",
+     "1　Codex 成功",
+     20,
+     54,
+     55,
+     19,
+     "先收到 Codex 的两个工具"
+    ],
+    [
+     "dumpling-switch",
+     "2　切到 WorkBuddy",
+     20,
+     54,
+     54,
+     19,
+     "选择已变，工具概览未清空"
+    ],
+    [
+     "dumpling-conflict",
+     "3　连接失败",
+     20,
+     59,
+     47,
+     17,
+     "对比上方失败说明与下方成功概览"
+    ]
+   ]
+  ],
+  [
+   "S04",
+   11,
+   2,
+   0,
+   "连接窗口 · 三步引导",
+   "还没选窗口，「启动脚本」已经亮起",
+   "发现多个窗口时没有默认选择，按钮却可用。窗口查找结果写在第三步下方，与客户端配置和接入进度共用一行。从代码看，接入时还可能改变选择，成功回执只提到「所选标签页」。",
+   "将操作、状态和下一步放在同一组。选定窗口前禁用启动。接入期间固定目标，完成后回执指出窗口名。把排错说明折叠在对应步骤下。",
+   "选择要接入的 Xshell 窗口｜正在接入「示例窗口 A」…｜已接入「示例窗口 A」",
+   "没有窗口、一个、多个分别检查。空选不能提交，刷新窗口不清掉客户端配置结果。",
+   "离屏核对模拟列表与按钮状态。接入中的行为依据源码，未枚举真实窗口或运行脚本。",
+   "xshellb.rs:210,233,242,289,304",
+   [
+    [
+     "xshellb-multiple",
+     "发现两个窗口",
+     19,
+     26,
+     80,
+     5.5,
+     "选择栏仍空，行末按钮已变蓝"
+    ],
+    [
+     "xshellb-empty",
+     "未发现窗口",
+     19,
+     49,
+     30,
+     5,
+     "第二步的结果出现在第三步下方"
+    ]
+   ]
+  ],
+  [
+   "S05",
+   12,
+   2,
+   1,
+   "新增机器人",
+   "微信说明占用了所有平台的错误提示位",
+   "还没有选平台就显示两行红字。四个按钮重复「添加」「机器人」，长说明和横排按钮都没有根据可用宽度灵活换行。空表右下角仍有「删除选中」。",
+   "保留「新增机器人」标题，用四个平台名称作为入口，窄窗分行。微信使用说明移入添加微信的步骤。空列表显示下一步，选中后再启用删除。",
+   "飞书　Telegram　微信　企业微信｜还没有机器人，先选择上方的平台。",
+   "未选择平台时无微信错误色。缩小窗口仍可键盘访问四个入口，无选中项时不能删除。",
+   "截图确认常驻红字与按钮位置。窄窗裁切风险来自固定布局，未推断图中已经裁切。",
+   "@gui.rs:883,1006,1034,1047,1527",
+   [
+    [
+     "audit-chat-small",
+     "空列表",
+     4,
+     16,
+     78,
+     12,
+     "未选择平台就出现微信说明"
+    ],
+    [
+     "audit-chat",
+     "删除入口",
+     85,
+     50,
+     13,
+     12,
+     "右下角的删除操作在空列表时仍然可见"
+    ]
+   ]
+  ],
+  [
+   "S06",
+   13,
+   2,
+   2,
+   "配对 · 本机连接码",
+   "连接码是否还有效，复制前看不出来",
+   "电脑连接码有效期为 10 分钟。空码时点复制才提示需要先获取。复制逻辑只检查非空，码过期后仍可能得到复制成功提示。",
+   "在连接码旁标注有效截止时间。没有有效码时禁用复制，到期将主按钮改成「重新获取」，新码生成后恢复复制。把另一台电脑的输入栏单独分组。",
+   "有效至 10:40｜连接码已过期，请重新获取。",
+   "空码、有效、已过期和已重新生成四种状态都要核对。电脑与手机配对说明分别显示。",
+   "图中为空码和模拟设备请求。有效期与复制条件依据代码，未生成或复制真实连接码。",
+   "remote_connection.rs:221,443,451 @remote_network/pairing.rs:9,37,62",
+   [
+    [
+     "remote-pairing",
+     "未获取",
+     20,
+     24,
+     25,
+     6,
+     "空码状态仍显示复制操作"
+    ],
+    [
+     "remote-pending",
+     "有申请",
+     20,
+     46,
+     26,
+     6,
+     "申请与连接码同时出现时需区分任务"
+    ]
+   ]
+  ],
+  [
+   "M01",
+   14,
+   2,
+   1,
+   "外观与语言",
+   "立即生效的动效开关放在「保存外观设置」下面",
+   "主题、语言下次启动生效，动效则马上应用。动效开关重复了行标签，只有悬停提示写明立即应用。",
+   "分两组排版。「主题、界面语言」共用保存按钮和重启说明。动效单独一行，左侧保留一个名称，右侧用开关及开关状态，保留无障碍名称。",
+   "减少界面动效　开 · 立即生效｜主题和语言保存后，下次打开 Hub 时生效。",
+   "按空格切换动效后立即生效，不连带保存主题。缩到单列时，说明始终紧跟对应控件。",
+   "离屏图中开关呈现了原生文字。实机自绘可能不同，建议重点核对实际状态和生效时间。",
+   "preferences.rs:46,53,106,276,280",
+   [
+    [
+     "settings-wide",
+     "双列",
+     3,
+     28,
+     30,
+     12,
+     "保存按钮和动效控件缺少分隔"
+    ],
+    [
+     "settings-narrow",
+     "单列",
+     5,
+     43,
+     65,
+     20,
+     "行标签和开关上重复出现同一句话"
+    ]
+   ]
+  ],
+  [
+   "M02",
+   14,
+   2,
+   1,
+   "启动与集成",
+   "网页导入同时显示启用和解除，看不出当前状态",
+   "两个相反动作并排，执行后都提示「网页导入关联已更新」。上方开机启动的报错和网页导入说明又紧挨在一起。",
+   "开机启动和网页导入各占一行，说明及错误紧跟各自开关。能可靠读取关联时显示当前状态和一个动作。无法确认时写明未知，完成提示带具体动作。",
+   "网页导入　已启用　解除关联｜已解除网页导入关联",
+   "分别检查已关联、未关联和无法读取。开机启动冲突时，只标记该行，网页导入不会被误读为故障。",
+   "截图中的开机启动冲突为控件示例。未更改系统关联。",
+   "preferences.rs:300,308,327 preferences/startup.rs:5",
+   [
+    [
+     "settings-wide",
+     "启动与集成",
+     51,
+     9,
+     31,
+     17,
+     "先看两行说明，再看相反操作的按钮"
+    ]
+   ]
+  ],
+  [
+   "M03",
+   14,
+   2,
+   1,
+   "日志管理",
+   "清理日志对用量统计的影响写在保存按钮下方",
+   "页面已经提醒删除请求日志会减少本地用量统计，但它排在「保存」下方，和通用说明同色，容易被略过。",
+   "保留占用合计、两行规则和一次保存。把影响移到请求日志行下方，把「保存」改成「保存清理规则」。只修改运行日志时避免把风险归给该项。",
+   "请求日志清理后，本地用量统计会相应减少。｜保存清理规则",
+   "在窄窗检查数字和单位仍成组，影响说明先于提交动作。输入无效时说明原因并保留输入。",
+   "原有规则可分别设置。图中仅为示例值。",
+   "request_log_limit.rs:346,360,366",
+   [
+    [
+     "logs-narrow",
+     "窄窗",
+     2,
+     62,
+     75,
+     34,
+     "使用统计影响说明在保存按钮之后"
+    ]
+   ]
+  ],
+  [
+   "M04",
+   15,
+   2,
+   1,
+   "开始使用",
+   "帮助写着「接入与修复」，点击只定位到客户端",
+   "每个任务用按钮加一段正文，标题与说明距离相近但缺少稳定的行边界。ChatGPT 说明把增强启动归入接入设置，而主启动按钮和检测结果在状态概览。入口只导航到客户端。",
+   "改成可聚焦的任务列表。左侧标题和一句说明，右侧指向具体页签。区分初始化与检查修复、启动与复检，按名称直达对应页签。维护操作保留在第二组。",
+   "检查与修复　前往接入设置｜增强启动与检测结果　前往状态概览",
+   "无论上次停在模型还是管理页，重新打开帮助都能直达指定任务。键盘 Tab 和 Enter 可完成。",
+   "图示帮助和目标页。跳转只传递页面标识，未在产品里执行导航。",
+   "preferences.rs:178,193,199 shell.rs:376 clients.rs:1389",
+   [
+    [
+     "audit-help-small",
+     "帮助",
+     4,
+     38,
+     65,
+     14,
+     "帮助将几项不同任务合并到接入设置"
+    ],
+    [
+     "enhanced-rechecked-light",
+     "状态概览",
+     17,
+     42,
+     81,
+     10,
+     "复检和全部详情实际位于状态概览"
+    ]
+   ]
+  ],
+  [
+   "G01",
+   16,
+   0,
+   1,
+   "增强启动 · 结果提示",
+   "保留简短的成功与失败提示",
+   "现有提示只给出启动结果，配有图标和关闭入口。检测明细在页内查看，浮窗不承担 18 项能力的解释。",
+   "继续用现有悬浮框。普通操作结束时短提示，字段校验留在字段旁，批量结果保留表格，清空和删除这类重要动作只做一次确认。",
+   "增强启动成功｜增强启动失败",
+   "即使有工具尚未确认，启动提示也只报成功或失败。复检不打断用户，不追加问题数。",
+   "两图是调用现有提示控件后的离屏画面，未启动客户端。",
+   "feedback.rs:122,531,882",
+   [
+    [
+     "audit-brief-pass-light",
+     "成功",
+     0,
+     0,
+     0,
+     0,
+     "成功提示只报结果"
+    ],
+    [
+     "audit-brief-fail-light",
+     "失败",
+     0,
+     0,
+     0,
+     0,
+     "失败提示同样简短"
+    ]
+   ]
+  ]
+ ],
+ "media": [
+  "assistant-chat-light",
+  "audit-assistant",
+  "audit-brief-fail-light",
+  "audit-brief-pass-light",
+  "audit-chat",
+  "audit-chat-small",
+  "audit-deepseek-harness-other",
+  "audit-deepseek-harness-returned",
+  "audit-deepseek-harness-unsaved",
+  "audit-help-small",
+  "audit-logs-error",
+  "audit-logs-refresh",
+  "audit-move",
+  "audit-usage",
+  "audit-zcode-other",
+  "audit-zcode-returned",
+  "audit-zcode-unsaved",
+  "clients-history-entry",
+  "clients-history-narrow",
+  "codex-candidates-ready-light",
+  "codex-efforts-subset",
+  "dumpling-codex",
+  "dumpling-conflict",
+  "dumpling-switch",
+  "enhanced-initial-light",
+  "enhanced-rechecked-dark",
+  "enhanced-rechecked-light",
+  "enhanced-rechecked-narrow-section",
+  "import-empty-catalog-1168-light",
+  "import-partial-results-1168-light",
+  "import-selected-1168-light",
+  "import-unknown-save-1168-light",
+  "logs-narrow",
+  "native-model-deepseek-harness-light",
+  "native-model-tiangong-light",
+  "native-model-workbuddy-light",
+  "native-model-zcode-light",
+  "remote-pairing",
+  "remote-pending",
+  "settings-narrow",
+  "settings-wide",
+  "squad-filter-native-dates-light",
+  "squad-restore-retry-light",
+  "v44-overview-native",
+  "workspace-provider-duplicate-new-light",
+  "workspace-provider-duplicate-rename-light",
+  "workspace-provider-edit-light",
+  "workspace-provider-list-light",
+  "xshellb-empty",
+  "xshellb-multiple"
+ ]
+};
+const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)];
+const levels=['建议保留','P1 · 优先处理','P2 · 体验优化'], proofs=['离屏复现','画面可见','源码推断'];
+const kind={C01:'状态含义',C02:'操作文案',C03:'操作结果',C04:'布局与文案',C05:'设置分组',C06:'表单反馈',C07:'状态归属',C08:'编辑保护',C09:'编辑保护',C10:'编辑保护',C11:'控件状态',W01:'筛选联动',W02:'数据刷新',W03:'配置保护',W04:'操作确认',W05:'结果反馈',W06:'操作文案',W07:'空状态',W08:'提示层级',W09:'筛选联动',S01:'表单反馈',S02:'操作确认',S03:'状态归属',S04:'操作引导',S05:'布局与文案',S06:'有效期',M01:'设置分组',M02:'设置分组',M03:'布局与文案',M04:'导航与文案',G01:'悬浮提示'};
+let filtered=rows,current=0,shotIndex=0,marks=true;
+function moduleName(r){return [r[1]].flat().map(x=>modules[x]).join(' / ')}
+function esc(v){return String(v??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function press(el,on){el.setAttribute('aria-pressed',String(on))}
+function makeFilters(){
+ $('#levels').innerHTML=[['','全部'],['1','P1'],['2','P2'],['0','保留']].map(([v,t])=>'<button aria-pressed="'+(!v)+'" data-v="'+v+'">'+t+'</button>').join('');
+ $('#levels').onclick=e=>{let b=e.target.closest('button');if(!b)return;all('#levels button').forEach(x=>press(x,b===x));apply()};
+ $('#part').innerHTML='<option value="">全部入口</option>'+modules.map((m,i)=>'<option value="'+i+'">'+esc(m)+'</option>').join('');
+ $('#part').onchange=$('#proof').onchange=$('#status').onchange=$('#query').oninput=()=>apply();
+}
+function apply(id,pin=false){
+ const q=$('#query').value.trim().toLowerCase(),lev=$('#levels button[aria-pressed=true]').dataset.v,mod=$('#part').value,pr=$('#proof').value,st=$('#status').value;
+ filtered=rows.filter(r=>{
+  if(pin&&r[0]===id)return true;
+  const text=[moduleName(r),r[0],kind[r[0]],...r.slice(4,12)].join(' ').toLowerCase();
+  return (!st||statusOf(r)===st)&&text.includes(q)&&(!lev||String(r[2])===lev)&&(!mod||[r[1]].flat().includes(+mod))&&(!pr||String(r[3])===pr)
+ });
+ $('#count').textContent=filtered.length+' 项';$('#workspace').hidden=!filtered.length;$('#none').hidden=!!filtered.length;
+ let group='';
+ $('#list').innerHTML=filtered.map((r,j)=>{
+  const cat={C:'客户端',W:'工作空间',S:'共用能力',M:'更多',G:'全局反馈'}[r[0][0]],h=group!==cat?'<h2>'+cat+'</h2>':'';
+  group=cat;return h+'<button data-j="'+j+'"><span>'+r[0]+' · '+esc(moduleName(r))+'<b class="p'+r[2]+'">'+(r[2]?'P'+r[2]:'保留')+'</b></span>'+esc(r[5])+'<small data-state="'+statusOf(r)+'">'+labels[statusOf(r)]+'</small></button>'
+ }).join('');
+ if(filtered.length) {
+  const j=Math.max(0,filtered.findIndex(r=>r[0]===id));
+  if(pin){current=j;updateNav()}else show(j,true)
+ }
+}
+$('#list').onclick=e=>{let b=e.target.closest('button');if(b){show(+b.dataset.j);menu(false)}};
+function show(j,fromFilter=false){
+ if(j<0||j>=filtered.length)return;
+ if(!fromFilter&&j!==current&&$('#status').value&&statusOf(filtered[current])!==$('#status').value)return apply(filtered[j][0]);
+ current=j;const r=filtered[j];shotIndex=0;sketch(r[0]);
+ location.hash!==('#'+r[0])&&history.replaceState(null,'','#'+r[0]);
+ $('#main').scrollTop=0;$('#crumb').textContent=moduleName(r)+'　/　'+r[4];$('#title').textContent=r[5];
+ $('#tags').innerHTML='<span class="p'+r[2]+'">'+levels[r[2]]+'</span><span>'+proofs[r[3]]+'</span><span>'+kind[r[0]]+'</span><span>'+r[0]+'</span>';
+ $('#now').textContent=r[6];$('#change').textContent=r[7];$('#check').textContent=r[9];$('#changeLabel').textContent=r[2]?'建议改法':'建议保留';
+ $('#source').innerHTML=r[11].split(' ').map(x=>'<div>'+esc(x[0]==='@'?'src/'+x.slice(1):'src/gui/'+x)+'</div>').join('');
+ $('.notes details').open=false;
+ $('#copybox').innerHTML='<strong>'+(r[2]?'建议文案 · 示意':'现有文案')+'</strong><div>'+esc(r[8]).replace(/｜/g,'</div><div>')+'</div>';
+ $('#evidence').textContent='依据：'+r[10];
+ $('#steps').innerHTML=r[12].map((x,k)=>'<button data-k="'+k+'">'+esc(x[1])+'</button>').join('');
+ updateNav();renderDecision();
+ if(matchMedia('(max-width:760px)').matches)window.scrollTo(0,0);
+ paint();
+}
+function updateNav(){
+ const j=current;
+ $('#prev').disabled=j===0;$('#next').disabled=j===filtered.length-1;$('#advance').disabled=$('#next').disabled;
+ $('#idx').textContent=(j+1)+' / '+filtered.length;
+ all('#list button').forEach((b,i)=>b.setAttribute('aria-current',i===j?'true':'false'));
+ $('#list button[aria-current=true]').scrollIntoView({block:'nearest'});
+}
+
+function paint(){
+ const r=filtered[current],x=r[12][shotIndex],url='native/'+x[0]+'.png';
+ for(const img of [$('#shot'),$('#big')]){img.src=url;img.alt=moduleName(r)+' · '+x[1]+' · '+x[6]}
+ $('#caption').textContent=x[6];$('#caption').classList.toggle('plain',!x[4]||!marks);
+ $('#stepname').textContent=r[0]+' · '+x[1]+'　'+x[6];
+ all('.marker').forEach(a=>{a.style.left=x[2]+'%';a.style.top=x[3]+'%';a.style.width=x[4]+'%';a.style.height=x[5]+'%';a.hidden=!marks||!x[4]});
+ all('#steps button').forEach((b,k)=>press(b,k===shotIndex));
+ for(const b of [$('#marks'),$('#mark2')]){b.hidden=!x[4];b.textContent=marks?'隐藏标注':'显示标注';press(b,marks)}
+ $('#lastshot').disabled=$('#nextshot').disabled=r[12].length===1;
+}
+function step(d){
+ const n=filtered[current][12].length;
+ shotIndex=(shotIndex+d+n)%n;paint();
+}
+function move(d){if(filtered.length)show(current+d)}
+$('#steps').onclick=e=>{const b=e.target.closest('button');if(b){shotIndex=+b.dataset.k;paint()}};
+$('#prev').onclick=()=>move(-1);$('#next').onclick=$('#advance').onclick=()=>move(1);
+function menu(open){$('#side').classList.toggle('open',open);$('#menu').setAttribute('aria-expanded',String(open))}
+$('#menu').onclick=()=>menu(!$('#side').classList.contains('open'));
+$('#about').onclick=()=>$('#method').showModal();$('#done').onclick=()=>$('#method').close();
+$('#reset').onclick=$('#clear').onclick=()=>clearFilters(filtered[current]?.[0]);
+$('#marks').onclick=$('#mark2').onclick=()=>{marks=!marks;paint()};
+$('#zoom').onclick=$('#expand').onclick=()=>{$('#viewer').showModal();$('#viewscroll').scrollTop=0};
+$('#closeviewer').onclick=()=>$('#viewer').close();
+$('#lastshot').onclick=()=>step(-1);$('#nextshot').onclick=()=>step(1);
+$('#actual').onclick=()=>{$('#actual').textContent=$('#viewscroll').classList.toggle('pixel')?'适合窗口':'原始尺寸'};
+document.onkeydown=e=>{
+ if(e.key==='Escape')menu(false);
+ if($('#method').open||$('#review').open||e.target.matches('input,select,textarea')||e.target.isContentEditable||e.isComposing||!filtered.length||e.altKey||e.metaKey||e.ctrlKey)return;
+ const d=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0;
+ if(d){e.preventDefault();$('#viewer').open?step(d):move(d)}
+};
+const specimens={
+ C01:['工具与入口',[['内置浏览器','✓ 本次调用成功','good'],['外部浏览器','允许 · 未验证调用'],['插件入口','侧栏可见']]],
+ C08:['模型 A · 未保存',[['显示名称','模型 A 修改中'],['可选参数','已展开'],['放弃修改','保存模型','action']]],
+ S01:['更多条件',[['开始日期','2026-12-25'],['结束日期','2026-12-15'],['开始日期不能晚于结束日期。','仍显示上次结果','bad']]],
+ S03:['客户端接入',[['客户端','WorkBuddy'],['连接未完成','重新连接','action'],['本次没有读取到工具列表。','']]],
+ W03:['新建厂商',[['厂商名称','示例渠道 B'],['名称已存在，请换一个名称。','','bad'],['Base URL','https://new.example.invalid/v1']]],
+ W08:['暂时无法连接站点',[['登录状态已保留','重试','action']]],
+ S05:['新增机器人',[['飞书　　　　　　Telegram','微信　　　　企业微信'],['还没有机器人，先选择上方的平台。','']]],
+ M01:['外观与语言',[['主题','跟随系统'],['界面语言','简体中文'],['重新打开 Hub 后应用','保存外观设置','action'],['减少界面动效　·　立即生效','开','good']]],
+ M02:['启动与集成',[['开机启动 Hub','无法读取'],['同名启动项指向其他程序。','','bad'],['网页导入　·　已启用','解除关联','action']]],
+ M04:['开始使用',[['接入模型','模型与渠道　›','action'],['初始化与检查修复','接入设置　›','action'],['增强启动与检测结果','状态概览　›','action']]],
+ C05:['压缩设置',[['客户端上下文　·　保存后重启','保存设置','action'],['Hub 请求压缩　·　立即生效','开','good']]],
+ W05:['接入结果',[['来源渠道','已保存','good'],['ChatGPT / Codex · model-a','已配置','good'],['DeepSeek · model-b','待核对'],['写入超时，请到模型页查看结果。','']]],
+ S06:['电脑配对',[['本机连接码','已过期'],['获取新码后发送给自己的另一台电脑。','重新获取','action']]],
+ S02:['清空本次对话？',[['将停止当前任务，清空消息和未发送的草稿。',''],['已保存的模型配置不受影响。',''],['取消','清空对话','danger']]],
+ W04:['删除「示例渠道 A」？',[['Hub 将不再通过该渠道转发请求。',''],['取消','删除厂商','danger']]]
+};
+specimens.C09=specimens.C08;
+function sketch(id){
+ const pack=specimens[id],host=$('#launch');
+ host.innerHTML=pack?'<div class="sketch"><div class="legend">建议排版 · 局部示意</div><div class="mock"><b>'+esc(pack[0])+'</b>'+pack[1].map(([a,b,c])=>'<div class="line '+(c||'')+'"><span>'+esc(a)+'</span>'+(b?'<span>'+esc(b)+'</span>':'')+'</div>').join('')+'</div></div>':'';
+}
+function clearFilters(id){
+ $('#query').value=$('#part').value=$('#proof').value=$('#status').value='';
+ all('#levels button').forEach(b=>press(b,b.dataset.v===''));apply(id);
+}
+function jump(id){
+ if(filtered.some(r=>r[0]===id))show(filtered.findIndex(r=>r[0]===id));
+ else clearFilters(id);
+ menu(false);
+}
+window.addEventListener('hashchange',()=>jump(location.hash.slice(1)));
+
+
+// Decisions are independent of the suggested priority. Only custom decisions with text take effect.
+const labels={pending:'待评审',draft:'待补充',accept:'按建议改',custom:'按我的意见改',keep:'不改',later:'暂缓'};
+const auditId='Hub-1.1.9-UX/20261230', storageKey=auditId+'/review/1';
+let decisions=Object.fromEntries(rows.map(([id])=>[id,{choice:'pending',text:''}]));
+let local=true, pendingImport=null;
+function statusOf(r){
+ const d=decisions[r[0]];
+ return d.choice==='custom'&&!d.text.trim()?'draft':d.choice;
+}
+function unfinished(r){return ['pending','draft'].includes(statusOf(r))}
+function ready(r){return ['accept','custom'].includes(statusOf(r))}
+function backupData(full=false){
+ const items=rows.map(r=>{
+  const id=r[0],{choice,text}=decisions[id];
+  const rec={id,choice,text};
+  if(full) Object.assign(rec,{title:r[5],decision:labels[statusOf(r)],change:changeFor(r)});
+  return rec;
+ });
+ return JSON.stringify({audit:auditId,format:1,items},null,full?2:0);
+}
+function parseBackup(raw){
+ const data=JSON.parse(raw);
+ if(data?.audit!==auditId||data.format!==1||!Array.isArray(data.items)||data.items.length!==rows.length)throw Error();
+ const next={};
+ for(const item of data.items){
+  const {id,choice,text}=item;
+  const r=rows.find(x=>x[0]===id);
+  if(!r||Object.hasOwn(next,id)||!['pending','accept','custom','keep','later'].includes(choice)||
+     (!r[2]&&choice==='accept')||typeof text!=='string')throw Error();
+  next[id]={choice,text};
+ }
+ return next;
+}
+function loadProgress(){
+ try{
+  const raw=localStorage.getItem(storageKey);
+  if(raw!==null)decisions=parseBackup(raw);
+  else localStorage.setItem(storageKey,backupData());
+ }catch{local=false}
+}
+function saveProgress(){
+ try{localStorage.setItem(storageKey,backupData());local=true}
+ catch{local=false}
+}
+function renderDecision(){
+ const r=filtered[current],d=decisions[r[0]],chosen=d.choice;
+ $('#decideLabel').textContent=r[0]+' · 我的决定';
+ $('#choices [data-choice=accept]').hidden=!r[2];
+ $('#choices [data-choice=keep]').textContent=r[2]?'不改':'不改，保留现状';
+ all('#choices button').forEach(b=>press(b,b.dataset.choice===chosen));
+ $('#undo').hidden=chosen==='pending';
+ $('#editor').hidden=chosen!=='custom';
+ $('#instruction').value=d.text;
+ updateProgress();
+}
+function pendingTarget(){
+ // Review the current filter first, then offer to look outside of it.
+ const here=filtered[current];
+ function after(list){
+  const i=list.indexOf(here);
+  return list.slice(i+1).concat(list.slice(0,i)).find(unfinished);
+ }
+ return after(filtered)||after(rows);
+}
+function updateProgress(){
+ const done=rows.filter(r=>!unfinished(r)).length;
+ $('#meter').max=rows.length;$('#meter').value=done;
+ $('#progress').textContent='已评审 '+done+' / '+rows.length;
+ $('#saveState').textContent=local?(done||rows.some(r=>decisions[r[0]].choice!=='pending'||decisions[r[0]].text)?'已保存在本机':'自动保存在本机'):'仅本页保留，请备份';
+ $('#saveState').classList.toggle('warning',!local);
+ const r=filtered[current];if(!filtered.length||!r)return;
+ const state=statusOf(r);
+ $('#required').hidden=state!=='draft';
+ $('#quote').hidden=!!decisions[r[0]].text;
+ $('#instruction').setAttribute('aria-invalid',String(state==='draft'));
+ const next=pendingTarget();
+ $('#unread').textContent=next?(filtered.includes(next)?'下一条待评审 →':'查看其余待评审 →'):'查看评审结果';
+ $('#unread').title=next?'前往 '+next[0]+' · '+labels[statusOf(next)]+(filtered.includes(next)?'':'（清除筛选）'):'汇总所有决定';
+}
+function edit(choice,text){
+ const r=filtered[current],d=decisions[r[0]],prev=statusOf(r);
+ d.choice=choice;
+ if(text!==undefined)d.text=text;
+ saveProgress();
+ if(prev!==statusOf(r)){
+  if($('#status').value)apply(r[0],true);
+  else {
+   const flag=$('#list button[aria-current=true] small');
+   flag.textContent=labels[statusOf(r)];flag.dataset.state=statusOf(r);
+  }
+ }
+ // Do not reset the textarea value or caret during composition.
+ if(text!==undefined)updateProgress();else renderDecision();
+}
+$('#choices').onclick=e=>{
+ const b=e.target.closest('button');if(!b)return;
+ edit(b.dataset.choice);
+ if(b.dataset.choice==='custom')$('#instruction').focus();
+};
+$('#undo').onclick=()=>{edit('pending');$('#choices button:not([hidden])').focus()};
+$('#instruction').oninput=e=>edit('custom',e.target.value);
+$('#quote').onclick=()=>{
+ const r=filtered[current];
+ $('#instruction').value=r[7]+'\n文案：'+r[8].replace(/｜/g,'\n');
+ edit('custom',$('#instruction').value);
+ $('#instruction').focus();
+};
+$('#unread').onclick=()=>{
+ const next=pendingTarget();
+ if(next)jump(next[0]);else openResults();
+};
+function changeFor(r){
+ const s=statusOf(r);
+ if(s==='custom')return decisions[r[0]].text.trim();
+ if(s==='accept')return r[7]+'\n参考文案：'+r[8].replace(/｜/g,' / ');
+ return '';
+}
+const order=['accept','custom','keep','later','draft','pending'];
+function byStatus(s){return rows.filter(r=>statusOf(r)===s)}
+function summary(){
+ return '已评审 '+rows.filter(r=>!unfinished(r)).length+' / '+rows.length+' 项，确认改动 '+rows.filter(ready).length+' 项';
+}
+function report(){
+ const lines=['# Hub V1.1.9 桌面体验评审',summary()+'。仅按以下明确确认的改法处理，其他项目不改动。'];
+ for(const s of order){
+  const items=byStatus(s);if(!items.length)continue;
+  lines.push('','## '+labels[s]+'（'+items.length+' 项）');
+  if(['pending','draft'].includes(s)){lines.push(items.map(r=>r[0]).join('、'));continue}
+  for(const r of items){
+   lines.push('- '+r[0]+' · '+moduleName(r)+' · '+r[5]);
+   if(ready(r))lines.push('  改法：'+changeFor(r).replace(/\n/g,'\n  '));
+  }
+ }
+ return lines.join('\n');
+}
+function renderResults(){
+ $('#totals').textContent=summary();
+ $('#storageInfo').textContent=local?'进度保存在当前浏览器。换设备或文件前，请备份 JSON（含草稿）。':'无法在本机保存。关闭或刷新前，请先备份 JSON（含草稿）。';
+ $('#storageInfo').classList.toggle('warning',!local);
+ $('#groups').innerHTML=order.map(s=>{
+  const items=byStatus(s);
+  if(!items.length)return '';
+  return '<details '+(s!=='pending'||items.length===rows.length?'open':'')+'><summary>'+labels[s]+' · '+items.length+' 项</summary>'+
+  items.map(r=>'<div class="entry"><button data-id="'+r[0]+'">'+r[0]+' · '+esc(moduleName(r))+' · '+esc(r[5])+'</button>'+
+    (ready(r)?'<p>'+esc(changeFor(r))+'</p>':'')+'</div>').join('')+'</details>';
+ }).join('');
+}
+function announce(msg){
+ $('#manualCopy').hidden=true;
+ $('#notice').textContent=msg;
+ $('#reviewBody').scrollTop=0;
+}
+function cancelImport(){
+ pendingImport=null;$('#recovery').hidden=true;
+}
+function openResults(){
+ menu(false);cancelImport();renderResults();
+ $('#review').showModal();announce('');
+}
+$('#results').onclick=openResults;
+$('#closeReview').onclick=()=>$('#review').close();
+$('#groups').onclick=e=>{
+ const b=e.target.closest('button');if(!b)return;
+ $('#review').close();jump(b.dataset.id);
+};
+$('#copyResults').onclick=async()=>{
+ const text=report();
+ try{await navigator.clipboard.writeText(text);announce('已复制。粘贴到对话里发送即可。')}
+ catch{
+  announce('浏览器未允许直接复制。清单已选中，请手动复制。');
+  const field=$('#manualCopy');field.hidden=false;field.value=text;field.focus();field.select();
+ }
+};
+function download(ext,type,contents){
+ const url=URL.createObjectURL(new Blob([contents],{type:type+';charset=utf-8'}));
+ const a=document.createElement('a');a.href=url;a.download='Hub-1.1.9-Review.'+ext;
+ document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+ announce('已请求下载 '+a.download+'。若未出现下载，可用「复制给 Codex」传递清单。');
+}
+$('#exportText').onclick=()=>download('md','text/markdown',report());
+$('#backup').onclick=()=>download('json','application/json',backupData(true));
+$('#restore').onclick=()=>$('#readFile').click();
+$('#readFile').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;e.target.value='';
+ cancelImport();announce('');
+ try{
+  const incoming=parseBackup(await file.text());
+  if(!$('#review').open)return;
+  const changes=rows.filter(([id])=>decisions[id].choice!==incoming[id].choice||decisions[id].text!==incoming[id].text);
+  if(!changes.length){announce('备份与当前进度一致。');return}
+  pendingImport=incoming;
+  const overwritten=changes.filter(([id])=>decisions[id].choice!=='pending'||decisions[id].text);
+  $('#conflict').textContent='导入将替换 '+changes.length+' 项。'+(overwritten.length?'以下项目已有决定或草稿，会被覆盖：'+overwritten.map(([id])=>id).join('、')+'。建议先备份当前进度。':'其余进度不变。');
+  $('#recovery').hidden=false;$('#cancelImport').focus();
+ }catch{announce('文件不匹配。请选择这份 Hub V1.1.9 图册导出的完整 JSON 备份。当前进度未变。')}
+};
+$('#cancelImport').onclick=()=>{cancelImport();announce('已取消导入，当前进度未变。')};
+$('#replace').onclick=()=>{
+ if(!pendingImport)return;
+ decisions=pendingImport;cancelImport();saveProgress();
+ clearFilters(location.hash.slice(1));renderResults();
+ announce(local?'已恢复评审进度。':'已载入当前页面，无法自动保存。');
+};
+loadProgress();makeFilters();apply(location.hash.slice(1));
+
+</script>
+</body></html>

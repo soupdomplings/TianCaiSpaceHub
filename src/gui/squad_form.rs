@@ -263,6 +263,10 @@ fn field_group(key: &str) -> &'static str {
         _ => "基本信息",
     }
 }
+fn key_form(path: &str) -> bool {
+    path == "/keys" || path.starts_with("/keys/")
+}
+
 fn assign(body: &mut Value, key: &str, value: Value) {
     let pointer = format!("/{key}");
     if let Some(slot) = body.pointer_mut(&pointer) {
@@ -430,6 +434,7 @@ impl FieldEditor {
                 && !default.is_object()
                 && !(default.is_array() && !default.as_array().unwrap().iter().all(|v| v.is_string() || v.is_number()))
         }).collect::<Vec<_>>();
+        let mut groups = Vec::new();
         for section in [
             "基本信息",
             "渠道与状态",
@@ -447,11 +452,27 @@ impl FieldEditor {
             if rows.is_empty() {
                 continue;
             }
+            groups.push((section, rows));
+        }
+        // Combine only single-field key groups. A channel group with its own
+        // primary/fallback choices still needs the full, titled section.
+        if key_form(path) {
+            let compact = |key: &str| matches!(key, "name" | "status" | "quota");
+            let short = groups
+                .iter()
+                .filter_map(|(_, rows)| (rows.len() == 1 && compact(&rows[0].0)).then_some(rows[0]))
+                .collect::<Vec<_>>();
+            if short.len() > 1 {
+                groups.retain(|(_, rows)| rows.len() != 1 || !compact(&rows[0].0));
+                groups.insert(0, ("", short));
+            }
+        }
+        for (section, rows) in groups {
             let form = Panel::builder(&scroll).build();
             paint_surface(form, theme::SURFACE_RADIUS);
             form.set_foreground_color(theme::theme().ink_primary);
             let wrap = BoxSizer::builder(Orientation::Vertical).build();
-            if entries.len() > 3 {
+            if !section.is_empty() && entries.len() > 3 {
                 let heading = super::squad_dialog::field_label(&form, section);
                 heading.set_font(&theme::font(theme::TextRole::Title));
                 wrap.add(
@@ -461,12 +482,24 @@ impl FieldEditor {
                     form.from_dip(theme::PANEL_INSET),
                 );
             }
-            let grid = FlexGridSizer::builder(0, 2)
-                .with_vgap(scroll.from_dip(14))
-                .with_hgap(scroll.from_dip(16))
-                .build();
-            grid.add_growable_col(1, 1);
-            for (key, default) in rows {
+            let body = BoxSizer::builder(Orientation::Vertical).build();
+            let new_grid = || {
+                let grid = FlexGridSizer::builder(0, 2)
+                    .with_vgap(scroll.from_dip(14))
+                    .with_hgap(scroll.from_dip(16))
+                    .build();
+                grid.add_growable_col(1, 1);
+                body.add_sizer(&grid, 0, SizerFlag::Expand, 0);
+                grid
+            };
+            let mut grid = new_grid();
+            for (index, (key, default)) in rows.into_iter().enumerate() {
+                if section.is_empty() && index > 0 {
+                    body.add_spacer(form.from_dip(10));
+                    super::setting_groups::divider(&form, &body);
+                    body.add_spacer(form.from_dip(10));
+                    grid = new_grid();
+                }
                 let leaf = leaf_key(key);
                 let caption = if key.starts_with("members/") {
                     let row = fields
@@ -625,7 +658,7 @@ impl FieldEditor {
                 }
             }
             wrap.add_sizer(
-                &grid,
+                &body,
                 0,
                 SizerFlag::Expand | SizerFlag::All,
                 scroll.from_dip(theme::PANEL_INSET),
@@ -647,6 +680,36 @@ impl FieldEditor {
             path: path.into(),
             money,
         }
+    }
+    pub fn on_change(&self, changed: impl Fn() + 'static) {
+        let changed = std::rc::Rc::new(changed);
+        for input in self.inputs.iter() {
+            let changed = changed.clone();
+            match input {
+                Input::Text(_, field, _) | Input::Lines(_, field, _) => {
+                    field.on_text_changed(move |_| changed());
+                }
+                Input::Check(_, field) => {
+                    field.on_toggled(move |_| changed());
+                }
+                Input::Multi(_, field, _) => {
+                    field.on_toggled(move |_| changed());
+                }
+                Input::Choice(_, field, _) => {
+                    field.on_selection_changed(move |_| changed());
+                }
+            }
+        }
+    }
+    #[cfg(all(test, windows))]
+    pub fn review_text(&self, key: &str) -> TextCtrl {
+        self.inputs
+            .iter()
+            .find_map(|field| match field {
+                Input::Text(name, text, _) if name == key => Some(*text),
+                _ => None,
+            })
+            .unwrap()
     }
     pub fn body(&self) -> Result<Value, String> {
         let fields = &self.fields;
@@ -775,7 +838,11 @@ fn build_form(
     let chrome = SquadDialog::new(
         parent,
         title,
-        "填写相关内容后保存。",
+        if key_form(path) {
+            ""
+        } else {
+            "填写相关内容后保存。"
+        },
         Size::new(640, (210 + count * 62).clamp(310, 720)),
     );
     let dialog = chrome.dialog;
@@ -1024,12 +1091,28 @@ mod native_review_tests {
                         "status":"active", "rate_limit_5h":0.0, "rate_limit_1d":0.0,
                         "rate_limit_7d":0.0, "ip_whitelist":["127.0.0.1"], "ip_blacklist":[],
                         "expected_updated_at":"fixture-revision", "metadata":{}});
+                    let options = [
+                        (
+                            "status".into(),
+                            vec![
+                                ("使用中".into(), json!("active")),
+                                ("未使用".into(), json!("inactive")),
+                            ],
+                        ),
+                        ("group_id".into(), vec![("示例分组".into(), json!(3))]),
+                        (
+                            "fallback_group_id".into(),
+                            vec![("不指定分组".into(), Value::Null)],
+                        ),
+                    ]
+                    .into_iter()
+                    .collect();
                     let form = build_form(
                         &parent,
                         "编辑 API 密钥（合成）",
                         "/keys/7",
                         &fields,
-                        &Default::default(),
+                        &options,
                         Default::default(),
                     );
                     form.dialog.layout();
@@ -1049,6 +1132,15 @@ mod native_review_tests {
                     );
                     let body_size = form.editor.page.get_client_size();
                     assert!(body_size.width > 0 && body_size.height > 0);
+                    let parent_of = |key| {
+                        form.editor
+                            .review_text(key)
+                            .get_parent()
+                            .unwrap()
+                            .handle_ptr()
+                    };
+                    assert_eq!(parent_of("name"), parent_of("quota"));
+                    assert_ne!(parent_of("name"), parent_of("rate_limit_5h"));
                     assert!(
                         form.editor.page.get_virtual_size().height > body_size.height,
                         "long grouped forms should scroll inside their body"
@@ -1095,6 +1187,26 @@ mod native_review_tests {
                     );
                     dialog_job::finish_dialog(form.dialog);
                     form.dialog.destroy();
+                    if width == 1168 {
+                        let mut grouped = fields.clone();
+                        grouped["group_id"] = json!(3);
+                        grouped["fallback_group_id"] = Value::Null;
+                        let form = build_form(
+                            &parent,
+                            "编辑 API 密钥",
+                            "/keys/7",
+                            &grouped,
+                            &options,
+                            Default::default(),
+                        );
+                        assert_eq!(form.editor.body().unwrap(), grouped);
+                        super::super::native_model_review::capture(
+                            &form.dialog,
+                            &format!("squad-key-channels-{suffix}"),
+                        );
+                        dialog_job::finish_dialog(form.dialog);
+                        form.dialog.destroy();
+                    }
                     parent.destroy();
                 }
             }

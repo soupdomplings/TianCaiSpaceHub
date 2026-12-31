@@ -860,6 +860,13 @@ async fn uninstall_api(State(state): State<SharedState>) -> ApiResult {
     Ok(Json(status(&state).await?))
 }
 
+#[cfg(feature = "gui")]
+pub(crate) fn connection_code_expiry(code: &str) -> Option<u128> {
+    ConnectionCode::decode(code, now_ms())
+        .ok()
+        .map(|code| code.expires_at)
+}
+
 async fn create_api(State(state): State<SharedState>) -> ApiResult {
     ensure_loaded(&state).await?;
     let _operation = state.remote_network.operation.lock().await;

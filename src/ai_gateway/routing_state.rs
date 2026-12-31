@@ -1,9 +1,9 @@
 //! 网关路由的进程内可变状态：渠道熔断健康 + 会话粘性绑定。
 //!
-//! 选择算法本身在 `config.rs` / `router.rs`，是无状态的纯函数；这里只维护
-//! 跨请求的两块状态：
+//! 选择算法本身在 `config.rs` / `router.rs`，这里只维护进程内的路由状态：
 //! - `health`：每个 provider（按 `route_id`）的连续失败计数与拉黑截止时间。
 //! - `bindings`：每个 session 上次成功使用的 provider，用于粘性路由保 cache。
+//! - `prediction`：当前编辑器一轮原生采样的临时路由，不保存对话正文。
 //!
 //! 状态放在 `AppState` 里用 `Mutex` 保护；`route_id` 复用
 //! `config::provider_route_id`（name + type + base_url）。
@@ -35,6 +35,7 @@ struct SessionBinding {
 pub struct GatewayRoutingState {
     health: HashMap<String, ProviderHealth>,
     bindings: HashMap<String, SessionBinding>,
+    pub(super) prediction: Option<super::predictions::Pending>,
 }
 
 impl GatewayRoutingState {

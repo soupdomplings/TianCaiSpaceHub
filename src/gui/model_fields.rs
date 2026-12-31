@@ -16,7 +16,6 @@ pub(super) struct ModelPage {
     pub page: Panel,
     pub add: Button,
     pub back: Button,
-    pub remove_saved: Button,
     pub workspace: ModelWorkspace,
     pub legacy_host: Panel,
     legacy: bool,
@@ -43,15 +42,6 @@ impl ModelPage {
         back.set_tooltip("返回原模型列表，新增草稿保留；放弃新增不会保存");
         actions.add(&add, 0, SizerFlag::Right, page.from_dip(8));
         actions.add(&back, 0, SizerFlag::default(), 0);
-        let remove_saved = Button::builder(&page)
-            .with_label("删除模型")
-            .with_icon(super::visual::Icon::WindowClose)
-            .with_kind(ButtonKind::Ghost)
-            .build();
-        remove_saved.show(client == ClientId::Codex);
-        remove_saved.set_tooltip("从当前客户端模型清单移除，点击保存模型列表后生效");
-        actions.add_stretch_spacer(1);
-        actions.add(&remove_saved, 0, SizerFlag::default(), 0);
         col.add_sizer(
             &actions,
             0,
@@ -77,7 +67,6 @@ impl ModelPage {
             page,
             add,
             back,
-            remove_saved,
             workspace,
             legacy_host,
             legacy: matches!(
@@ -141,10 +130,8 @@ pub(super) struct ModelFields {
     pub page: ScrolledWindow,
     pub content: ScrolledWindow,
     pub save: Button,
-    pub remove: Button,
-    pub connection: Button,
-    pub restore: Button,
     pub reload: Button,
+    pub discard: Button,
     empty: StaticText,
     form: Panel,
     heading: Panel,
@@ -168,6 +155,7 @@ pub(super) struct ModelFields {
     parameter_labels: Vec<StaticText>,
     support: std::rc::Rc<std::cell::Cell<crate::desktop::clients::ParameterSupport>>,
     is_draft: std::rc::Rc<std::cell::Cell<bool>>,
+    edit_changed: std::rc::Rc<std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>>>,
     original_image: std::rc::Rc<std::cell::Cell<u32>>,
     client: ClientId,
 }
@@ -371,6 +359,17 @@ impl ModelFields {
             form.from_dip(12),
         );
         heading_row.add(&source, 1, SizerFlag::AlignCenterVertical, 0);
+        let discard = Button::builder(&heading)
+            .with_label("放弃修改")
+            .with_kind(ButtonKind::Ghost)
+            .with_size(Size::new(94, 34))
+            .build();
+        discard.set_tooltip("只放弃此模型未保存的修改");
+        discard.hide();
+        heading_row.add(&discard, 0, SizerFlag::AlignCenterVertical, 0);
+        if matches!(client, ClientId::DeepSeekHarness | ClientId::ZCode) {
+            heading.set_min_size(Size::new(0, heading.from_dip(34)));
+        }
         heading.set_sizer(heading_row, false);
         body.add(
             &heading,
@@ -409,7 +408,7 @@ impl ModelFields {
         body.add(
             &advanced,
             0,
-            SizerFlag::Left | SizerFlag::Bottom,
+            SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
             form.from_dip(8),
         );
         let context = TextCtrl::builder(&parameters).build();
@@ -487,35 +486,14 @@ impl ModelFields {
             .with_label("保存模型")
             .with_kind(ButtonKind::Primary)
             .build();
-        let connection = Button::builder(&footer)
-            .with_label("连接设置")
-            .with_kind(ButtonKind::Ghost)
-            .build();
-        let remove = Button::builder(&footer)
-            .with_label("移除模型")
-            .with_kind(ButtonKind::Ghost)
-            .build();
-        let restore = Button::builder(&footer)
-            .with_label("恢复配置")
-            .with_kind(ButtonKind::Ghost)
-            .build();
-        restore.hide();
         let reload = Button::builder(&footer)
             .with_label("载入更新")
             .with_kind(ButtonKind::Ghost)
             .build();
         reload.set_tooltip("配置已更新；放弃当前未保存改动，载入最新配置");
         reload.hide();
-        for b in [connection, restore, reload] {
-            actions.add(
-                &b,
-                0,
-                SizerFlag::Right | SizerFlag::Bottom,
-                form.from_dip(6),
-            );
-        }
+        actions.add(&reload, 0, SizerFlag::Right, form.from_dip(6));
         actions.add_stretch_spacer(1);
-        actions.add(&remove, 0, SizerFlag::Right, footer.from_dip(8));
         actions.add(&save, 0, SizerFlag::default(), 0);
         foot_col.add_sizer(
             &actions,
@@ -530,10 +508,8 @@ impl ModelFields {
             page,
             content,
             save,
-            remove,
-            connection,
-            restore,
             reload,
+            discard,
             empty,
             form,
             heading,
@@ -557,12 +533,13 @@ impl ModelFields {
             parameter_labels,
             support: Default::default(),
             is_draft: Default::default(),
+            edit_changed: Default::default(),
             original_image: Default::default(),
             client,
         };
         let u = fields.clone();
         advanced.on_click(move |_| {
-            u.parameters.show(!u.parameters.is_shown());
+            u.set_expanded(!u.parameters.is_shown());
             u.relayout();
         });
         let u = fields.clone();
@@ -589,10 +566,45 @@ impl ModelFields {
         fields.protocol.on_selection_changed(move |_| {
             if u.is_draft.get() {
                 u.new_reasoning();
+            } else if let Some(changed) = u.edit_changed.borrow().as_ref() {
+                changed();
             }
         });
         fields.fill(None, false);
         fields
+    }
+    pub fn on_edit_changed(&self, changed: impl Fn() + 'static) {
+        let changed = std::rc::Rc::new(changed);
+        *self.edit_changed.borrow_mut() = Some(changed.clone());
+        for input in [self.label, self.context, self.output, self.efforts] {
+            let changed = changed.clone();
+            input.on_text_changed(move |_| changed());
+        }
+        for input in [self.image, self.default_effort] {
+            let changed = changed.clone();
+            input.on_selection_changed(move |_| changed());
+        }
+        for input in [self.sync, self.replace] {
+            let changed = changed.clone();
+            input.on_toggled(move |_| changed());
+        }
+    }
+    pub fn show_edit_status(&self, dirty: bool, stale: bool) {
+        if self.discard.is_shown() != dirty {
+            self.discard.show(dirty);
+            self.heading.layout();
+        }
+        self.save.enable(!stale);
+    }
+    pub fn show_reload(&self, visible: bool) {
+        if visible != self.reload.is_shown() {
+            self.reload.show(visible);
+            self.relayout();
+        }
+    }
+    #[cfg(all(test, windows))]
+    pub fn review_label_input(&self, label: &str) {
+        self.label.set_value(label);
     }
     pub fn fill(&self, row: Option<&Value>, native: bool) {
         self.empty.show(row.is_none());
@@ -601,16 +613,9 @@ impl ModelFields {
         if let Some(row) = row {
             let is_draft = row["draft"] == true;
             self.is_draft.set(is_draft);
-            self.remove.set_label(if is_draft {
-                "放弃新增"
-            } else {
-                "移除模型"
-            });
-            self.remove
-                .set_min_size(super::visual::dip_size(&self.remove, 100, 36));
             self.draft.page.show(is_draft);
             self.heading.show(!is_draft);
-            self.parameters.hide();
+            self.set_expanded(false);
             self.configure_parameters(&if is_draft {
                 self.draft_mode()
             } else if native {
@@ -632,14 +637,13 @@ impl ModelFields {
             self.model.show(!is_draft);
             self.source.show(!is_draft);
             self.sync.show(!is_draft);
-            self.connection.show(!is_draft);
             self.model.set_label(row["model"].as_str().unwrap_or("—"));
             self.model.set_tooltip(row["model"].as_str().unwrap_or(""));
             self.source
                 .set_label(row["sourceName"].as_str().unwrap_or("独立配置"));
             self.source
                 .set_tooltip(row["sourceName"].as_str().unwrap_or("独立配置"));
-            self.label.set_value(if is_draft {
+            self.label.change_value(if is_draft {
                 row["draftLabel"].as_str().unwrap_or("")
             } else {
                 row["label"].as_str().unwrap_or("")
@@ -650,7 +654,7 @@ impl ModelFields {
                 "此客户端显示的模型名称"
             });
             for (key, input) in [("contextWindow", self.context), ("maxTokens", self.output)] {
-                input.set_value(
+                input.change_value(
                     &row["capabilities"][key]
                         .as_u64()
                         .map(|n| n.to_string())
@@ -683,7 +687,7 @@ impl ModelFields {
             self.original_image
                 .set(self.image.get_selection().unwrap_or(0));
             self.image.enable(self.support.get().image);
-            self.efforts.set_value(
+            self.efforts.change_value(
                 &row["capabilities"]["reasoningEfforts"]
                     .as_array()
                     .map(|a| {
@@ -711,8 +715,7 @@ impl ModelFields {
             );
             if is_draft {
                 self.new_reasoning();
-                self.parameters
-                    .show(self.support.get().efforts || self.support.get().protocol);
+                self.set_expanded(self.support.get().efforts || self.support.get().protocol);
             }
             self.sync.set_value(false);
             self.replace.set_value(false);
@@ -954,9 +957,23 @@ impl ModelFields {
         let any = support.limits || support.image || support.efforts || support.protocol;
         self.advanced.show(any);
         if !any {
-            self.parameters.hide();
+            self.set_expanded(false);
         }
         self.relayout();
+    }
+    fn set_expanded(&self, expanded: bool) {
+        self.parameters.show(expanded);
+        if matches!(self.client, ClientId::DeepSeekHarness | ClientId::ZCode) {
+            use super::visual::Icon;
+            let (icon, label) = if expanded {
+                (Icon::ChevronDown, "可选参数 · 已展开")
+            } else {
+                (Icon::Chevron, "可选参数 · 已收起")
+            };
+            // The native button's accessible name comes from GetLabel().
+            self.advanced.set_icon(icon);
+            self.advanced.set_label(label);
+        }
     }
     fn relayout(&self) {
         self.form.layout();
@@ -969,10 +986,32 @@ impl ModelFields {
     pub fn draft_snapshot(&self) -> Value {
         let targets = self.draft.targets.borrow();
         let sources = self.draft.sources.borrow();
+        let mut values = self.editor_values();
+        values["target"] = self
+            .draft
+            .target
+            .get_selection()
+            .and_then(|i| targets.get(i as usize))
+            .map(|row| row["id"].clone())
+            .unwrap_or_default();
+        values["source"] = self
+            .draft
+            .source
+            .get_selection()
+            .and_then(|i| sources.get(i as usize))
+            .map(|row| row["routeId"].clone())
+            .unwrap_or_default();
+        values["model"] = self
+            .draft
+            .model
+            .get_string_selection()
+            .filter(|name| !name.is_empty())
+            .into();
+        values["parameters"] = self.parameters.is_shown().into();
+        values
+    }
+    pub fn editor_values(&self) -> Value {
         json!({
-            "target": self.draft.target.get_selection().and_then(|i| targets.get(i as usize)).map(|row| &row["id"]),
-            "source": self.draft.source.get_selection().and_then(|i| sources.get(i as usize)).map(|row| &row["routeId"]),
-            "model": self.draft.model.get_string_selection().filter(|name| !name.is_empty()),
             "label": self.label.get_value(),
             "context": self.context.get_value(),
             "output": self.output.get_value(),
@@ -980,8 +1019,16 @@ impl ModelFields {
             "efforts": self.efforts.get_value(),
             "defaultEffort": self.default_effort.get_string_selection(),
             "protocol": self.protocol.get_selection(),
-            "parameters": self.parameters.is_shown(),
+            "sync": self.sync.get_value(),
+            "replace": self.replace.get_value(),
         })
+    }
+    pub fn editor_position(&self) -> (bool, i32) {
+        (self.parameters.is_shown(), self.content.view_start().y)
+    }
+    pub fn restore_edit(&self, values: &Value, (expanded, scroll): (bool, i32)) {
+        self.restore_values(values, expanded);
+        self.content.scroll_coords(0, scroll);
     }
     pub fn restore_draft(&self, v: &Value) {
         if !v.is_object() {
@@ -1017,18 +1064,24 @@ impl ModelFields {
                 self.draft.model.clear_selection();
             }
         }
+        self.restore_values(v, v["parameters"] == true);
+    }
+    fn restore_values(&self, v: &Value, expanded: bool) {
         for (key, input) in [
             ("label", self.label),
             ("context", self.context),
             ("output", self.output),
             ("efforts", self.efforts),
         ] {
-            input.set_value(v[key].as_str().unwrap_or(""));
+            input.change_value(v[key].as_str().unwrap_or(""));
         }
         if let Some(i) = v["image"].as_u64() {
             self.image.set_selection(i as u32);
         }
-        self.fill_default_effort(v["defaultEffort"].as_str().unwrap_or(""));
+        let preferred = v["defaultEffort"].as_str().unwrap_or("");
+        self.fill_default_effort(if preferred == "自动" { "" } else { preferred });
+        self.sync.set_value(v["sync"] == true);
+        self.replace.set_value(v["replace"] == true);
         if let Some(i) = v["protocol"].as_u64() {
             self.protocol.set_selection(i as u32);
         }
@@ -1036,9 +1089,8 @@ impl ModelFields {
             self.configure_parameters(&self.draft_mode());
         }
         let support = self.support.get();
-        self.parameters.show(
-            v["parameters"] == true
-                && (support.limits || support.image || support.efforts || support.protocol),
+        self.set_expanded(
+            expanded && (support.limits || support.image || support.efforts || support.protocol),
         );
         self.relayout();
     }
@@ -1133,6 +1185,16 @@ pub(super) fn review_supported_fields(suffix: &str) {
         }
         fields.restore_draft(&json!({"context":"65536","output":"8192","image":1,"efforts":"low, high, max","parameters":true}));
         let body = fields.body(&draft, &view, client).unwrap();
+        if matches!(client, ClientId::DeepSeekHarness | ClientId::ZCode) {
+            assert_eq!(fields.advanced.get_label(), "可选参数 · 已展开");
+            super::native_model_review::click(&fields.advanced);
+            assert!(!fields.parameters.is_shown());
+            assert_eq!(fields.advanced.get_label(), "可选参数 · 已收起");
+            super::native_model_review::click(&fields.advanced);
+            assert!(fields.parameters.is_shown());
+            assert_eq!(fields.advanced.get_label(), "可选参数 · 已展开");
+            assert_eq!(fields.body(&draft, &view, client).unwrap(), body);
+        }
         let support = crate::desktop::clients::parameter_support(client, mode);
         assert_eq!(fields.efforts.is_shown(), support.efforts);
         assert_eq!(fields.context.is_shown(), support.limits);

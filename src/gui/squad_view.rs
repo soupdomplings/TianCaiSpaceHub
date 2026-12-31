@@ -49,6 +49,151 @@ enum BodyPage {
     Table,
 }
 
+pub(super) fn organization_denied(state: &Value) -> bool {
+    state["organizationUnknown"] != true
+        && state["organization"]["can_manage_organization"] == false
+        && state["organization"]["can_manage_department"] == false
+}
+
+#[derive(Clone)]
+pub(super) struct Billing {
+    panel: Panel,
+    identity: StaticText,
+    pub order: Button,
+    pub invoice: Button,
+    fallback: Button,
+    confirmed: Rc<Cell<Option<bool>>>,
+    locked: Rc<Cell<bool>>,
+}
+impl Billing {
+    fn new(parent: &Panel) -> Self {
+        use super::setting_groups::{divider, entry};
+
+        let panel = Panel::builder(parent).build();
+        super::controls::paint_surface_with_border(panel, 16, || Some(theme::theme().divider));
+        let col = BoxSizer::builder(Orientation::Vertical).build();
+        let body = BoxSizer::builder(Orientation::Vertical).build();
+        col.add_sizer(
+            &body,
+            1,
+            SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right,
+            panel.from_dip(18),
+        );
+        let top = entry(&panel, &body, 46);
+        let current = super::squad_dialog::field_label(&panel, "当前扣费身份");
+        top.add(
+            &current,
+            0,
+            SizerFlag::AlignCenterVertical | SizerFlag::Right,
+            panel.from_dip(12),
+        );
+        let identity = StaticText::builder(&panel)
+            .with_style(StaticTextStyle::EllipsizeEnd | StaticTextStyle::AlignRight)
+            .build();
+        identity.set_font(&theme::font(theme::TextRole::Title));
+        identity.set_foreground_color(theme::theme().ink_primary);
+        identity.set_min_size(Size::new(0, -1));
+        top.add(&identity, 1, SizerFlag::AlignCenterVertical, 0);
+        divider(&panel, &body);
+        let condition = "组织额度不足时使用个人余额";
+        let row = entry(&panel, &body, 46);
+        let label = super::squad_dialog::field_label(&panel, condition);
+        row.add(&label, 1, SizerFlag::AlignCenterVertical, 0);
+        let note = super::squad_dialog::note(&panel, "立即保存");
+        row.add(
+            &note,
+            0,
+            SizerFlag::AlignCenterVertical | SizerFlag::Right,
+            panel.from_dip(9),
+        );
+        let fallback = Button::switch(&panel, condition, "", Size::new(46, 34));
+        fallback.enable(false);
+        fallback.set_tooltip("适用于当前账户，修改后立即保存，不受下方选中行影响");
+        row.add(&fallback, 0, SizerFlag::AlignCenterVertical, 0);
+        divider(&panel, &body);
+        let actions = entry(&panel, &body, 46);
+        let label = super::squad_dialog::field_label(&panel, "账户操作");
+        actions.add(&label, 1, SizerFlag::AlignCenterVertical, 0);
+        let order = Button::builder(&panel)
+            .with_label("资金顺序")
+            .with_kind(ButtonKind::Ghost)
+            .build();
+        let invoice = Button::builder(&panel)
+            .with_label("发票与文件")
+            .with_kind(ButtonKind::Ghost)
+            .build();
+        invoice.set_tooltip("选中扣费身份时查看对应组织与部门的发票，未选中时查看个人发票");
+        for b in [order, invoice] {
+            actions.add(
+                &b,
+                0,
+                SizerFlag::AlignCenterVertical | SizerFlag::Left,
+                panel.from_dip(6),
+            );
+        }
+        panel.set_sizer(col, false);
+        panel.hide();
+        Self {
+            panel,
+            identity,
+            order,
+            invoice,
+            fallback,
+            confirmed: Default::default(),
+            locked: Default::default(),
+        }
+    }
+    fn render(&self, state: &Value, data: &Value) {
+        self.locked.set(
+            data["control_mode"] == "admin_locked"
+                || state["organization"]["control_mode"] == "admin_locked",
+        );
+        let identity = data["memberships"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["is_active_billing"] == true)
+            .map(|row| {
+                ["business_unit_name", "department_name"]
+                    .iter()
+                    .filter_map(|name| row[*name].as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "未指定".into());
+        self.identity.set_label(&identity);
+        self.identity.set_tooltip(&identity);
+        let current = data["allow_personal_balance_fallback"]
+            .as_bool()
+            .or_else(|| state["organization"]["allow_personal_balance_fallback"].as_bool());
+        self.confirmed.set(current);
+        self.fallback.set_selected(current.unwrap_or(false));
+    }
+    pub fn locked(&self) -> bool {
+        self.locked.get()
+    }
+    pub fn can_switch(&self, row: &Value) -> bool {
+        !self.locked()
+            && row["is_active_billing"] != true
+            && row["id"].as_u64().is_some_and(|id| id > 0)
+    }
+    pub fn revert(&self) {
+        self.fallback
+            .set_selected(self.confirmed.get().unwrap_or(false));
+    }
+}
+
+// Keep captions and filters coupled to the displayed rows, not to an in-flight request.
+#[derive(Default)]
+struct DisplayedPage {
+    index: usize,
+    caption: String,
+    dates: Option<(String, String)>,
+    key_preview: bool,
+}
+
 #[derive(Clone)]
 pub(super) struct Workspace {
     pub page: Panel,
@@ -72,17 +217,23 @@ pub(super) struct Workspace {
     pub apply: Button,
     pub filters: Panel,
     pub filter_bar: filters::Filters,
-    pub fallback: CheckBox,
+    pub fallback: Button,
+    pub billing: Billing,
+    pub summary_action: Button,
     pub purchase: purchase::Purchase,
     dashboard: dashboard::Dashboard,
     summary: summary::Summary,
     toolbar: Panel,
+    identity_list: StaticText,
     footer: Panel,
     body: SimpleBook,
     key: Rc<RefCell<String>>,
     rows: Rc<RefCell<Vec<Value>>>,
     available: Rc<Cell<bool>>,
+    writing: Rc<Cell<bool>>,
     has_pending: Rc<Cell<bool>>,
+    account: Rc<RefCell<Option<(i64, String)>>>,
+    displayed: Rc<RefCell<DisplayedPage>>,
 }
 impl Workspace {
     pub fn on_select(&self, f: impl Fn(String) + 'static) {
@@ -118,11 +269,6 @@ impl Workspace {
             .with_size(Size::new(32, 32))
             .build();
         refresh.set_tooltip("重新读取当前页面");
-        let logout = Button::builder(&page)
-            .with_label("退出登录")
-            .with_kind(ButtonKind::Ghost)
-            .with_size(Size::new(104, 32))
-            .build();
         for b in [website, refresh] {
             header.add(&b, 0, SizerFlag::Left, page.from_dip(4));
         }
@@ -132,12 +278,27 @@ impl Workspace {
             SizerFlag::Expand | SizerFlag::Bottom,
             page.from_dip(12),
         );
-        logout.hide();
+        let billing = Billing::new(&page);
+        col.add(
+            &billing.panel,
+            0,
+            SizerFlag::Expand | SizerFlag::Bottom,
+            page.from_dip(12),
+        );
         let toolbar = Panel::builder(&page).build();
         toolbar.set_background_color(t.bg_app);
         let actions = WrapSizer::builder(Orientation::Horizontal)
             .with_flags(WrapSizerFlag::RemoveLeadingSpaces)
             .build();
+        let identity_list = super::squad_dialog::field_label(&toolbar, "身份列表");
+        identity_list.set_font(&theme::font(theme::TextRole::Title));
+        identity_list.hide();
+        actions.add(
+            &identity_list,
+            1,
+            SizerFlag::AlignCenterVertical | SizerFlag::Right | SizerFlag::Bottom,
+            page.from_dip(6),
+        );
         let primary = Button::builder(&toolbar)
             .with_label("新建密钥")
             .with_kind(ButtonKind::Primary)
@@ -170,16 +331,6 @@ impl Workspace {
                 page.from_dip(6),
             );
         }
-        let fallback = CheckBox::builder(&toolbar)
-            .with_label("允许个人余额兜底")
-            .build();
-        fallback.set_tooltip("开启后，组织额度不足时可使用个人余额；关闭后不使用个人余额兜底");
-        actions.add(
-            &fallback,
-            0,
-            SizerFlag::AlignCenterVertical | SizerFlag::All,
-            page.from_dip(8),
-        );
         toolbar.set_sizer(actions, false);
         col.add(
             &toolbar,
@@ -187,13 +338,8 @@ impl Workspace {
             SizerFlag::Expand | SizerFlag::Bottom,
             page.from_dip(8),
         );
-        let filter_bar = filters::Filters::new(&page);
-        let (filters, start, end, apply) = (
-            filter_bar.panel,
-            filter_bar.start,
-            filter_bar.end,
-            filter_bar.apply,
-        );
+        let filter_bar = filters::Filters::for_usage(&page);
+        let (filters, apply) = (filter_bar.panel, filter_bar.apply);
         filter_bar.mode(None, false);
         col.add(
             &filters,
@@ -223,12 +369,6 @@ impl Workspace {
         body.add_page(&table, "记录", false, None);
         body.change_selection(BodyPage::Summary as usize);
         col.add(&body, 1, SizerFlag::Expand, 0);
-        col.add(
-            &logout,
-            0,
-            SizerFlag::AlignRight | SizerFlag::Top,
-            page.from_dip(8),
-        );
         let footer = Panel::builder(&page).build();
         footer.set_background_color(t.bg_app);
         let bottom = BoxSizer::builder(Orientation::Horizontal).build();
@@ -271,7 +411,8 @@ impl Workspace {
             status,
             website,
             refresh,
-            logout,
+            logout: summary.logout,
+            summary_action: summary.action,
             primary,
             edit,
             remove,
@@ -279,22 +420,27 @@ impl Workspace {
             invoice,
             previous,
             next,
-            start,
-            end,
+            start: filter_bar.start,
+            end: filter_bar.end,
             apply,
             filters,
             filter_bar,
-            fallback,
+            fallback: billing.fallback,
+            billing,
             purchase,
             dashboard,
             summary,
             toolbar,
+            identity_list,
             footer,
             body,
             key: Default::default(),
             rows: Default::default(),
             available: Default::default(),
+            writing: Default::default(),
             has_pending: Default::default(),
+            account: Default::default(),
+            displayed: Default::default(),
         };
         let u = ui.clone();
         table.on_size(move |event| {
@@ -329,9 +475,38 @@ impl Workspace {
             .flatten()
     }
     fn enable_actions(&self) {
-        let ready = self.available.get();
-        let selected = self.selected().is_some();
+        let ready = self.available.get() && !self.writing.get();
+        let row = self.selected();
+        let selected = row.is_some();
         let key = self.key.borrow();
+        let editable = selected
+            && (key.as_str() != "keys"
+                || row
+                    .as_ref()
+                    .and_then(|r| r["id"].as_u64())
+                    .is_some_and(|id| id > 0));
+        let edit_key = key.as_str() == "keys" && editable;
+        self.edit.set_primary(ready && edit_key);
+        self.primary.set_primary(
+            ready
+                && match key.as_str() {
+                    "keys" => !edit_key,
+                    "organization" => row.as_ref().is_some_and(|r| self.billing.can_switch(r)),
+                    _ => true,
+                },
+        );
+        if key.as_str() == "keys" {
+            let has_rows = !self.rows.borrow().is_empty();
+            let visible = has_rows && selected;
+            let relayout = self.edit.is_shown() != visible;
+            self.edit.show(visible);
+            self.remove.show(visible);
+            self.extra.show(has_rows || self.has_pending.get());
+            if relayout {
+                self.toolbar.layout();
+                self.page.layout();
+            }
+        }
         self.primary.enable(
             ready
                 && (!matches!(
@@ -339,65 +514,57 @@ impl Workspace {
                     "organization" | "organization-admin" | "organization-usage"
                 ) || selected),
         );
-        self.edit
-            .enable(ready && (key.as_str() == "organization" || selected));
-        self.remove.enable(ready && selected);
-        self.fallback.enable(ready);
+        self.edit.enable(ready && editable);
+        self.remove.enable(ready && editable);
+        self.fallback
+            .enable(ready && self.billing.confirmed.get().is_some());
+        self.billing.order.enable(ready);
+        self.billing.invoice.enable(ready);
         self.extra
             .enable(ready && (key.as_str() != "keys" || selected || self.has_pending.get()));
-        self.invoice
-            .enable(ready && (key.as_str() == "organization" || selected));
+        self.invoice.enable(ready && selected);
+    }
+    pub fn set_writing(&self, writing: bool) {
+        self.writing.set(writing);
+        self.enable_actions();
     }
     pub fn clear(&self) {
+        self.available.set(false);
+        self.account.borrow_mut().take();
+        self.displayed.take();
         self.rows.borrow_mut().clear();
         self.table.delete_all_items();
         self.navigation.clear();
-        self.available.set(false);
-        self.dashboard
-            .render(&Value::Null, &Value::Null, Default::default());
+        self.dashboard.clear();
         self.purchase.clear();
         self.logout.hide();
-        self.fallback.hide();
+        self.billing.panel.hide();
+        self.refresh.show(true);
         self.summary
             .render("loading", &Value::Null, &Value::Null, Default::default());
         self.key.borrow_mut().clear();
         self.body.change_selection(BodyPage::Summary as usize);
     }
     pub fn loading(&self, key: &str, state: &Value) {
-        self.available.set(false);
-        self.enable_actions();
-        let menus = state["menus"].as_array().cloned().unwrap_or_default();
-        self.navigation.render(&menus, key);
-        let previous_body = self.body.selection();
-        if *self.key.borrow() != key {
-            self.key.replace(key.into());
-            self.table.hide();
-            self.purchase.panel.hide();
-            self.logout.hide();
-            self.dashboard.panel.hide();
-            self.summary.panel.show(true);
-            self.body.change_selection(BodyPage::Summary as usize);
-            self.summary
-                .render("loading", &Value::Null, &Value::Null, Default::default());
-            self.toolbar.hide();
-            self.filters.hide();
-            self.footer.hide();
-            self.heading.set_label(if key == "profile" {
-                "个人资料"
-            } else {
-                menus
-                    .iter()
-                    .find(|m| m["id"] == key)
-                    .and_then(|m| m["label"].as_str())
-                    .unwrap_or("我的账户")
-            });
-        }
-        self.page.layout();
-        super::motion::page_changed(self.body, previous_body);
+        self.show_page(key, state, &Value::Null, 0, true);
+    }
+    pub fn preview_account(&self, state: &Value, data: &Value) {
+        self.show_page("account", state, data, 0, true);
+    }
+    pub fn retained_usage_page(&self) -> Option<usize> {
+        let page = self.displayed.borrow();
+        let dates = page.dates.as_ref()?;
+        (self.table.is_shown() && *dates == self.filter_bar.applied_dates()).then_some(page.index)
     }
     pub fn error(&self, error: &str) {
         self.available.set(false);
         self.enable_actions();
+        if self.dashboard.panel.is_shown() {
+            self.dashboard.end_read();
+        } else if self.summary.panel.is_shown() && !self.logout.is_shown() {
+            self.summary
+                .render("error", &Value::Null, &Value::Null, Default::default());
+        }
         self.status.set_label(&friendly_error(error));
         self.status.set_foreground_color(theme::theme().error);
         self.status
@@ -417,9 +584,74 @@ impl Workspace {
         self.page.layout();
     }
     pub fn render(&self, key: &str, state: &Value, value: &Value, page_index: usize) {
+        self.show_page(key, state, value, page_index, false);
+    }
+    fn show_page(&self, key: &str, state: &Value, value: &Value, page_index: usize, reading: bool) {
+        let identity = state["user"]["id"]
+            .as_i64()
+            .zip(state["accountGeneration"].as_str().map(str::to_owned));
+        let same_account =
+            identity.is_some() && self.account.borrow().as_ref() == identity.as_ref();
+        let same_page = same_account && self.key.borrow().as_str() == key;
+        self.account.replace(identity);
+        let was_populated = same_page && self.table.is_shown() && !self.rows.borrow().is_empty();
+        let was_ready = self.available.replace(false);
+        let preview = key == "keys" && value["usagePending"] == true;
+        let menus = state["menus"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        self.navigation.render(menus, key);
+        self.logout.enable(!reading && !self.writing.get());
+        self.summary_action.enable(false);
+        if reading && self.purchase.panel.is_shown() {
+            self.purchase.set_ready(false);
+        }
+        if !same_page {
+            self.dashboard.clear();
+        }
+        // Keep the last confirmed page number with its rows while a refresh
+        // or a page change is still in flight. A new date range is a new list.
+        let keep_rows =
+            was_populated && (!data::date_filter(key) || self.retained_usage_page().is_some());
+        let same_list = keep_rows && self.displayed.borrow().index == page_index;
+        if preview && same_list && !self.displayed.borrow().key_preview {
+            // A refresh must not blank already visible usage counters.
+            self.displayed.borrow_mut().key_preview = true;
+            self.enable_actions();
+            return;
+        }
+        if reading
+            && (keep_rows
+                || same_page && was_ready && matches!(key, "profile" | "purchase" | "affiliate"))
+        {
+            let selected =
+                self.table
+                    .get_next_item(-1, ListNextItemFlag::All, ListItemState::Selected);
+            if selected >= 0 {
+                self.table.set_item_state(
+                    selected.into(),
+                    ListItemState::default(),
+                    ListItemState::Selected,
+                );
+            }
+            self.enable_actions();
+            let displayed = self.displayed.borrow();
+            self.status.set_label(&displayed.caption);
+            self.status
+                .set_foreground_color(theme::theme().ink_secondary);
+            self.footer.show(!displayed.caption.is_empty());
+            self.page.layout();
+            return;
+        }
+        let selected_key = if same_list && self.displayed.borrow().key_preview && !reading {
+            self.selected()
+                .and_then(|row| row["id"].as_u64())
+                .filter(|id| *id > 0)
+        } else {
+            None
+        };
         self.key.replace(key.into());
-        let menus = state["menus"].as_array().cloned().unwrap_or_default();
-        self.navigation.render(&menus, key);
         self.heading.set_label(if key == "profile" {
             "个人资料"
         } else {
@@ -432,7 +664,22 @@ impl Workspace {
         self.has_pending
             .set(state["pending"].as_array().is_some_and(|p| !p.is_empty()));
         let failed = value["loadError"].is_string();
-        self.available.set(!failed);
+        let org_list = matches!(key, "organization-admin" | "organization-usage");
+        let denied = org_list && organization_denied(state);
+        if org_list {
+            self.heading.set_label(if key == "organization-admin" {
+                "组织管理"
+            } else {
+                "组织用量"
+            });
+        }
+        let columns = data::columns(key);
+        let rows = if columns.is_empty() || failed || denied {
+            vec![]
+        } else {
+            data::rows(key, value)
+        };
+        let ready = !reading && !preview && !failed && !denied;
         let primary = match key {
             "keys" => Some("新建密钥"),
             "redeem" => Some("兑换"),
@@ -443,7 +690,8 @@ impl Workspace {
             key if key.starts_with("custom-") => Some("打开工具"),
             _ => None,
         };
-        self.primary.show(primary.is_some());
+        self.primary
+            .show(primary.is_some() && (!org_list || !rows.is_empty()));
         if let Some(label) = primary {
             self.primary.set_label(label);
             self.primary.set_icon(if key == "keys" {
@@ -452,39 +700,42 @@ impl Workspace {
                 Icon::None
             });
         }
-        self.edit
-            .show(matches!(key, "keys" | "orders" | "organization"));
+        self.edit.show(key == "orders");
         self.edit.set_label(match key {
             "orders" => "核对付款",
-            "organization" => "资金顺序",
             _ => "编辑",
         });
-        self.remove.show(matches!(key, "keys" | "orders"));
+        self.remove.show(key == "orders");
         self.remove.set_label(if key == "orders" {
             "取消订单"
         } else {
             "删除"
         });
         self.extra
-            .show(matches!(key, "keys" | "orders") || self.has_pending.get());
+            .show(key == "orders" || key == "keys" && !rows.is_empty() || self.has_pending.get());
         self.extra.set_label(if self.has_pending.get() {
             "待确认操作"
         } else {
             match key {
                 "keys" => "导入 Hub",
                 "orders" => "退款申请",
-                _ => "余额兜底",
+                _ => "",
             }
         });
         self.extra.set_kind(ButtonKind::Secondary);
-        self.invoice.show(matches!(key, "orders" | "organization"));
-        self.logout.show(key == "profile");
-        self.fallback.show(key == "organization");
-        self.fallback.set_value(
-            state["organization"]["allow_personal_balance_fallback"]
-                .as_bool()
-                .unwrap_or(false),
-        );
+        self.invoice.show(key == "orders");
+        self.identity_list
+            .show(key == "organization" && !failed && !rows.is_empty());
+        let show_billing = key == "organization" && !failed && !reading;
+        self.billing.panel.show(show_billing);
+        if key == "organization" {
+            self.heading.set_label("账户扣费");
+        }
+        if show_billing {
+            self.billing.render(state, value);
+        }
+        self.logout.hide();
+        self.summary_action.hide();
         self.toolbar.show(
             [
                 self.primary,
@@ -494,28 +745,25 @@ impl Workspace {
                 self.invoice,
             ]
             .iter()
-            .any(|b| b.is_shown())
-                || self.fallback.is_shown(),
+            .any(|b| b.is_shown()),
         );
         self.filter_bar.mode(None, data::date_filter(key));
         self.filter_bar.reflow(self.page.get_client_size().width);
-        let columns = data::columns(key);
-        let rows = if columns.is_empty() {
-            vec![]
-        } else {
-            data::rows(key, value)
-        };
         // SimpleBook may resize the list as soon as it becomes visible.
         self.table.freeze();
-        self.table.clear_all();
-        for (i, (_, label, _)) in columns.iter().enumerate() {
-            self.table
-                .insert_column(i as i64, label, ListColumnFormat::Left, 80);
+        if same_page && self.table.get_column_count() == columns.len() as i32 {
+            self.table.delete_all_items();
+        } else {
+            self.table.clear_all();
+            for (i, (_, label, _)) in columns.iter().enumerate() {
+                self.table
+                    .insert_column(i as i64, label, ListColumnFormat::Left, 80);
+            }
         }
+        let money = crate::desktop::squad_money::Money::state(state);
         for (i, row) in rows.iter().enumerate() {
             for (j, (field, _, _)) in columns.iter().enumerate() {
-                let text =
-                    data::cell_money(row, field, crate::desktop::squad_money::Money::state(state));
+                let text = data::cell_money(row, field, money);
                 if j == 0 {
                     self.table.insert_item(i as i64, &text, None);
                 } else {
@@ -528,68 +776,77 @@ impl Workspace {
                     .set_item_background_colour(i as i64, &theme::theme().table_row_alt);
             }
         }
-        self.rows.replace(rows.clone());
+        let row_count = rows.len();
+        let restore =
+            selected_key.and_then(|id| rows.iter().position(|r| r["id"].as_u64() == Some(id)));
+        self.rows.replace(rows);
+        if let Some(index) = restore {
+            self.table.set_item_state(
+                index as i64,
+                ListItemState::Selected,
+                ListItemState::Selected,
+            );
+        }
         self.table.thaw();
-        let table = !failed && !columns.is_empty() && !rows.is_empty();
+        let table = !failed && !denied && !columns.is_empty() && (reading || row_count > 0);
+        let account = !failed && key == "account";
+        let purchase = !failed && !reading && key == "purchase";
         self.table.show(table);
-        self.dashboard.panel.show(!failed && key == "account");
-        self.summary
-            .panel
-            .show(failed || key != "account" && key != "purchase" && !table);
-        self.purchase.panel.show(!failed && key == "purchase");
-        let previous_body = self.body.selection();
+        self.dashboard.panel.show(account);
+        self.summary.panel.show(!account && !purchase && !table);
+        self.purchase.panel.show(purchase);
         self.body.change_selection(
-            (if failed {
-                BodyPage::Summary
+            (if purchase {
+                BodyPage::Purchase
+            } else if account {
+                BodyPage::Dashboard
+            } else if table {
+                BodyPage::Table
             } else {
-                match key {
-                    "purchase" => BodyPage::Purchase,
-                    "account" => BodyPage::Dashboard,
-                    _ if table => BodyPage::Table,
-                    _ => BodyPage::Summary,
-                }
+                BodyPage::Summary
             }) as usize,
         );
-        if key == "purchase" && !failed {
+        if purchase {
             self.purchase.render(value, true);
         }
-        if key == "account" && !failed {
-            self.dashboard.render(
-                &state["user"],
-                value,
-                crate::desktop::squad_money::Money::state(state),
-            );
+        if account {
+            self.dashboard.render(state, value, reading);
         }
+        let centered_error = failed && (org_list || key == "usage");
+        self.refresh.show(!centered_error);
         if self.summary.panel.is_shown() {
-            self.summary.render(
-                if failed { "error" } else { key },
-                &state["user"],
-                value,
-                crate::desktop::squad_money::Money::state(state),
-            );
+            let summary_key = if reading {
+                "loading".into()
+            } else if centered_error {
+                format!("{key}-error")
+            } else if failed {
+                "error".into()
+            } else if denied {
+                format!("{key}-denied")
+            } else {
+                key.to_string()
+            };
+            self.summary
+                .render(&summary_key, &state["user"], value, money);
         }
         let total = value["total"]
             .as_u64()
             .or_else(|| value["pagination"]["total"].as_u64());
-        let pages = data::paginated(key)
+        let pages = !reading
+            && !centered_error
+            && data::paginated(key)
             && (page_index > 0
                 || total.is_some_and(|n| n > 50)
-                || total.is_none() && rows.len() == 50);
+                || total.is_none() && row_count == 50);
         self.previous.show(pages);
         self.next.show(pages);
         self.previous.enable(!failed && page_index > 0);
         self.next.enable(
             !failed
                 && (total.is_some_and(|n| n > ((page_index + 1) * 50) as u64)
-                    || total.is_none() && rows.len() == 50),
+                    || total.is_none() && row_count == 50),
         );
-        let notice = if let Some(e) = value["loadError"].as_str() {
-            friendly_error(e)
-        } else if state["organizationUnknown"] == true {
-            "组织权限未读取完成，可点击右上角刷新重试".into()
-        } else if let Some(error) = value["usageLoadError"].as_str() {
-            error.into()
-        } else if pages {
+        let page_label = if pages {
             format!(
                 "第 {} 页{}",
                 page_index + 1,
@@ -598,21 +855,44 @@ impl Workspace {
         } else {
             String::new()
         };
-        self.status.set_label(&notice);
-        self.status.set_foreground_color(if failed {
-            theme::theme().error
-        } else {
-            theme::theme().ink_secondary
+        self.displayed.replace(DisplayedPage {
+            index: page_index,
+            caption: page_label.clone(),
+            dates: (table && row_count > 0 && data::date_filter(key))
+                .then(|| self.filter_bar.applied_dates()),
+            key_preview: preview,
         });
+        let dashboard_error = value["dashboardError"].as_str();
+        let notice = if reading || centered_error {
+            String::new()
+        } else if let Some(e) = value["loadError"].as_str().or(dashboard_error) {
+            friendly_error(e)
+        } else if state["organizationUnknown"] == true {
+            "组织权限未读取完成，可点击右上角刷新重试".into()
+        } else if let Some(error) = value["usageLoadError"].as_str() {
+            error.into()
+        } else {
+            page_label
+        };
+        self.status.set_label(&notice);
+        self.status
+            .set_foreground_color(if failed || dashboard_error.is_some() {
+                theme::theme().error
+            } else {
+                theme::theme().ink_secondary
+            });
         self.status.wrap(
             (self.page.get_client_size().width - self.page.from_dip(if pages { 210 } else { 20 }))
                 .max(120),
         );
         self.footer.show(!notice.is_empty() || pages);
+        self.available.set(ready);
         self.enable_actions();
         self.page.layout();
         self.fit_columns();
-        super::motion::page_changed(self.body, previous_body);
+        if key == "keys" && was_populated && row_count == 0 && ready && self.page.is_shown() {
+            self.primary.set_focus();
+        }
     }
     fn fit_columns(&self) {
         let columns = data::columns(&self.key.borrow());
@@ -698,6 +978,134 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn account_actions_follow_rows_billing_scope_and_usage_results() {
+        use crate::gui::native_model_review::capture;
+        use serde_json::json;
+        wxdragon::app::render_offscreen(|| {
+            theme::init(theme::ThemeMode::Light);
+            let frame = Frame::builder().with_title("hidden account page states").build();
+            frame.set_font(&theme::font(theme::TextRole::Body));
+            let view = Workspace::new(&frame);
+            let layout = BoxSizer::builder(Orientation::Vertical).build();
+            layout.add(&view.page, 1, SizerFlag::Expand, 0);
+            frame.set_sizer(layout, false);
+            let state = json!({
+                "menus":[
+                    {"id":"account","label":"我的账户"},
+                    {"id":"profile","label":"个人资料"},
+                    {"id":"keys","label":"API 密钥"},
+                    {"id":"usage","label":"使用记录"},
+                    {"id":"organization","label":"组织与扣费"},
+                    {"id":"organization-admin","label":"组织管理"},
+                    {"id":"organization-usage","label":"组织用量"}
+                ],
+                "user":{"id":7,"username":"示例用户","email":"demo@example.invalid"},
+                "accountGeneration":"sample-a",
+                "organization":{"allow_personal_balance_fallback":true}
+            });
+            let empty = json!({"items":[]});
+            let records = json!({"items":[{"id":1,"name":"示例密钥","model":"示例模型"}]});
+            let failed = json!({"loadError":"暂时无法连接站点。"});
+            for width in [680, 760, 1024] {
+                frame.set_client_size(visual::dip_size(&frame, width, 660));
+                frame.layout();
+                view.render("keys", &state, &empty, 0);
+                assert!(view.primary.is_shown() && view.primary.is_enabled());
+                assert!(view.primary.is_primary() && !view.edit.is_primary());
+                assert!(!view.extra.is_shown() && !view.edit.is_shown() && !view.remove.is_shown());
+                let mut pending = state.clone();
+                pending["pending"] = json!([{"id":"synthetic"}]);
+                view.render("keys", &pending, &empty, 0);
+                assert!(view.extra.is_shown() && view.extra.is_enabled());
+                assert_eq!(view.extra.get_label(), "待确认操作");
+                view.render("keys", &state, &records, 0);
+                assert!(view.extra.is_shown() && !view.extra.is_enabled());
+                assert!(!view.edit.is_shown() && !view.remove.is_shown());
+                view.table.set_item_state(0, ListItemState::Selected, ListItemState::Selected);
+                assert!(view.edit.is_shown() && view.remove.is_shown() && view.extra.is_enabled());
+                assert!(!view.primary.is_primary() && view.edit.is_primary() && !view.extra.is_primary());
+                view.set_writing(true);
+                assert!(!view.primary.is_primary() && !view.edit.is_primary());
+                view.set_writing(false);
+                assert!(view.edit.is_primary());
+                view.render("keys", &state, &json!({"items":[{"id":0}]}), 0);
+                view.table.set_item_state(0, ListItemState::Selected, ListItemState::Selected);
+                assert!(view.primary.is_primary() && !view.edit.is_primary() && !view.edit.is_enabled());
+                view.render("keys", &state, &empty, 0);
+                assert!(!view.edit.is_shown() && !view.remove.is_shown());
+                view.render("usage", &state, &failed, 0);
+                assert_eq!(view.summary_action.get_label(), "重试");
+                assert!(view.summary_action.is_shown() && !view.refresh.is_shown() && !view.footer.is_shown());
+                capture(&view.page, &format!("account-usage-failed-{width}"));
+                view.render("usage", &state, &empty, 0);
+                assert_eq!(view.summary_action.get_label(), "调整日期");
+                view.render("usage", &state, &records, 2);
+                let dates = view.filter_bar.applied_dates();
+                view.filter_bar.custom_dates();
+                view.start.change_value("2024-02-29");
+                view.loading("usage", &state);
+                assert_eq!(view.retained_usage_page(), Some(2));
+                assert_eq!(view.status.get_label(), "第 3 页");
+                assert!(view.previous.is_enabled());
+                assert_eq!(view.filter_bar.applied_dates(), dates);
+                assert_eq!(view.table.get_item_count(), 1);
+                view.loading("organization", &state);
+                assert_eq!(view.retained_usage_page(), None);
+                view.render("organization", &state, &json!({"memberships":[
+                    {"id":1,"business_unit_name":"示例组","department_name":"产品","is_active_billing":true},
+                    {"id":2,"business_unit_name":"示例组","department_name":"设计"}
+                ]}), 0);
+                view.table.set_item_state(0, ListItemState::Selected, ListItemState::Selected);
+                assert!(!view.primary.is_primary());
+                view.table.set_item_state(1, ListItemState::Selected, ListItemState::Selected);
+                assert!(view.primary.is_primary());
+                assert_eq!(view.billing.identity.get_label(), "示例组 / 产品");
+                assert!(view.identity_list.is_shown() && view.fallback.selected());
+                assert_eq!(view.fallback.get_name(), "组织额度不足时使用个人余额");
+                assert!(view.fallback.get_position().x > view.billing.panel.get_client_size().width / 2);
+                assert_eq!(view.billing.order.get_position().y, view.billing.invoice.get_position().y);
+                view.fallback.set_selected(false);
+                view.set_writing(true);
+                assert!(!view.fallback.is_enabled());
+                view.billing.revert();
+                view.set_writing(false);
+                assert!(view.fallback.selected() && view.fallback.is_enabled());
+                capture(&view.page, &format!("account-billing-{width}"));
+                view.render("organization", &state, &json!({
+                    "control_mode":"admin_locked", "memberships":[{"id":2}]
+                }), 0);
+                view.table.set_item_state(0, ListItemState::Selected, ListItemState::Selected);
+                assert!(!view.primary.is_primary() && view.primary.is_enabled());
+                view.render("organization", &Value::Null, &json!({"memberships":[]}), 0);
+                assert!(!view.fallback.is_enabled() && !view.identity_list.is_shown());
+                for key in ["organization-admin", "organization-usage"] {
+                    view.render(key, &state, &empty, 0);
+                    assert_eq!(view.summary.review_key(), key);
+                    assert!(!view.primary.is_shown());
+                    let mut denied = state.clone();
+                    denied["organization"] = json!({"can_manage_organization":false,"can_manage_department":false});
+                    view.render(key, &denied, &empty, 0);
+                    assert_eq!(view.summary.review_key(), format!("{key}-denied"));
+                    view.render(key, &state, &failed, 0);
+                    assert_eq!(view.summary.review_key(), format!("{key}-error"));
+                    assert!(view.summary_action.is_shown() && !view.footer.is_shown());
+                    view.render(key, &state, &records, 0);
+                    assert!(view.primary.is_shown() && view.table.is_shown());
+                }
+                view.render("profile", &state, &Value::Null, 0);
+                assert!(view.logout.is_shown());
+                let logout_bottom = view.logout.get_position().y + view.logout.get_size().height;
+                assert!(logout_bottom <= view.summary.panel.from_dip(366));
+                assert!(logout_bottom <= view.summary.panel.get_client_size().height);
+                capture(&view.page, &format!("account-profile-{width}"));
+            }
+            assert!(!frame.is_shown());
+            frame.destroy();
+        }).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn hidden_usage_first_render_keeps_filters_compact_and_table_below_them() {
         wxdragon::app::render_offscreen(|| {
             theme::init(theme::ThemeMode::Light);
@@ -750,7 +1158,7 @@ mod tests {
             frame.set_client_size(visual::dip_size(&frame, 1000, 700));
             frame.layout();
 
-            let state = serde_json::json!({"menus":[
+            let state = serde_json::json!({"user":{"id":7},"accountGeneration":"sample-a","menus":[
                 {"id":"keys","label":"API 密钥"},
                 {"id":"usage","label":"使用记录"}
             ]});
@@ -758,16 +1166,28 @@ mod tests {
                 serde_json::json!({"items":[{"id":1,"name":"synthetic","model":"synthetic"}]});
 
             view.loading("keys", &state);
-            assert_eq!(view.table.get_column_count(), 0);
-            view.fit_columns();
+            assert_eq!(view.table.get_column_count(), 7);
+            assert!(view.table.is_shown() && !view.primary.is_enabled());
+            assert_eq!(view.table.get_item_count(), 0);
             view.render("keys", &state, &records, 0);
             assert_eq!(view.table.get_column_count(), 7);
             assert!(view.table.is_shown());
 
+            view.table
+                .set_item_state(0, ListItemState::Selected, ListItemState::Selected);
             view.loading("usage", &state);
+            assert!(view.filters.is_shown() && !view.edit.is_shown() && view.selected().is_none());
+            assert_eq!(view.table.get_column_count(), 5);
+            assert_eq!(view.table.get_item_count(), 0);
+            assert!(!view.summary.panel.is_shown());
             view.render("usage", &state, &records, 0);
             view.loading("keys", &state);
-            assert_eq!(view.table.get_column_count(), 5);
+            assert_eq!(view.table.get_column_count(), 7);
+            assert!(!view.filters.is_shown() && !view.footer.is_shown());
+            // A native resize can arrive between individual column insertions.
+            view.table.clear_all();
+            view.table
+                .insert_column(0, "密钥名称", ListColumnFormat::Left, 80);
             assert!(view.table.set_column_width(0, 37));
             view.fit_columns();
             assert_eq!(view.table.get_column_width(0), 37);
@@ -780,6 +1200,100 @@ mod tests {
             frame.destroy();
         })
         .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn account_preview_keeps_verified_values_and_keys_read_only() {
+        use crate::gui::native_model_review::capture;
+        use serde_json::json;
+        wxdragon::app::render_offscreen(|| {
+            theme::init(theme::ThemeMode::Light);
+            let frame = Frame::builder().with_title("hidden account preview").build();
+            frame.set_font(&theme::font(theme::TextRole::Body));
+            let view = Workspace::new(&frame);
+            let layout = BoxSizer::builder(Orientation::Vertical).build();
+            layout.add(&view.page, 1, SizerFlag::Expand, 0);
+            frame.set_sizer(layout, false);
+            frame.set_client_size(visual::dip_size(&frame, 980, 650));
+            frame.layout();
+            let mut state = json!({
+                "menus":[{"id":"account","label":"我的账户"},{"id":"keys","label":"API 密钥"},{"id":"usage","label":"使用记录"}],
+                "user":{"id":7,"balance":28.5},"accountGeneration":"sample-a","pending":[{"id":"sample"}]
+            });
+            let stats = json!({"stats":{"today_actual_cost":0.25,"today_requests":0,"active_api_keys":3}});
+            view.preview_account(&state, &json!({}));
+            assert!(view.dashboard.panel.is_shown() && view.refresh.is_shown());
+            assert!(!view.available.get() && !view.extra.is_enabled());
+            let (cards, note) = view.dashboard.review();
+            assert_eq!(cards, ["¥28.50", "—", "—", "—"]);
+            assert_eq!(note, "正在读取趋势…");
+            capture(&view.page, "account-preview-balance");
+            view.preview_account(&state, &stats);
+            assert_eq!(view.dashboard.review().0, ["¥28.50", "¥0.25", "0", "3"]);
+            view.preview_account(&state, &json!({"trend":{"trend":[]}}));
+            assert_eq!(view.dashboard.review().0[2], "0");
+            assert_eq!(view.dashboard.review().1, "暂无用量记录");
+            let mut complete = stats.clone();
+            complete["trend"] = json!({"trend":[]});
+            view.render("account", &state, &complete, 0);
+            view.loading("account", &state);
+            assert_eq!(view.dashboard.review().0, ["¥28.50", "¥0.25", "0", "3"]);
+            assert_eq!(view.dashboard.review().1, "暂无用量记录");
+            assert!(!view.extra.is_enabled());
+            let mut partial = stats;
+            partial["dashboardError"] = json!("暂时无法读取扣费趋势。");
+            view.render("account", &state, &partial, 0);
+            assert_eq!(view.dashboard.review().0[1], "¥0.25");
+            assert_eq!(view.dashboard.review().1, "—");
+            assert!(view.dashboard.panel.is_shown() && view.footer.is_shown());
+            assert_eq!(view.status.get_label(), "暂时无法读取扣费趋势。");
+            capture(&view.page, "account-preview-partial");
+            state["accountGeneration"] = json!("sample-b");
+            state["user"]["balance"] = Value::Null;
+            view.preview_account(&state, &json!({}));
+            assert_eq!(view.dashboard.review().0, ["—"; 4]);
+            assert!(!view.footer.is_shown());
+            view.error("示例错误");
+            assert_eq!(view.dashboard.review().1, "—");
+
+            state["pending"] = json!([]);
+            view.loading("keys", &state);
+            assert!(view.table.is_shown() && !view.footer.is_shown());
+            let preview = json!({"usagePending":true,"total":65,"items":[
+                {"id":4,"name":"示例密钥 A","status":"active"},
+                {"id":9,"name":"示例密钥 B","status":"active"}
+            ]});
+            view.render("keys", &state, &preview, 0);
+            view.table.set_item_state(1,ListItemState::Selected,ListItemState::Selected);
+            assert_eq!(view.table.get_item_text(1, 3), "—");
+            assert!(view.next.is_enabled() && !view.primary.is_enabled() && !view.extra.is_enabled());
+            assert!(!view.edit.is_enabled() && !view.remove.is_enabled());
+            capture(&view.page, "account-preview-keys");
+            let final_keys = json!({"total":65,"items":[
+                {"id":9,"name":"示例密钥 B","today_actual_cost":0.15},
+                {"id":4,"name":"示例密钥 A","today_actual_cost":0.25}
+            ]});
+            view.render("keys", &state, &final_keys, 0);
+            assert_eq!(view.selected().unwrap()["id"], 9);
+            assert_eq!(view.table.get_item_text(0, 3), "¥0.15");
+            assert!(view.edit.is_enabled() && view.edit.is_primary());
+            view.loading("keys", &state);
+            assert_eq!(view.table.get_item_count(), 2);
+            assert!(view.selected().is_none() && !view.primary.is_enabled());
+            assert_eq!(view.status.get_label(), "第 1 页 · 共 65 条");
+            view.render("keys", &state, &preview, 0);
+            assert_eq!(view.table.get_item_text(0, 3), "¥0.15");
+            view.table.set_item_state(1,ListItemState::Selected,ListItemState::Selected);
+            state["user"]["id"] = json!(8);
+            view.render("keys", &state, &final_keys, 0);
+            assert!(view.selected().is_none());
+            view.preview_account(&state, &json!({}));
+            assert_eq!(view.table.get_item_count(), 0);
+            assert!(!view.table.is_shown() && !view.footer.is_shown());
+            assert!(!frame.is_shown());
+            frame.destroy();
+        }).unwrap();
     }
 
     #[test]

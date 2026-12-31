@@ -467,20 +467,12 @@ pub fn inspect_codex_app_config(
     inspect_codex_app_config_for_mode(codex_home, backend_url, false)
 }
 
-pub(crate) fn model_controls_runtime_enabled(backend_url: &str) -> bool {
-    let config_path = default_codex_home().join("config.toml");
-    if !inspect_managed_ai_gateway_provider(&config_path, backend_url) {
-        return false;
-    }
-    let Ok(doc) = parse_existing_config_toml(&config_path) else {
-        return false;
-    };
-    doc.get("model_provider").and_then(toml_edit::Item::as_str) == Some(AI_GATEWAY_PROVIDER_NAME)
-        && doc
-            .get("features")
-            .and_then(|features| features.get("fast_mode"))
-            .and_then(toml_edit::Item::as_bool)
-            == Some(true)
+pub(crate) struct LaunchSettings {
+    pub managed_gateway: bool,
+    pub model_controls_enabled: bool,
+    pub mode_changed: bool,
+    pub persistent_configured: Option<bool>,
+    pub persistent_migrated: bool,
 }
 
 pub fn prepare_codex_app_config_recovery_snapshot(
@@ -503,19 +495,52 @@ pub fn prepare_codex_app_config_recovery_snapshot(
     Ok(Some(backup))
 }
 
-pub(crate) fn prepare_codex_app_conversation_mode(
+#[cfg(test)]
+fn prepare_codex_app_conversation_mode(
     codex_home: Option<PathBuf>,
     app_running: bool,
 ) -> Result<bool> {
+    let settings = prepare_codex_app_launch_settings(
+        codex_home,
+        app_running,
+        "http://127.0.0.1:3847/backend-api",
+    )?;
+    Ok(settings.mode_changed || settings.persistent_migrated)
+}
+
+pub(crate) fn prepare_codex_app_launch_settings(
+    codex_home: Option<PathBuf>,
+    app_running: bool,
+    backend_url: &str,
+) -> Result<LaunchSettings> {
     let _access = crate::codex_access::operation()?;
     let codex_home = codex_home.unwrap_or_else(default_codex_home);
     let config_path = codex_home.join("config.toml");
     let mut doc = history_location::open_or_initialize(&config_path)?;
     let upgrade = legacy_reasoning_defaults(&codex_home, &doc)?;
-    if desktop_conversation_mode(&doc)?.as_deref() == Some(DESKTOP_COMMANDS_MODE)
-        && upgrade.is_none()
-    {
-        return Ok(false);
+    // Derive both opt-ins from the same configuration being prepared. The
+    // browser follows the managed provider, independently of the Fast setting.
+    let managed_gateway = doc.get("model_provider").and_then(toml_edit::Item::as_str)
+        == Some(AI_GATEWAY_PROVIDER_NAME)
+        && managed_provider_names_in_config(&doc, backend_url, false)
+            .contains(AI_GATEWAY_PROVIDER_NAME);
+    let settings = LaunchSettings {
+        managed_gateway,
+        model_controls_enabled: managed_gateway
+            && doc
+                .get("features")
+                .and_then(|features| features.get("fast_mode"))
+                .and_then(toml_edit::Item::as_bool)
+                == Some(true),
+        mode_changed: desktop_conversation_mode(&doc)?.as_deref() != Some(DESKTOP_COMMANDS_MODE),
+        persistent_configured: desktop_reasoning_efforts(&doc)
+            .ok()
+            .flatten()
+            .map(|efforts| upgrade.is_some() || efforts.iter().any(|v| v == "persistent")),
+        persistent_migrated: upgrade.is_some(),
+    };
+    if !settings.mode_changed && !settings.persistent_migrated {
+        return Ok(settings);
     }
     // An existing process has already cached its mode. A disk-only change must
     // not be reported as an effective repair of that running client.
@@ -546,7 +571,7 @@ pub(crate) fn prepare_codex_app_conversation_mode(
     set_managed_commands_mode(&codex_home, &mut doc)?;
     let raw = normalize_config_toml_order(&doc.to_string());
     write_file_atomically(&config_path, raw.as_bytes())?;
-    Ok(true)
+    Ok(settings)
 }
 
 pub fn inspect_codex_app_config_for_mode(
@@ -700,7 +725,9 @@ fn enable_remote_control_switch_in_home(
     }
 }
 
-fn inspect_remote_control_switch_in_home(codex_home: &Path) -> CodexAppRemoteControlSwitchStatus {
+pub(crate) fn inspect_remote_control_switch_in_home(
+    codex_home: &Path,
+) -> CodexAppRemoteControlSwitchStatus {
     if cfg!(target_os = "linux") {
         return CodexAppRemoteControlSwitchStatus {
             supported: false,
@@ -4297,6 +4324,32 @@ mod tests {
     }
 
     #[test]
+    fn enhanced_launch_browser_requires_this_gateway_but_not_fast_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let path = home.join("config.toml");
+        let options = test_configure_options(home.clone());
+        configure_codex_app(options.clone()).unwrap();
+        let inspect = |backend| {
+            prepare_codex_app_launch_settings(Some(home.clone()), false, backend).unwrap()
+        };
+        let mut doc = parse_existing_config_toml(&path).unwrap();
+        doc["features"]["fast_mode"] = toml_edit::value(false);
+        std::fs::write(&path, doc.to_string()).unwrap();
+        let current = inspect(&options.backend_url);
+        assert!(current.managed_gateway);
+        assert!(!current.model_controls_enabled);
+        assert!(!current.mode_changed && !current.persistent_migrated);
+        assert_eq!(current.persistent_configured, Some(true));
+        assert!(!inspect("http://127.0.0.1:9999/backend-api").managed_gateway);
+        doc["features"]["fast_mode"] = toml_edit::value(true);
+        doc["model_provider"] = toml_edit::value("other");
+        std::fs::write(&path, doc.to_string()).unwrap();
+        let other = inspect(&options.backend_url);
+        assert!(!other.managed_gateway && !other.model_controls_enabled);
+    }
+
+    #[test]
     fn persistent_upgrade_migrates_only_original_hub_defaults_once() {
         for via_launch in [true, false] {
             let dir = tempfile::tempdir().unwrap();
@@ -4343,7 +4396,11 @@ mod tests {
                 assert!(prepare_codex_app_conversation_mode(Some(home.clone()), true).is_err());
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), doc.to_string());
                 assert!(cache.exists());
-                assert!(prepare_codex_app_conversation_mode(Some(home.clone()), false).unwrap());
+                let settings =
+                    prepare_codex_app_launch_settings(Some(home.clone()), false, backend).unwrap();
+                assert!(!settings.mode_changed);
+                assert!(settings.persistent_migrated);
+                assert_eq!(settings.persistent_configured, Some(true));
             } else {
                 configure_codex_app(options.clone()).unwrap();
             }

@@ -303,12 +303,99 @@ impl Detail {
         }
     }
     pub fn render(&self, title: &str, data: &Value, money: Money) {
+        self.render_sections(title, groups(data, money), None);
+    }
+    pub fn render_usage(&self, data: &Value, money: Money) {
+        // Move only the three totals to the summary. Additional returned fields
+        // (including a second cost basis) still use the existing detail groups.
+        let mut rest = data.clone();
+        let totals = if rest["summary"].is_object() {
+            &mut rest["summary"]
+        } else {
+            &mut rest
+        };
+        let cost = if totals["total_actual_cost"].is_number() {
+            "total_actual_cost"
+        } else {
+            "total_cost"
+        };
+        let values = [cost, "total_requests", "total_tokens"].map(|key| {
+            let value = totals.get_mut(key).map(Value::take).unwrap_or_default();
+            formatted(key, &value, money)
+        });
+        self.render_sections("用量汇总", groups(&rest, money), Some(values));
+    }
+    fn render_sections(&self, title: &str, mut sections: Vec<Group>, totals: Option<[String; 3]>) {
         self.panel.freeze();
         for p in self.children.borrow_mut().drain(..) {
             p.destroy();
         }
-        let mut sections = groups(data, money);
-        if sections.is_empty() {
+        if let Some(values) = totals {
+            let panel = self.panel;
+            let host = Panel::builder(&panel).build();
+            host.set_background_color(theme::theme().bg_app);
+            let gap = host.from_dip(10);
+            let mut width = host.from_dip(182);
+            let mut height = 0;
+            let grid = GridSizer::builder(0, 1)
+                .with_hgap(gap)
+                .with_vgap(gap)
+                .build();
+            for (title, text) in ["累计扣费", "累计请求", "累计用量"].into_iter().zip(values)
+            {
+                let card = Panel::builder(&host).build();
+                super::super::controls::paint_surface(card, theme::SURFACE_RADIUS);
+                let col = BoxSizer::builder(Orientation::Vertical).build();
+                let label = super::super::squad_dialog::note(&card, title);
+                let value = super::super::squad_dialog::field_label(&card, &text);
+                value.set_font(&theme::font(theme::TextRole::Metric));
+                value.set_name(title);
+                value.set_tooltip(&text);
+                let pad = card.from_dip(16);
+                width = width.max(value.get_best_size().width + 2 * pad);
+                col.add(
+                    &label,
+                    0,
+                    SizerFlag::Top | SizerFlag::Left | SizerFlag::Right,
+                    pad,
+                );
+                col.add_spacer(card.from_dip(6));
+                col.add(
+                    &value,
+                    0,
+                    SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
+                    pad,
+                );
+                card.set_sizer(col, false);
+                height = height.max(card.get_best_size().height);
+                grid.add(&card, 0, SizerFlag::Expand, 0);
+            }
+            host.set_sizer(grid, false);
+            let columns = move |available: i32| ((available + gap) / (width + gap)).clamp(1, 3);
+            let resize = move |cols: i32| {
+                let rows = (cols + 2) / cols;
+                grid.set_cols(cols);
+                host.set_min_size(Size::new(0, rows * height + (rows - 1) * gap));
+            };
+            resize(columns(panel.get_client_size().width));
+            host.on_size(move |event| {
+                let cols = columns(host.get_client_size().width);
+                if cols != grid.get_cols() {
+                    resize(cols);
+                    host.layout();
+                    panel.layout();
+                    panel.fit_inside();
+                }
+                event.skip(true);
+            });
+            self.body.add(
+                &host,
+                0,
+                SizerFlag::Expand | SizerFlag::Bottom,
+                panel.from_dip(12),
+            );
+            self.children.borrow_mut().push(host);
+        } else if sections.is_empty() {
             sections.push(Group {
                 title: title.into(),
                 fields: vec![(

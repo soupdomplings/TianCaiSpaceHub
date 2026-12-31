@@ -212,10 +212,9 @@ fn with_checkout(frame: &Frame, api: ApiClient, base: Value, checkout: Value) {
                         )
                     })
                     .unwrap_or_default();
-                let validation = crate::desktop::squad_quote::validate_method(limit, &q)
-                    .err()
-                    .map(|e| format!("\n{e}"))
-                    .unwrap_or_default();
+                let valid = crate::desktop::squad_quote::validate_method(limit, &q);
+                save.set_primary(valid.is_ok());
+                let validation = valid.err().map(|e| format!("\n{e}")).unwrap_or_default();
                 format!(
                     "{}手续费 {}{}",
                     credit,
@@ -225,6 +224,7 @@ fn with_checkout(frame: &Frame, api: ApiClient, base: Value, checkout: Value) {
             }
             Err(error) => {
                 total.set_label("—");
+                save.set_primary(false);
                 error.to_string()
             }
         };
@@ -322,14 +322,37 @@ pub(super) fn continue_order(frame: &Frame, api: ApiClient, order: &Value) {
         },
     );
 }
-fn continue_recovered_order(frame: &Frame, api: ApiClient, merged: Value) {
-    let chrome = SquadDialog::new(
-        frame,
-        "完成已有订单",
-        "继续付款后核对订单状态。",
-        Size::new(640, 720),
-    );
+struct ExistingOrder {
+    chrome: SquadDialog,
+    open: Button,
+    verify: Button,
+    state: StaticText,
+    resumable: bool,
+}
+
+fn existing_order_state(order: &Value, resumable: bool) -> &'static str {
+    match (resumable, order["status"].as_str()) {
+        (false, Some("PENDING")) => "等待付款 · 此订单暂不能继续付款，可核对当前状态。",
+        (false, None) => "此订单暂不能继续付款，可核对当前状态。",
+        _ => verification_status(order),
+    }
+}
+
+fn build_existing_order(frame: &Frame, merged: &Value) -> ExistingOrder {
+    let qr = merged["qr_code"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .and_then(super::super::onboarding::qr_bitmap);
+    let resumable = ["pay_url", "qr_code", "client_secret", "resume_token"]
+        .iter()
+        .any(|k| merged[*k].as_str().is_some_and(|v| !v.is_empty()));
+    // The bitmap has square physical pixels; the dialog's preferred size is DIP.
+    let qr_height = qr.as_ref().map_or(0, |(_, pixels)| {
+        88 + (f64::from(*pixels) / super::super::visual::scale(frame)).ceil() as i32
+    });
+    let chrome = SquadDialog::new(frame, "完成已有订单", "", Size::new(640, 354 + qr_height));
     let dialog = chrome.dialog;
+    chrome.status.hide();
     let (card, fields) = chrome.section("订单金额");
     let total = StaticText::builder(&card)
         .with_label(&crate::desktop::squad_money::Money::default().currency(
@@ -342,6 +365,7 @@ fn continue_recovered_order(frame: &Frame, api: ApiClient, merged: Value) {
     fields.add(&total, 0, SizerFlag::Expand, 0);
     let order_number = format!("订单号 {}", merged["out_trade_no"].as_str().unwrap_or("—"));
     let number = squad_dialog::note(&card, &order_number);
+    number.set_name("订单号");
     number.set_min_size(Size::new(0, -1));
     fields.add(
         &number,
@@ -349,22 +373,30 @@ fn continue_recovered_order(frame: &Frame, api: ApiClient, merged: Value) {
         SizerFlag::Expand | SizerFlag::Top,
         card.from_dip(8),
     );
+    let state = squad_dialog::field_label(&card, existing_order_state(merged, resumable));
+    state.set_min_size(Size::new(0, -1));
+    fields.add(
+        &state,
+        0,
+        SizerFlag::Expand | SizerFlag::Top,
+        card.from_dip(10),
+    );
     card.on_size(move |event| {
+        let width = (card.get_client_size().width - card.from_dip(32)).max(1);
         number.set_label(&order_number);
-        number.wrap((card.get_client_size().width - card.from_dip(32)).max(1));
+        number.wrap(width);
+        state.set_label(&state.get_label().replace('\n', ""));
+        state.wrap(width);
         event.skip(true);
     });
-    if let Some(code) = merged["qr_code"].as_str().filter(|v| !v.is_empty()) {
-        if let Some((bitmap, _)) = super::super::onboarding::qr_bitmap(code) {
-            let (card, fields) = chrome.section("扫码付款");
-            let qr = StaticBitmap::builder(&card)
-                .with_bitmap(Some(bitmap))
-                .build();
-            fields.add(&qr, 0, SizerFlag::AlignCentre, 0);
-        }
+    if let Some((bitmap, _)) = qr {
+        let (card, fields) = chrome.section("扫码付款");
+        let image = StaticBitmap::builder(&card)
+            .with_bitmap(Some(bitmap))
+            .build();
+        image.set_name("付款二维码");
+        fields.add(&image, 0, SizerFlag::AlignCentre, 0);
     }
-    let status = chrome.status;
-    status.set_label(verification_status(&merged));
     let back = Button::builder(&dialog)
         .with_label("返回")
         .with_kind(ButtonKind::Ghost)
@@ -374,36 +406,51 @@ fn continue_recovered_order(frame: &Frame, api: ApiClient, merged: Value) {
         .with_label("继续付款")
         .with_kind(ButtonKind::Secondary)
         .build();
-    let verify = Button::builder(&dialog)
-        .with_label("核对付款")
-        .with_kind(ButtonKind::Primary)
-        .build();
+    let has_number = merged["out_trade_no"]
+        .as_str()
+        .is_some_and(|n| !n.trim().is_empty());
+    let verify = Button::builder(&dialog).with_label("核对付款").build();
+    verify.set_primary(needs_verification(has_number, merged));
     for button in [back, open] {
         chrome
             .actions
             .add(&button, 0, SizerFlag::Right, dialog.from_dip(8));
     }
     chrome.actions.add(&verify, 0, SizerFlag::default(), 0);
-    let resumable = ["pay_url", "qr_code", "client_secret", "resume_token"]
-        .iter()
-        .any(|k| merged[*k].as_str().is_some_and(|v| !v.is_empty()));
-    open.enable(resumable && merged["status"].as_str().is_none_or(|s| s == "PENDING"));
-    if !resumable {
-        status.set_label("此订单暂不能继续付款，可核对当前状态。");
+    let pending = merged["status"].as_str().is_none_or(|s| s == "PENDING");
+    open.enable(resumable && pending);
+    ExistingOrder {
+        chrome,
+        open,
+        verify,
+        state,
+        resumable,
     }
+}
+
+fn continue_recovered_order(frame: &Frame, api: ApiClient, merged: Value) {
+    let ExistingOrder {
+        chrome,
+        open,
+        verify,
+        state,
+        resumable,
+    } = build_existing_order(frame, &merged);
+    let dialog = chrome.dialog;
+    let number = merged["out_trade_no"].as_str().unwrap_or("").to_string();
+    let has_number = !number.trim().is_empty();
     let (a, o, f) = (api.clone(), merged.clone(), *frame);
     open.on_click(move |_| {
         let raw = payment_target(&o);
         official_window(&f, a.clone(), "继续已有订单", &raw, Some(&o));
     });
-    let number = merged["out_trade_no"].as_str().unwrap_or("").to_string();
     let verify_job = dialog_job::bind_open(
         dialog,
         verify,
-        status,
+        chrome.status,
         api.clone(),
         move || {
-            if number.is_empty() {
+            if !has_number {
                 return Err("请重新读取订单，核对对应订单号".into());
             }
             Ok((
@@ -412,8 +459,9 @@ fn continue_recovered_order(frame: &Frame, api: ApiClient, merged: Value) {
             ))
         },
         move |result| {
-            status.set_label(verification_status(&result));
-            status.wrap((dialog.get_client_size().width - dialog.from_dip(32)).max(120));
+            state.set_label(existing_order_state(&result, resumable));
+            verify.set_primary(needs_verification(has_number, &result));
+            state.wrap(state.get_client_size().width.max(dialog.from_dip(150)));
             open.enable(resumable && result["status"].as_str() == Some("PENDING"));
             dialog.layout();
         },
@@ -422,6 +470,14 @@ fn continue_recovered_order(frame: &Frame, api: ApiClient, merged: Value) {
     chrome.show_modal();
     drop(verify_job);
     dialog.destroy();
+}
+
+fn needs_verification(has_number: bool, order: &Value) -> bool {
+    has_number
+        && !matches!(
+            order["status"].as_str(),
+            Some("COMPLETED" | "EXPIRED" | "CANCELLED")
+        )
 }
 
 pub(super) fn verification_status(result: &Value) -> &'static str {
@@ -622,6 +678,75 @@ fn payment_target(order: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "isolated hidden native order dialog; run with --test-threads=1"]
+    fn existing_order_keeps_status_near_amount_and_reserves_space_for_qr() {
+        use crate::gui::{native_model_review::capture, visual};
+        wxdragon::app::render_offscreen(|| {
+            theme::init(theme::ThemeMode::Light);
+            let frame = Frame::builder()
+                .with_title("hidden synthetic order")
+                .build();
+            frame.set_client_size(visual::dip_size(&frame, 960, 800));
+            let mut compact_height = 0;
+            for (name, status, qr) in [
+                ("sq-order", "PENDING", ""),
+                ("sq-order-processing", "RECHARGING", ""),
+                ("sq-order-complete", "COMPLETED", ""),
+                ("sq-order-qr", "PENDING", "EXAMPLE-QR"),
+            ] {
+                let order = json!({"out_trade_no":"EXAMPLE-1234","status":status,
+                    "pay_amount":12,"currency":"CNY","qr_code":qr});
+                let view = build_existing_order(&frame, &order);
+                let dialog = view.chrome.dialog;
+                view.chrome.finish();
+                let number = dialog.find_window_by_name("订单号").unwrap();
+                let gap = view.state.get_position().y
+                    - number.get_position().y
+                    - number.get_size().height;
+                assert!((0..=dialog.from_dip(16)).contains(&gap));
+                assert_eq!(view.open.is_enabled(), !qr.is_empty());
+                assert_eq!(view.verify.is_primary(), status != "COMPLETED");
+                if qr.is_empty() {
+                    compact_height = dialog.get_size().height;
+                    assert!(compact_height <= dialog.from_dip(380));
+                    if status == "PENDING" {
+                        assert!(view.state.get_label().contains("暂不能继续付款"));
+                    } else {
+                        assert_eq!(view.state.get_label(), verification_status(&order));
+                    }
+                } else {
+                    let image = dialog.find_window_by_name("付款二维码").unwrap();
+                    assert!(dialog.get_size().height > compact_height);
+                    assert!(
+                        image.get_size().width > 0
+                            && image.get_size().width == image.get_size().height
+                    );
+                }
+                assert!(
+                    view.verify.get_position().y + view.verify.get_size().height
+                        <= dialog.get_client_size().height
+                );
+                capture(&dialog, name);
+                dialog_job::finish_dialog(dialog);
+                dialog.destroy();
+            }
+            frame.destroy();
+        })
+        .unwrap();
+    }
+    #[test]
+    fn payment_verification_follows_settlement_not_just_payment() {
+        for status in ["PENDING", "PAID", "RECHARGING"] {
+            let order = json!({"status":status});
+            assert!(needs_verification(true, &order));
+            assert!(!needs_verification(false, &order));
+        }
+        for status in ["COMPLETED", "EXPIRED", "CANCELLED"] {
+            assert!(!needs_verification(true, &json!({"status":status})));
+        }
+    }
     #[test]
     fn payment_redirects_require_exact_https_origin() {
         assert!(payment_navigation(

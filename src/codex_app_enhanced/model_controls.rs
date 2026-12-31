@@ -423,8 +423,13 @@ impl Interceptor {
                     "goal",
                     "pluginUi",
                     "browserUi",
+                    "featureReport",
+                    "pageReport",
                     "computerUi",
                     "locale",
+                    "predictionComposer",
+                    "predictionHint",
+                    "predictionSetting",
                 ]
                 .iter()
                 .any(|key| value[*key].as_bool() == Some(true));
@@ -452,9 +457,10 @@ impl Interceptor {
                     // Run the pure optional adapter inside the attached renderer;
                     // no installed Node/Python dependency and no persistent patch.
                     let expression = format!(
-                        "((source)=>{{const controls=({})(source);const history=({})(controls.source);return {{...controls,...history}};}})({})",
+                        "((source)=>{{const controls=({})(source,{{predictions:!!globalThis.__CODEXHUB_ENHANCED_MODE__?.predictions}});const history=({})(controls.source);try{{({})(source,controls,history)}}catch{{}}return {{...controls,...history}};}})({})",
                         include_str!("../../assets/codex-repair/renderer-adapter.js"),
                         include_str!("../../assets/codex-repair/history-adapter.js"),
+                        include_str!("../../assets/codex-repair/renderer-observe.js"),
                         serde_json::to_string(&adapted.source)?
                     );
                     let id = send_cdp_request(

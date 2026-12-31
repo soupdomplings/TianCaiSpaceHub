@@ -318,14 +318,14 @@ pub(super) fn show_wechat_onboard_dialog(parent: &Frame, text: GuiText, api: Api
     if let Some((bitmap, qr_size)) = qr_bitmap(&start.qrcode_url) {
         let qr_panel = Panel::builder(&panel).build();
         qr_panel.set_background_color(theme::theme().bg_card);
-        qr_panel.set_min_size(Size::new(500, 500));
+        qr_panel.set_min_size(Size::new(300, 300));
 
         let qr = StaticBitmap::builder(&qr_panel)
             .with_bitmap(Some(bitmap))
             .with_scale_mode(Some(ScaleMode::AspectFit))
             .with_size(Size::new(qr_size.max(500), qr_size.max(500)))
             .build();
-        qr.set_min_size(Size::new(500, 500));
+        qr.set_min_size(Size::new(300, 300));
 
         let qr_sizer = BoxSizer::builder(Orientation::Vertical).build();
         qr_sizer.add(&qr, 1, SizerFlag::Expand | SizerFlag::All, 0);
@@ -376,11 +376,22 @@ pub(super) fn show_wechat_onboard_dialog(parent: &Frame, text: GuiText, api: Api
         .with_label(&text.wechat_expire_notice(start.expires_in))
         .build();
     info.set_foreground_color(theme::theme().ink_secondary);
-    info.wrap(600);
+    info.wrap(500);
     sizer.add(
         &info,
         0,
         SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
+        18,
+    );
+    let tip = StaticText::builder(&panel)
+        .with_label(text.wechat_context_token_warning())
+        .build();
+    tip.set_foreground_color(theme::theme().ink_secondary);
+    tip.wrap(500);
+    sizer.add(
+        &tip,
+        0,
+        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
         18,
     );
 

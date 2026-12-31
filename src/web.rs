@@ -203,6 +203,10 @@ pub fn router(state: SharedState) -> Router {
             get(codex_app::codex_app_enhanced_preflight),
         )
         .route(
+            "/api/codex-app/enhanced-launch/recheck",
+            post(codex_app::recheck_enhanced_launch),
+        )
+        .route(
             "/api/codex-app/sessions",
             get(codex_app::codex_app_sessions),
         )
@@ -475,8 +479,13 @@ async fn save_config(
         );
     }
     let limit_changed = current.log_policy() != config.log_policy();
+    let predictions_changed = current.ai_gateway.enabled != config.ai_gateway.enabled
+        || current.ai_gateway.codex_predictions != config.ai_gateway.codex_predictions;
     *current = config;
     drop(current);
+    if predictions_changed {
+        crate::codex_app_enhanced::prediction_settings_changed();
+    }
     if limit_changed {
         state.log_retention.changed.notify_one();
     }

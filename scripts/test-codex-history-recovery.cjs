@@ -15,7 +15,7 @@ function setup(options = {}) {
   let now = 0, id = 0, valid = true, activityRoute = '/thread/a', listener, unsubscribed = 0;
   const timers = new Map();
   const context = vm.createContext({
-    __CODEXHUB_ENHANCED_MODE__: { historyRecoveryEnabled: options.enabled !== false, modelControlsEnabled: false },
+    __CODEXHUB_ENHANCED_MODE__: { activity: {}, historyRecoveryEnabled: options.enabled !== false, modelControlsEnabled: false },
     location: { href: 'app://-/thread/a' },
     Date: { now: () => now },
     setInterval(fn, ms) { timers.set(++id, { fn, ms, at: now + ms }); return id; },
@@ -58,6 +58,7 @@ test('delayed configuration automatically resumes the same preparation with orig
   ready = true; t.signal(); await flush();
   assert.equal(await promise, success); assert.equal(calls, 2);
   assert.equal(t.api.stats.recovered, 1); assert.equal(t.api.stats.waiting, 0);
+  assert.equal(t.context.__CODEXHUB_ENHANCED_MODE__.activity.historyConfigRecovered, true);
   assert.equal(t.unsubscribed(), 1); assert.equal(t.timers.size, 0);
 });
 
@@ -216,4 +217,284 @@ test('unknown, ambiguous or mismatched source layouts are preserved; adaptation 
 test('runtime installation is idempotent and keeps active waits across reinjection', () => {
   const t = setup(), previous = t.api; vm.runInContext(runtimeSource, t.context);
   assert.equal(t.context.__CODEXHUB_HISTORY_RECOVERY__, previous);
+});
+
+// Numeric chunks: an open request is dispatched by the resume coordinator.
+// Deliberately use different symbols from the minified client.
+const coordinatedFixture = [
+  'function open(args,kind){let detached;',
+  'return this.resumeCoordinator.run(args.conversationId,kind,()=>{if(this.assertHistoryAccess(args.threadAccess),"open"!==kind&&this.getConversation(args.conversationId)?.providerBlock!=null)return blocked()},()=>{',
+  'let product=this.product;return attempt=>(async function({manager:m,hostMode:h,threadRecognition:r,workspace:w,params:q,product:p,historyPolicy:y,source:s,onRecoveryDetached:d,onInitialTitleRequested:title,canAcquireOwnership:own,isCurrentResumeAttempt:live,setHydrationCleanup:clean,schedule:plan}){',
+  'if(!live())return{status:"not-ready",reason:"canceled"};',
+  'let saved=q,mode=false,permissions=q.permissions,roots=q.workspaceRoots,options=q.options,trace=q.trace,tier=q.tier;',
+  'let prepared=await p.prepare({initialConversation:saved,conversation:saved,thread:saved,params:{...q,preserveServerConfiguration:mode},permissions:permissions,serviceTier:tier??null,workspaceRoots:roots,requestOptions:options,markPreparation:trace?.markPreparation});',
+  'if(!live())return{status:"not-ready",reason:"canceled"};if("status"in prepared||!own())return prepared;',
+  'return m.publish(prepared,s)',
+  '})({manager:this,hostMode:this.runtime.threadMode(this.hostId),threadRecognition:this.threadRecognition,workspace:this.projectlessConversations,params:args,product:product,historyPolicy:this.history,source:kind,onRecoveryDetached:v=>{detached=v},onInitialTitleRequested:v=>this.events.emitInitialTitleRequested(v),schedule:this.scheduler.schedule,canAcquireOwnership:active,...attempt})})}',
+].join('');
+
+function coordinator(options = {}) {
+  const t = setup(options), adapted = adapt(coordinatedFixture);
+  const state = { reads: [], published: [], ready: false, checks: 0 };
+  Object.assign(t.context, { blocked, active: () => true });
+  Object.assign(t.manager, {
+    hostId: t.manager.getHostId(), runtime: { threadMode: () => 'local' }, scheduler: {}, getConversation: () => null,
+    assertHistoryAccess(access) { state.checks++; assert.equal(access, 'allowed'); },
+    resumeCoordinator: { run(id, source, check, create) {
+      assert.equal(id, 'a');
+      return check() ?? create()({ isCurrentResumeAttempt: t.args.isCurrent });
+    } },
+    product: { async prepare(args) { state.reads.push(args); return state.ready ? { start: {} } : blocked(); } },
+    publish(result, source) { state.published.push(source); return result; },
+  });
+  const args = { conversationId: 'a', threadAccess: 'allowed', intent: 'open', model: 'fixture',
+    permissions: { approval: 'on-request' }, workspaceRoots: ['sample'], options: { priority: 'critical' } };
+  const fn = vm.runInContext(adapted.source + ';open', t.context);
+  return { ...t, state, args, open: (source = 'open') => fn.call(t.manager, args, source) };
+}
+
+test('coordinated local opening waits on the current attempt and preserves native preparation and source', async () => {
+  const t = coordinator(), pending = t.open();
+  await flush();
+  assert.equal(t.api.stats.waiting, 1);
+  t.state.ready = true; t.signal();
+  assert.ok((await pending).start);
+  const [first, retry] = t.state.reads;
+  assert.equal(first, retry);
+  assert.equal(retry.permissions, t.args.permissions);
+  assert.equal(retry.requestOptions, t.args.options);
+  assert.equal(retry.workspaceRoots, t.args.workspaceRoots);
+  assert.equal(retry.params.model, t.args.model);
+  assert.equal(t.state.checks, 1);
+  assert.deepEqual(t.state.published, ['open']);
+  assert.equal(t.timers.size, 0);
+});
+
+test('coordinator cancellation and navigation never publish a later prepared result', async () => {
+  for (const stop of ['cancel', 'navigate']) {
+    const t = coordinator(), pending = t.open(); await flush();
+    t[stop](); t.state.ready = true; t.signal();
+    assert.equal((await pending).reason, 'canceled');
+    assert.equal(t.state.published.length, 0);
+    assert.equal(t.state.reads.length, 1);
+    assert.equal(t.unsubscribed(), 1);
+  }
+});
+
+test('coordinator leaves non-open, disabled, denied and non-local attempts alone', async () => {
+  for (const opts of [{ host: 'durable' }, { enabled: false }, { source: 'view' },
+    { source: 'executor' }, { source: 'recovery' }, { intent: 'view' }]) {
+    const t = coordinator(opts);
+    if (opts.intent) t.args.intent = opts.intent;
+    assert.equal((await t.open(opts.source)).reason, 'execution-config-loading');
+    assert.equal(t.state.reads.length, 1);
+    assert.equal(t.timers.size, 0);
+  }
+  const t = coordinator();
+  t.manager.assertHistoryAccess = () => { throw Error('denied'); };
+  assert.throws(() => t.open(), /denied/);
+  assert.equal(t.state.reads.length, 0);
+});
+
+const threadPageFixture = [
+  'function Alert(props){return {id:"localConversation.retryHistoryLoad",retry:props.onRetry}}',
+  'function render(thread){let [failed,setFailed]=(0,react.useState)(null),problem="error"===status||null!=thread&&failed===thread;',
+  'let show=id=>{if(id!==thread)return!1;let{hasRenderableTurns:has}=store.get(keys.turns,{conversationId:thread,isBackgroundSubagentsEnabled:!0});return has||setFailed(thread),!has};let notify=hooks.stable(show);',
+  'let load=async()=>{if(null==thread||end)return"stop";let trace=stats.start({name:"desktop.thread_history_load",attributes:{"history.operation":"older"}});',
+  'try{let host=store.get(keys.host,thread),manager=rpc.get(store,host),refresh=ref.current?.refreshLoadedSearch;',
+  'await manager.loadOlderConversationHistoryPage(thread,[],pages.receive,security.permissions(host,"loadOlderConversationHistoryPage"),{trace:trace?.trace,threadAccess:security.access(store.value,host,thread)}),refresh?.()',
+  '}catch(reason){return trace?.finish(reason),app.log.warning("Failed to load older thread history",{safe:{conversationId:thread},sensitive:{error:reason}}),notify(thread),"stop"}return"continue"};',
+  'let guarded;let read=hooks.stable(load);renderNow?(guarded=()=>null==thread||busy?Promise.resolve("stop"):read(),cache=guarded):guarded=cache;let request=guarded;',
+  'let widgets={loadOlderHistory:active?request:void 0,conversationId:thread,hostId:visibleHost,isReadOnly:false};',
+  'let alert=problem?(0,react.jsx)(Alert,{onRetry:()=>{"error"===status?window.location.reload():setFailed(null)}}):null;',
+  'let composer={conversationId:thread,hostId:visibleHost,isThreadHistoryLoading:busy};return {widgets,alert}}',
+].join('');
+
+// Synthetic native shape, not an assertion about a particular client release.
+const nativePage = threadPageFixture
+  .replace('return {id:"localConversation.retryHistoryLoad",retry:props.onRetry}',
+    'let {onRetry:click}=props;return {title:{id:"localConversation.retryHistoryLoad"},onPrimaryCtaClick:click,role:"alert"}')
+  .replace('return has||setFailed(thread)', 'return setFailed(thread)')
+  .replace('setFailed(null)', '(setFailed(null),request())');
+
+function threadPage(options = {}) {
+  const t = setup(options), adapted = adapt(options.sourceCode ?? threadPageFixture);
+  assert.equal(adapted.historyRetry, !options.sourceCode);
+  const state = { error: null, fail: true, calls: 0, refreshes: 0, reloads: 0, cursor: 'before', anchor: 120, turns: ['recent'] };
+  const host = options.host || 'local', trace = {}, permission = {}, access = {};
+  const manager = { async loadOlderConversationHistoryPage(id, ids, receive, granted, metadata) {
+    state.calls++; state.args = { id, granted, metadata };
+    if (options.load) return options.load();
+    if (state.fail) throw Error('temporary');
+    state.turns.unshift('older'); state.cursor = 'next';
+  } };
+  const callbacks = [];
+  let slot;
+  function stable(fn) {
+    const id = slot++;
+    callbacks[id] = fn;
+    return (...args) => callbacks[id](...args);
+  }
+  Object.assign(t.context, {
+    visibleHost: host, status: 'ready', end: false, busy: false, active: true, renderNow: true,
+    react: { jsx: (component, props) => component(props), useState: () => [state.error, value => { state.error = value; }] },
+    keys: { host: 'host', turns: 'turns' }, hooks: { stable }, app: { log: { warning() {} } },
+    store: { get: key => key === 'host' ? host : { hasRenderableTurns: true } }, rpc: { get: () => manager },
+    stats: { start: () => ({ trace, finish() {} }) }, security: { permissions: () => permission, access: () => access },
+    pages: {}, ref: { current: { refreshLoadedSearch() { state.refreshes++; } } },
+    window: { location: { reload() { state.reloads++; } } },
+  });
+  const component = vm.runInContext(adapted.source + ';render', t.context);
+  function render(id = 'a') { slot = 0; return component(id); }
+  return { ...t, state, permission, access, trace, render, load: render().widgets.loadOlderHistory };
+}
+
+test('new partial history retries the guarded loader once with existing cursor and access inputs', async () => {
+  const t = threadPage(), { state } = t;
+  assert.deepEqual(await Promise.all([t.load(), t.load()]), ['stop', 'stop']);
+  assert.equal(state.error, 'a');
+  assert.equal(state.calls, 1);
+  assert.equal(state.cursor, 'before');
+  assert.deepEqual(state.turns, ['recent']);
+  state.fail = false;
+  const button = t.render().alert;
+  button.retry(); button.retry(); await flush();
+  assert.equal(t.context.__CODEXHUB_ENHANCED_MODE__.activity.historyRetryReturned, true);
+  assert.equal(state.error, null); assert.equal(state.calls, 2);
+  assert.equal(state.args.id, 'a'); assert.equal(state.args.granted, t.permission);
+  assert.equal(state.args.metadata.threadAccess, t.access); assert.equal(state.args.metadata.trace, t.trace);
+  assert.equal(state.cursor, 'next'); assert.equal(state.anchor, 120);
+  assert.deepEqual(state.turns, ['older', 'recent']);
+  assert.equal(state.reloads, 0); assert.equal(state.refreshes, 1);
+  t.context.status = 'error'; t.render().alert.retry();
+  assert.equal(state.reloads, 1); assert.equal(state.calls, 2);
+});
+
+test('a failed or skipped retry and a normal page return are not a successful retry', async () => {
+  const t = threadPage(), activity = t.context.__CODEXHUB_ENHANCED_MODE__.activity;
+  await t.load();
+  t.render().alert.retry(); await flush();
+  assert.equal(t.state.calls, 2);
+  t.context.busy = true;
+  t.render().alert.retry(); await flush();
+  assert.equal(t.state.calls, 2);
+  t.context.busy = false;
+  t.state.fail = false;
+  await t.load();
+  assert.equal(t.state.calls, 3);
+  assert.equal(activity.historyRetryReturned, undefined);
+});
+
+test('native retry evidence links the alert action directly to the same guarded page request without rewriting it', async () => {
+  for (const raw of [nativePage, nativePage.replace(',request())', ',void request())')]) {
+    const result = adapt(raw);
+    assert.equal(result.historyRetrySeen, true);
+    assert.equal(result.historyRetryNative, true);
+    assert.equal(result.historyRetry, false);
+    assert.equal(result.source, raw);
+    const t = threadPage({ sourceCode: raw, enabled: false });
+    assert.equal(t.context.__CODEXHUB_HISTORY_RECOVERY_SOURCE__, undefined);
+    assert.equal(await t.load(), 'stop');
+    assert.equal(t.state.error, 'a');
+    t.state.fail = false;
+    t.render().alert.onPrimaryCtaClick(); await flush();
+    assert.equal(t.state.calls, 2);
+    assert.equal(t.state.cursor, 'next');
+    assert.equal(t.state.args.metadata.threadAccess, t.access);
+    assert.equal(t.state.reloads, 0);
+  }
+});
+
+test('unrelated labels, telemetry, disconnected loaders and ambiguous handlers cannot prove native retry', () => {
+  for (const raw of [
+    'const label={id:"localConversation.retryHistoryLoad",onRetry:retry};',
+    'stats.start({name:"desktop.thread_history_load"});log.warning("Failed to load older thread history");',
+    'await api.loadOlderConversationHistoryPage(id);log.warning("Failed to load older thread history");',
+    'const label="localConversation.retryHistoryLoad";stats.start({name:"desktop.thread_history_load"});',
+  ]) {
+    const result = adapt(raw);
+    assert.equal(result.historyRetrySeen || result.historyRetry || result.historyRetryNative, false);
+  }
+  for (const raw of [
+    nativePage.replace('onPrimaryCtaClick:click', 'onPrimaryCtaClick:other'),
+    nativePage.replace('onRetry:click}=props', 'onRetry:click}=other'),
+    nativePage.replace('request())', 'unrelated())'),
+    nativePage.replace('request())', 'request)'),
+    nativePage.replace('hooks.stable(load)', 'hooks.stable(other)'),
+    nativePage.replace('return setFailed(thread)', 'return has||setFailed(thread)'),
+    nativePage.replace('notify(thread)', 'notify(other)'),
+    nativePage.replace('security.access(store.value,host,thread)', 'security.access(store.value,host,other)'),
+    nativePage.replace('(setFailed(null),request())', 'setFailed(null)'),
+    nativePage + nativePage,
+  ]) {
+    const result = adapt(raw);
+    assert.equal(result.historyRetrySeen, true);
+    assert.equal(result.historyRetryNative || result.historyRetry, false);
+    assert.equal(result.source, raw);
+  }
+  for (const legacy of [pageFixture, threadPageFixture]) {
+    assert.equal(adapt(legacy).historyRetryNative, false);
+  }
+});
+
+test('new history page keeps native guards and rejects stale errors on route or active conversation change', async () => {
+  for (const opts of [{ enabled: false }, { host: 'durable' }]) {
+    const t = threadPage(opts);
+    await t.load(); assert.equal(t.state.error, null);
+    t.state.error = 'a'; t.render().alert.retry(); await flush();
+    assert.equal(t.state.calls, 1); assert.equal(t.state.error, null);
+  }
+  for (const flag of ['end', 'busy']) {
+    const t = threadPage(); t.state.error = 'a'; t.context[flag] = true;
+    t.render().alert.retry(); await flush(); assert.equal(t.state.calls, 0);
+  }
+  for (const action of ['route', 'conversation']) {
+    let reject;
+    const t = threadPage({ load: () => new Promise((_, fail) => { reject = fail; }) });
+    const pending = t.load(); await flush();
+    if (action === 'route') t.navigate(); else t.render('b');
+    t.state.error = 'new'; reject(Error('late')); await pending;
+    assert.equal(t.state.error, 'new');
+  }
+});
+
+test('candidate evidence is independent, never marks changed layouts as adapted, and only merges installed flags', () => {
+  const absent = adapt('export const unrelated = true;');
+  assert.equal(absent.historyResumeSeen || absent.historyRetrySeen, false);
+  for (const [key, fixture, variants] of [
+    ['historyResume', coordinatedFixture, [
+      coordinatedFixture.replace('...attempt', '...other'),
+      coordinatedFixture.replace('source:kind', 'source:other'),
+      coordinatedFixture.replace('this.assertHistoryAccess', 'this.otherCheck'),
+      coordinatedFixture.replace('await p.prepare', 'await another.prepare'),
+      coordinatedFixture + resumeFixture,
+    ]],
+    ['historyRetry', threadPageFixture, [
+      threadPageFixture.replace('security.access(store.value,host,thread)', 'security.access(store.value,host,other)'),
+      threadPageFixture.replace('hooks.stable(load)', 'hooks.stable(other)'),
+      threadPageFixture.replace('setFailed(null)', 'retryNatively()'),
+      threadPageFixture.replace('notify(thread)', 'notify(other)'),
+      threadPageFixture.replace('jsx)(Alert', 'jsx)(Other'),
+      threadPageFixture + pageFixture,
+    ]],
+  ]) {
+    const ok = adapt(fixture);
+    assert.equal(ok[key], true);
+    assert.equal(ok[key + 'Seen'], true);
+    assert.equal(adapt(ok.source).source, ok.source);
+    for (const raw of [...variants, fixture + fixture]) {
+      const result = adapt(raw);
+      assert.equal(result[key + 'Seen'], true);
+      assert.equal(result[key], false);
+      assert.equal(result.source, raw);
+    }
+  }
+  const combined = adapt(coordinatedFixture + threadPageFixture.replace('notify(thread)', 'notify(other)'));
+  assert.equal(combined.historyRetrySeen, true);
+  const ctx = vm.createContext({});
+  vm.runInContext(combined.source, ctx);
+  const installed = () => ({ ...ctx.__CODEXHUB_HISTORY_RECOVERY_SOURCE__ });
+  assert.deepEqual(installed(), { version: 1, historyResume: true });
+  vm.runInContext(adapt(threadPageFixture).source, ctx);
+  assert.deepEqual(installed(), { version: 1, historyResume: true, historyRetry: true });
 });

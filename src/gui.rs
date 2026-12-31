@@ -29,8 +29,7 @@ use windows_sys::Win32::{
 
 use crate::ai_gateway::config::{
     DEFAULT_PROVIDER_TIMEOUT_SECS, ProviderConfig, ProviderType, ZaiAccessMode,
-    is_gmclaw_provider_name, is_workbuddy_provider_name, provider_base_url_with_v1,
-    provider_display_base_url, provider_endpoint,
+    provider_base_url_with_v1, provider_display_base_url, provider_endpoint,
 };
 use crate::config::{AppConfig, LocalConnectionMode, OutboundProxyConfig, OutboundProxyMode};
 use crate::diagnostics_export::{
@@ -45,7 +44,6 @@ const DEFAULT_BASE_URL: &str = "http://127.0.0.1:3847";
 const CODEX_APP_GUI_UNSUPPORTED: bool = !(cfg!(target_os = "macos") || cfg!(target_os = "windows"));
 const PROJECT_HOME_URL: &str = "https://github.com/soupdomplings/TianCaiSpaceHub";
 const DASHBOARD_REFRESH_INTERVAL_MS: i32 = 10_000;
-const REQUEST_LOG_REFRESH_INTERVAL_MS: i32 = 5_000;
 /// Poll interval for the short-lived "fetch models" dialog timer. This timer
 /// only runs while that modal dialog is open, so it does not affect idle CPU.
 const DIALOG_RESULT_POLL_MS: i32 = 150;
@@ -89,7 +87,7 @@ struct DumplingMcpPage {
     tab: nvwa::NvwaTab,
     visible: Rc<Cell<bool>>,
     resources: resources::ResourceUi,
-    checkbox: CheckBox,
+    visibility_switch: Button,
 }
 
 #[derive(Clone, Copy)]
@@ -102,9 +100,6 @@ struct ZaiAccessControls {
 }
 
 type FrameTimerStore = Rc<RefCell<Option<Timer<Frame>>>>;
-type RequestLogResultStore = Arc<Mutex<Option<Result<Vec<RequestLogItem>, String>>>>;
-type RequestLogDetailResultStore =
-    Arc<Mutex<Option<(i64, Result<self::api::RequestLogDetail, String>)>>>;
 type FetchModelsResultStore = Arc<Mutex<Option<Result<(Vec<String>, String), String>>>>;
 type DiagnosticsExportResultStore = Arc<Mutex<Option<Result<PathBuf, String>>>>;
 
@@ -156,6 +151,7 @@ mod configuration_refresh;
 mod controls;
 mod daemon;
 mod dialog_job;
+mod download;
 mod external_import;
 mod feedback;
 mod gmclaw;
@@ -179,7 +175,6 @@ mod provider_form;
 mod request_browser;
 mod request_log_detail;
 mod request_log_limit;
-mod request_logs;
 mod remote_connection;
 mod request_view;
 mod resource_detail;
@@ -187,10 +182,13 @@ mod resource_gallery;
 mod resources;
 mod runtime_scene;
 mod session_history;
+mod setting_groups;
 mod tiangong_history;
 mod shell;
 mod skill_market;
 mod squad;
+#[cfg(test)]
+pub(crate) use squad::test_reader;
 mod squad_account;
 mod squad_browser;
 mod squad_dialog;
@@ -221,7 +219,7 @@ use self::ai_gateway::{
 };
 use self::api::{
     ApiClient, ConfigureTelegramBotRequest, DashboardSnapshot, DeleteImAccountRequest,
-    RemoteControlStatus, RequestLogItem, SetImAccountEnabledRequest,
+    RemoteControlStatus, SetImAccountEnabledRequest,
 };
 use self::codex_tab::{CodexActionResult, CodexTab};
 use self::daemon::{
@@ -236,16 +234,13 @@ use self::onboarding::{
     show_wecom_onboard_dialog,
 };
 use self::provider::strip_nul;
-use self::request_logs::{
-    RequestLogModel, RequestLogRows, refresh_request_log_list, request_log_cell,
-};
 use self::session_history::show_session_history_window;
 use self::text::{GuiLocale, GuiText};
 use self::theme::ThemeMode;
 use self::widgets::{
-    ClientTabIconKind, ImStatusPanel, LucideIconKind, ProviderLogoKind, StateTone, StatusIconKind,
+    ImStatusPanel, LucideIconKind, ProviderLogoKind, StateTone, StatusIconKind,
     StatusPanel, app_icon_bitmap, apply_dataview_theme, card_section, centered_status_panel,
-    client_tab_icon_bitmap, dataview_table_style, dumpling_mcp_icon_bitmap, im_status_panel,
+    dataview_table_style, im_status_panel,
     lucide_icon_bitmap, provider_logo_bitmap, set_disabled_status_panel, set_im_channel_row,
     set_status_panel, status_panel, table_cell_attr,
 };
@@ -632,12 +627,7 @@ fn build_ui(
         .map(|id| clients::ClientPage::new(&shell, id, frame, api.clone()))
         .collect::<Vec<_>>();
 
-    let codex_tab = codex_tab::create_with_settings(
-        &client_pages[0].model_host,
-        text,
-        Some(&client_pages[0].settings_host),
-        Some((client_pages[0].launch, client_pages[0].reload)),
-    );
+    let codex_tab = codex_tab::create(&client_pages[0], text);
     client_pages[0].attach_model(&codex_tab.page);
     codex_tab::bind_model_list(&codex_tab, &client_pages[0]);
     {
@@ -821,13 +811,18 @@ fn build_ui(
     ai_gw_provider_list.associate_model(&*ai_gw_provider_model.borrow());
     let ai_gw_new_button = Button::builder(&ai_gw_list_box)
         .with_label(text.ai_gw_add_channel())
+        .with_kind(controls::ButtonKind::Primary)
         .build();
     let ai_gw_edit_button = Button::builder(&ai_gw_list_box)
         .with_label(text.ai_gw_edit_channel())
+        .with_kind(controls::ButtonKind::Secondary)
         .build();
     let ai_gw_delete_button = Button::builder(&ai_gw_list_box)
         .with_label(text.ai_gw_delete_channel())
+        .with_kind(controls::ButtonKind::Ghost)
         .build();
+    ai_gw_edit_button.enable(false);
+    ai_gw_delete_button.enable(false);
     let ai_gw_list_actions = BoxSizer::builder(Orientation::Horizontal).build();
     let ai_gw_scope = Choice::builder(&ai_gw_list_box)
         .with_choices(vec![
@@ -841,9 +836,7 @@ fn build_ui(
         .build();
     ai_gw_list_actions.add(&ai_gw_scope, 0, SizerFlag::Right, 12);
     ai_gw_list_actions.add_stretch_spacer(1);
-    ai_gw_list_actions.add(&ai_gw_new_button, 0, SizerFlag::Right, 8);
-    ai_gw_list_actions.add(&ai_gw_edit_button, 0, SizerFlag::Right, 8);
-    ai_gw_list_actions.add(&ai_gw_delete_button, 0, SizerFlag::Right, 0);
+    ai_gw_list_actions.add(&ai_gw_new_button, 0, SizerFlag::default(), 0);
     ai_gw_list_section.add_sizer(
         &ai_gw_list_actions,
         0,
@@ -855,6 +848,26 @@ fn build_ui(
         1,
         SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
         10,
+    );
+    let ai_gw_selected = StaticText::builder(&ai_gw_list_box)
+        .with_style(StaticTextStyle::EllipsizeEnd)
+        .build();
+    ai_gw_selected.set_min_size(Size::new(0, -1));
+    ai_gw_selected.set_foreground_color(theme::theme().ink_secondary);
+    let row_actions = BoxSizer::builder(Orientation::Horizontal).build();
+    row_actions.add(&ai_gw_selected, 1, SizerFlag::AlignCenterVertical, 0);
+    row_actions.add(
+        &ai_gw_edit_button,
+        0,
+        SizerFlag::Right,
+        ai_gw_list_box.from_dip(8),
+    );
+    row_actions.add(&ai_gw_delete_button, 0, SizerFlag::default(), 0);
+    ai_gw_list_section.add_sizer(
+        &row_actions,
+        0,
+        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
+        ai_gw_list_box.from_dip(10),
     );
 
     ai_gw_sizer.add(
@@ -874,18 +887,6 @@ fn build_ui(
     feishu_page.set_background_color(theme::theme().bg_card_alt);
     enable_full_repaint_on_resize(&feishu_page);
     let feishu_sizer = BoxSizer::builder(Orientation::Vertical).build();
-
-    let im_access_hint = StaticText::builder(&feishu_page)
-        .with_label(text.im_access_hint())
-        .build();
-    im_access_hint.set_foreground_color(theme::theme().ink_secondary);
-    im_access_hint.wrap(920);
-    feishu_sizer.add(
-        &im_access_hint,
-        0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top,
-        12,
-    );
 
     let (im_accounts_static_box, im_accounts_box) = card_section(&feishu_page, text.bot_pool());
     let im_account_rows: ImAccountRows = Rc::new(RefCell::new(Vec::new()));
@@ -993,6 +994,12 @@ fn build_ui(
         DataViewColumnFlags::Resizable,
     );
     im_account_list.associate_model(&*im_account_model.borrow());
+    let im_empty = StaticText::builder(&im_accounts_static_box)
+        .with_label(text.im_empty_next_step())
+        .build();
+    im_empty.set_foreground_color(theme::theme().ink_secondary);
+    im_empty.hide();
+    im_accounts_box.add(&im_empty, 0, SizerFlag::Expand | SizerFlag::All, 12);
     im_accounts_box.add(
         &im_account_list,
         0,
@@ -1005,6 +1012,7 @@ fn build_ui(
         .with_label(text.delete_selected())
         .build();
     delete_im_account_button.set_tooltip(text.delete_im_account_help());
+    delete_im_account_button.enable(false);
     im_account_actions.add(&delete_im_account_button, 0, SizerFlag::Right, 0);
     im_accounts_box.add_sizer(
         &im_account_actions,
@@ -1013,7 +1021,9 @@ fn build_ui(
         10,
     );
     let (add_im_static_box, add_im_box) = card_section(&feishu_page, text.add_bot());
-    let add_im_actions = BoxSizer::builder(Orientation::Horizontal).build();
+    let add_im_actions = WrapSizer::builder(Orientation::Horizontal)
+        .with_flags(WrapSizerFlag::RemoveLeadingSpaces)
+        .build();
     let change_bot_button = Button::builder(&add_im_static_box)
         .with_label(text.add_feishu_bot())
         .build();
@@ -1030,25 +1040,23 @@ fn build_ui(
         .with_label(text.add_wecom_bot())
         .build();
     connect_wecom_button.set_tooltip(text.add_wecom_bot_help());
-    add_im_actions.add(&change_bot_button, 0, SizerFlag::Right, 10);
-    add_im_actions.add(&save_telegram_button, 0, SizerFlag::Right, 10);
-    add_im_actions.add(&connect_wechat_button, 0, SizerFlag::Right, 10);
-    add_im_actions.add(&connect_wecom_button, 0, SizerFlag::Right, 0);
+    for button in [
+        change_bot_button,
+        save_telegram_button,
+        connect_wechat_button,
+        connect_wecom_button,
+    ] {
+        add_im_actions.add(
+            &button,
+            0,
+            SizerFlag::Right | SizerFlag::Bottom,
+            feishu_page.from_dip(8),
+        );
+    }
     add_im_box.add_sizer(
         &add_im_actions,
         0,
-        SizerFlag::Left | SizerFlag::Right | SizerFlag::Top,
-        12,
-    );
-    let wechat_context_warning = StaticText::builder(&add_im_static_box)
-        .with_label(text.wechat_context_token_warning())
-        .build();
-    wechat_context_warning.set_foreground_color(theme::theme().error);
-    wechat_context_warning.wrap(920);
-    add_im_box.add(
-        &wechat_context_warning,
-        0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top | SizerFlag::Bottom,
+        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top,
         12,
     );
     feishu_sizer.add(&add_im_static_box, 0, SizerFlag::Expand | SizerFlag::All, 8);
@@ -1068,11 +1076,6 @@ fn build_ui(
     request_logs_page.set_background_color(theme::theme().bg_card_alt);
     enable_full_repaint_on_resize(&request_logs_page);
     let request_logs_sizer = BoxSizer::builder(Orientation::Vertical).build();
-
-    let request_log_hint = StaticText::builder(&request_logs_page)
-        .with_label(text.request_log_open_hint())
-        .build();
-    request_log_hint.set_foreground_color(theme::theme().warn);
 
     let request_log_disabled_hint = StaticText::builder(&request_logs_page)
         .with_label(text.request_logging_disabled_hint())
@@ -1097,7 +1100,6 @@ fn build_ui(
     let request_log_toolbar = WrapSizer::builder(Orientation::Horizontal)
         .with_flags(WrapSizerFlag::RemoveLeadingSpaces)
         .build();
-    request_log_toolbar.add(&request_log_hint, 0, SizerFlag::AlignCenterVertical, 0);
     request_log_toolbar.add(
         &request_log_disabled_hint,
         0,
@@ -1123,122 +1125,6 @@ fn build_ui(
         10,
     );
 
-    let request_log_rows: RequestLogRows = Rc::new(RefCell::new(Vec::new()));
-    let request_log_model: RequestLogModel =
-        Rc::new(RefCell::new(CustomDataViewVirtualListModel::new(
-            0,
-            request_log_rows.clone(),
-            request_log_cell,
-            None::<fn(&RequestLogRows, usize, usize, &Variant) -> bool>,
-            Some(|_: &RequestLogRows, row, _| table_cell_attr(row)),
-            None::<fn(&RequestLogRows, usize, usize) -> bool>,
-        )));
-    let request_log_list = DataViewCtrl::builder(&request_logs_page)
-        .with_style(dataview_table_style(false))
-        .with_size(Size::new(-1, 520))
-        .build();
-    apply_dataview_theme(&request_log_list);
-    request_log_list.append_text_column(
-        text.request_log_col_id(),
-        0,
-        80,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.append_text_column(
-        text.request_log_col_model(),
-        1,
-        170,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.append_text_column(
-        text.request_log_col_stream(),
-        2,
-        190,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.append_text_column(
-        text.request_log_col_channel(),
-        3,
-        160,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.append_text_column(
-        text.request_log_col_status(),
-        4,
-        120,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.append_text_column(
-        text.request_log_col_tokens(),
-        5,
-        260,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.append_text_column(
-        text.request_log_col_request_size(),
-        6,
-        110,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.append_text_column(
-        text.request_log_col_read_cache(),
-        7,
-        160,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.append_text_column(
-        text.request_log_col_write_cache(),
-        8,
-        150,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.append_text_column(
-        text.request_log_col_cost(),
-        9,
-        110,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.append_text_column(
-        text.request_log_col_ttft(),
-        10,
-        95,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.append_text_column(
-        text.request_log_col_latency(),
-        11,
-        110,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.append_text_column(
-        text.request_log_col_created_at(),
-        12,
-        170,
-        DataViewAlign::Left,
-        DataViewColumnFlags::Resizable,
-    );
-    request_log_list.associate_model(&*request_log_model.borrow());
-    request_logs_sizer.add(
-        &request_log_list,
-        1,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top | SizerFlag::Bottom,
-        10,
-    );
-    request_logs_page.set_sizer(request_logs_sizer, true);
-    request_log_list.hide();
-    request_log_hint.hide();
     let request_browser = request_browser::RequestBrowser::new(
         &request_logs_page,
         frame,
@@ -1246,9 +1132,8 @@ fn build_ui(
         text,
         Default::default(),
     );
-    if let Some(sizer) = request_logs_page.get_sizer() {
-        sizer.add(&request_browser.page, 1, SizerFlag::Expand, 0);
-    }
+    request_logs_sizer.add(&request_browser.page, 1, SizerFlag::Expand, 0);
+    request_logs_page.set_sizer(request_logs_sizer, true);
 
     // --- WorkBuddy Tab ---
     let workbuddy_tab = workbuddy::create_with_settings(
@@ -1298,8 +1183,9 @@ fn build_ui(
             }
         })
     };
-    let (dumpling_checkbox, request_log_limit) = preferences::create(
+    let (dumpling_switch, request_log_limit) = preferences::create(
         &shell,
+        &client_pages[0],
         frame,
         api.clone(),
         text,
@@ -1313,27 +1199,12 @@ fn build_ui(
         tab: nvwa_tab.clone(),
         visible: dumpling_mcp_visible.clone(),
         resources: resource_ui.clone(),
-        checkbox: dumpling_checkbox,
+        visibility_switch: dumpling_switch,
     };
     {
         let page = dumpling_page.clone();
         let tx = gui_tx.clone();
-        dumpling_checkbox.on_toggled(move |_| toggle_dumpling_mcp_page(&frame, text, &page, &tx));
-    }
-    for (id, client) in crate::desktop::clients::ClientId::VISIBLE
-        .into_iter()
-        .zip(&client_pages)
-    {
-        resource_ui.mount_client(
-            &client.skills_host,
-            id,
-            crate::desktop::resources::ResourceKind::Skill,
-        );
-        resource_ui.mount_client(
-            &client.mcp_host,
-            id,
-            crate::desktop::resources::ResourceKind::Mcp,
-        );
+        dumpling_switch.on_click(move |_| toggle_dumpling_mcp_page(&frame, text, &page, &tx));
     }
 
     root_sizer.add(
@@ -1367,6 +1238,7 @@ fn build_ui(
         });
     }
 
+    let im_action_in_flight = Arc::new(AtomicBool::new(false));
     let handles = UiHandles {
         shell: shell.clone(),
         text,
@@ -1380,6 +1252,9 @@ fn build_ui(
         im_account_list,
         im_account_rows,
         im_account_model,
+        im_action_in_flight: im_action_in_flight.clone(),
+        im_page: feishu_page,
+        im_empty,
         pending_im_toggle,
         delete_im_account_button,
         save_telegram_button,
@@ -1393,20 +1268,25 @@ fn build_ui(
         ai_gw_provider_model,
         pending_ai_gw_channel_toggle,
         ai_gw_filter_image_generation,
+        image_filter_saving: Rc::default(),
         ai_gw_enable_logging,
         ai_gw_enable_log_details,
         ai_gw_delete_button,
+        ai_gw_selected,
         ai_gw_new_button,
         ai_gw_edit_button,
-        request_log_list,
-        request_log_rows,
-        request_log_model,
         request_log_disabled_hint,
         request_log_limit,
     };
 
     let daemon_child: Rc<RefCell<Option<Child>>> = Rc::new(RefCell::new(None));
     let dashboard_refresh = DashboardRefresh::new(gui_tx.clone());
+    {
+        let handles = handles.clone();
+        ai_gw_provider_list.on_selection_changed(move |_| {
+            ai_gateway::update_provider_selection(&handles);
+        });
+    }
     {
         let handles = handles.clone();
         let dashboard_refresh = dashboard_refresh.clone();
@@ -1433,6 +1313,7 @@ fn build_ui(
         &api,
         &frame,
         &handles.codex_tab,
+        &client_pages[0],
         &dashboard_refresh,
         &gui_tx,
         &codex_action_in_flight,
@@ -1505,7 +1386,10 @@ fn build_ui(
         });
     }
 
-    let im_action_in_flight = Arc::new(AtomicBool::new(false));
+    {
+        let handles = handles.clone();
+        im_account_list.on_selection_changed(move |_| im_accounts::sync_delete_button(&handles));
+    }
 
     {
         let api = api.clone();
@@ -1533,6 +1417,7 @@ fn build_ui(
                 .unwrap_or_else(|| account.account_id.clone());
             if !confirm_delete_im_account(&frame, handles.text, &name) {
                 im_action_in_flight.store(false, Ordering::SeqCst);
+                im_accounts::sync_delete_button(&handles);
                 return;
             }
             handles
@@ -1574,9 +1459,11 @@ fn build_ui(
 
             let Some(token) = prompt_telegram_bot_token(&frame, handles.text) else {
                 im_action_in_flight.store(false, Ordering::SeqCst);
+                im_accounts::sync_delete_button(&handles);
                 return;
             };
 
+            im_accounts::sync_delete_button(&handles);
             handles
                 .save_telegram_button
                 .set_label(handles.text.add_in_progress());
@@ -1636,148 +1523,97 @@ fn build_ui(
     {
         let api = api.clone();
         let dashboard_refresh = dashboard_refresh.clone();
-        let gui_tx = gui_tx.clone();
-        let input = handles.ai_gw_filter_image_generation;
-        input.on_toggled(move |_| {
-            let enabled = input.get_value();
-            let worker_api = api.clone();
-            let gui_tx = gui_tx.clone();
-            thread::spawn(move || {
-                let outcome = set_filter_image_generation_tool(&worker_api, enabled);
-                let _ = gui_tx.send(GuiMessage::AiGwAction(
-                    AiGwActionResult::FilterImageGeneration(outcome),
-                ));
-                wxdragon::wake_up_idle();
-            });
-            schedule_dashboard_refresh(&api, &dashboard_refresh);
-        });
-    }
-
-    {
-        let api = api.clone();
-        let dashboard_refresh = dashboard_refresh.clone();
-        let frame = frame;
         let handles = handles.clone();
         let gui_tx = gui_tx.clone();
-        let ai_gw_action_in_flight = ai_gw_action_in_flight.clone();
-        ai_gw_new_button.on_click(move |_| {
-            if ai_gw_action_in_flight.load(Ordering::SeqCst) {
+        let in_flight = ai_gw_action_in_flight.clone();
+        let edit = Rc::new(move |create: bool| {
+            if in_flight.load(Ordering::SeqCst) {
                 return;
             }
-            if let Some(provider) = show_ai_gw_channel_dialog(&frame, handles.text, &api, None) {
-                start_ai_gw_provider_save(
-                    &api,
-                    &dashboard_refresh,
-                    &handles,
-                    &gui_tx,
-                    &ai_gw_action_in_flight,
-                    provider,
-                );
-            }
-        });
-    }
-
-    {
-        let api = api.clone();
-        let dashboard_refresh = dashboard_refresh.clone();
-        let frame = frame;
-        let handles = handles.clone();
-        let gui_tx = gui_tx.clone();
-        let ai_gw_action_in_flight = ai_gw_action_in_flight.clone();
-        ai_gw_edit_button.on_click(move |_| {
-            if ai_gw_action_in_flight.load(Ordering::SeqCst) {
-                return;
-            }
-            let Some(provider) = selected_ai_gw_provider(&handles, &dashboard_refresh) else {
+            let original = if create {
+                None
+            } else if let Some(provider) = selected_ai_gw_provider(&handles, &dashboard_refresh) {
+                Some(provider)
+            } else {
                 show_error(&frame, handles.text.ai_gw_select_channel());
                 return;
             };
-            if let Some(provider) =
-                show_ai_gw_channel_dialog(&frame, handles.text, &api, Some(&provider))
-            {
-                start_ai_gw_provider_save(
-                    &api,
-                    &dashboard_refresh,
-                    &handles,
-                    &gui_tx,
-                    &ai_gw_action_in_flight,
-                    provider,
-                );
+            if let Some(provider) = show_provider_editor(
+                &frame,
+                handles.text,
+                &api,
+                original.as_ref(),
+                Some(&dashboard_refresh),
+            ) {
+                // Account providers have their own, separate sign-in editor.
+                start_ai_gw_provider_save(&api, &handles, &gui_tx, &in_flight, original, provider);
             }
         });
+        let add = edit.clone();
+        ai_gw_new_button.on_click(move |_| add(true));
+        let modify = edit.clone();
+        ai_gw_edit_button.on_click(move |_| modify(false));
+        ai_gw_provider_list.on_item_activated(move |_| edit(false));
     }
 
     {
         let api = api.clone();
         let dashboard_refresh = dashboard_refresh.clone();
-        let frame = frame;
         let handles = handles.clone();
         let gui_tx = gui_tx.clone();
-        let ai_gw_action_in_flight = ai_gw_action_in_flight.clone();
+        let in_flight = ai_gw_action_in_flight.clone();
         ai_gw_delete_button.on_click(move |_| {
-            if ai_gw_action_in_flight.swap(true, Ordering::SeqCst) {
+            if in_flight.load(Ordering::SeqCst) {
                 return;
             }
             let Some(provider) = selected_ai_gw_provider(&handles, &dashboard_refresh) else {
-                ai_gw_action_in_flight.store(false, Ordering::SeqCst);
-                show_error(&frame, handles.text.ai_gw_select_channel());
                 return;
             };
-            let name = provider.name;
-            handles
-                .ai_gw_delete_button
-                .set_label(handles.text.ai_gw_deleting());
+            let text = handles.text;
+            let name = ai_gateway::provider_display_name(&provider);
+            let scope = provider_scope_display(&provider.name, text);
+            let (title, message, action) = match text.locale {
+                GuiLocale::ZhCn => (
+                    format!("删除「{name}」？"),
+                    format!("适用范围：{scope}。删除后，Hub 不再通过该渠道转发请求。"),
+                    "删除厂商",
+                ),
+                GuiLocale::EnUs => (
+                    format!("Delete “{name}”?"),
+                    format!(
+                        "Scope: {scope}. Hub will stop forwarding requests through this channel."
+                    ),
+                    "Delete Channel",
+                ),
+            };
+            if !feedback::confirm_removal(&frame, &title, &message, action, text.cancel())
+                || in_flight.swap(true, Ordering::SeqCst)
+            {
+                return;
+            }
+            handles.ai_gw_delete_button.set_label(text.ai_gw_deleting());
             set_ai_gw_actions_enabled(&handles, false);
 
             let worker_api = api.clone();
             let gui_tx = gui_tx.clone();
-            let ai_gw_action_in_flight = ai_gw_action_in_flight.clone();
+            let in_flight = in_flight.clone();
             thread::spawn(move || {
-                let outcome = delete_ai_gw_provider(&worker_api, &name);
+                let outcome = delete_ai_gw_provider(&worker_api, &provider, text);
+                in_flight.store(false, Ordering::SeqCst);
                 let _ = gui_tx.send(GuiMessage::AiGwAction(AiGwActionResult::Delete(outcome)));
                 wxdragon::wake_up_idle();
-                ai_gw_action_in_flight.store(false, Ordering::SeqCst);
             });
-            schedule_dashboard_refresh(&api, &dashboard_refresh);
-        });
-    }
-
-    {
-        let api = api.clone();
-        let dashboard_refresh = dashboard_refresh.clone();
-        let frame = frame;
-        let handles = handles.clone();
-        let gui_tx = gui_tx.clone();
-        let ai_gw_action_in_flight = ai_gw_action_in_flight.clone();
-        ai_gw_provider_list.on_item_activated(move |_| {
-            if ai_gw_action_in_flight.load(Ordering::SeqCst) {
-                return;
-            }
-            let Some(provider) = selected_ai_gw_provider(&handles, &dashboard_refresh) else {
-                show_error(&frame, handles.text.ai_gw_select_channel());
-                return;
-            };
-            if let Some(provider) =
-                show_ai_gw_channel_dialog(&frame, handles.text, &api, Some(&provider))
-            {
-                start_ai_gw_provider_save(
-                    &api,
-                    &dashboard_refresh,
-                    &handles,
-                    &gui_tx,
-                    &ai_gw_action_in_flight,
-                    provider,
-                );
-            }
         });
     }
 
     // AI Gateway checkbox event handlers
     {
         let api = api.clone();
-        let dashboard_refresh = dashboard_refresh.clone();
         let gui_tx = gui_tx.clone();
+        let saving = handles.image_filter_saving.clone();
         ai_gw_filter_image_generation.on_toggled(move |event| {
+            saving.set(true);
+            ai_gw_filter_image_generation.enable(false);
             let enabled = event.is_checked();
             let worker_api = api.clone();
             let gui_tx = gui_tx.clone();
@@ -1788,7 +1624,6 @@ fn build_ui(
                 ));
                 wxdragon::wake_up_idle();
             });
-            schedule_dashboard_refresh(&api, &dashboard_refresh);
         });
     }
     {
@@ -1828,18 +1663,8 @@ fn build_ui(
         });
     }
 
-    let request_log_result: RequestLogResultStore = Arc::new(Mutex::new(None));
-    let request_log_in_flight = Arc::new(AtomicBool::new(false));
-    let request_log_detail_result: RequestLogDetailResultStore = Arc::new(Mutex::new(None));
-    let request_log_detail_in_flight = Arc::new(AtomicBool::new(false));
-    let request_logs_active = Rc::new(Cell::new(shell.current() == PageId::Logs));
-    let request_log_timer_store: FrameTimerStore = Rc::new(RefCell::new(None));
     {
         let api = api.clone();
-        let request_log_result = request_log_result.clone();
-        let request_log_in_flight = request_log_in_flight.clone();
-        let request_logs_active = request_logs_active.clone();
-        let request_log_timer_store = request_log_timer_store.clone();
         let handles = handles.clone();
         let dashboard_refresh = dashboard_refresh.clone();
         let resource_ui = resource_ui.clone();
@@ -1864,6 +1689,7 @@ fn build_ui(
                             .position(|r| r.name == provider.name)
                         {
                             handles.ai_gw_provider_list.select_row(index);
+                            ai_gateway::update_provider_selection(&handles);
                         }
                     }
                 }
@@ -1897,63 +1723,8 @@ fn build_ui(
                 }
                 schedule_dashboard_refresh(&api, &dashboard_refresh);
             }
-            // The visible whole-database browser owns list polling. The legacy
-            // detail and recording controls remain, without a hidden 200-row poll.
-            let active = false;
-            request_logs_active.set(active);
-            if active {
-                force_request_log_refresh(&api, &request_log_result, &request_log_in_flight);
-                start_request_log_timer(&request_log_timer_store);
-            } else {
-                stop_request_log_timer(&request_log_timer_store);
-            }
         });
         shell.navigate(PageId::Overview);
-    }
-    {
-        let api = api.clone();
-        let handles = handles.clone();
-        let request_log_detail_result = request_log_detail_result.clone();
-        let request_log_detail_in_flight = request_log_detail_in_flight.clone();
-        request_log_list.on_item_activated(move |event| {
-            let Some(row) = event.get_row().map(|row| row as usize) else {
-                return;
-            };
-            start_request_log_detail_load(
-                &api,
-                &handles,
-                row,
-                &request_log_detail_result,
-                &request_log_detail_in_flight,
-            );
-        });
-    }
-    if request_logs_active.get() {
-        force_request_log_refresh(&api, &request_log_result, &request_log_in_flight);
-    }
-
-    let request_log_timer = Timer::new(&frame);
-    {
-        let api = api.clone();
-        let handles = handles.clone();
-        let request_log_result = request_log_result.clone();
-        let request_log_in_flight = request_log_in_flight.clone();
-        let request_log_detail_result = request_log_detail_result.clone();
-        let request_logs_active = request_logs_active.clone();
-        request_log_timer.on_tick(move |_| {
-            apply_pending_request_logs(&handles, &request_log_result);
-            apply_pending_request_log_detail(&frame, &handles, &request_log_detail_result);
-            if request_logs_active.get() {
-                schedule_request_log_refresh(&api, &request_log_result, &request_log_in_flight);
-            }
-        });
-    }
-    request_log_timer_store
-        .borrow_mut()
-        .replace(request_log_timer);
-    gui_timers.track_while_visible(&request_log_timer_store);
-    if request_logs_active.get() {
-        start_request_log_timer(&request_log_timer_store);
     }
 
     let timer_store: FrameTimerStore = Rc::new(RefCell::new(None));
@@ -1986,10 +1757,7 @@ fn build_ui(
         let im_action_in_flight = im_action_in_flight.clone();
         let ai_gw_action_in_flight = ai_gw_action_in_flight.clone();
         let mut gui_rx = gui_rx;
-        let request_log_result = request_log_result.clone();
-        let request_log_detail_result = request_log_detail_result.clone();
         let diagnostics_export_result = diagnostics_export_result.clone();
-        let request_logs_active = request_logs_active.clone();
         let workbuddy_tab = workbuddy_tab.clone();
         let gmclaw_tab = gmclaw_tab.clone();
         let nvwa_tab = nvwa_tab.clone();
@@ -1997,6 +1765,7 @@ fn build_ui(
         let resource_ui = resource_ui.clone();
         let request_browser = request_browser.clone();
         frame.on_idle(move |event| {
+            squad_ui.apply_pending();
             loading::refresh_pending();
             // Kick off any toggles queued from the data views.
             process_pending_im_toggle(
@@ -2016,13 +1785,6 @@ fn build_ui(
                 &ai_gw_action_in_flight,
             );
 
-            // Render request-log list/detail results as soon as their background
-            // loads finish. These stores are filled by worker threads that call
-            // `wake_up_idle()` on completion, so applying them here restores the
-            // instant open behavior instead of waiting for the 1.5s fallback
-            // timer. Both applies cheaply no-op when their slot is empty.
-            apply_pending_request_logs(&handles, &request_log_result);
-            apply_pending_request_log_detail(&frame, &handles, &request_log_detail_result);
             apply_pending_diagnostics_export(&frame, handles.text, &diagnostics_export_result);
 
             // Drain a bounded batch of background results to keep the GUI snappy.
@@ -2038,8 +1800,7 @@ fn build_ui(
                                 codex_tab::apply_pending_action(
                                     &api,
                                     &handles.codex_tab,
-                                    #[cfg(windows)]
-                                    &client_pages[0].action_status,
+                                    &client_pages[0],
                                     handles.text,
                                     &frame,
                                     &dashboard_refresh,
@@ -2061,10 +1822,18 @@ fn build_ui(
                                 if matches!(result, AiGwActionResult::ChannelToggle { .. }) {
                                     needs_dashboard_refresh = true;
                                 }
+                                if matches!(
+                                    result,
+                                    AiGwActionResult::Save(_)
+                                        | AiGwActionResult::Delete(_)
+                                        | AiGwActionResult::FilterImageGeneration(_)
+                                ) {
+                                    force_dashboard_refresh(&api, &dashboard_refresh);
+                                }
                                 if let AiGwActionResult::RequestLogLimit(outcome) = &result {
                                     // Invalidate any dashboard read that started before this save.
                                     force_dashboard_refresh(&api, &dashboard_refresh);
-                                    if outcome.is_ok() && request_logs_active.get() {
+                                    if outcome.is_ok() && request_browser.active.get() {
                                         request_browser.refresh();
                                     }
                                 }
@@ -2324,42 +2093,6 @@ fn screen_work_area_size() -> Option<(i32, i32)> {
     None
 }
 
-fn create_main_tab_icons(notebook: &Notebook) -> [Option<i32>; 7] {
-    // Use 24x24 for better quality on high-DPI displays
-    let size = 24;
-    let image_list = ImageList::new(size, size, true, 7);
-    // Image slots identify pages independently of their display order.
-    let image_ids = [
-        image_list.add_bitmap(&client_tab_icon_bitmap(
-            ClientTabIconKind::ChatGptCodex,
-            size as usize,
-        )),
-        image_list.add_bitmap(&lucide_icon_bitmap(LucideIconKind::Router, size as usize)),
-        image_list.add_bitmap(&lucide_icon_bitmap(
-            LucideIconKind::MessagesSquare,
-            size as usize,
-        )),
-        image_list.add_bitmap(&lucide_icon_bitmap(
-            LucideIconKind::ScrollText,
-            size as usize,
-        )),
-        image_list.add_bitmap(&client_tab_icon_bitmap(
-            ClientTabIconKind::WorkBuddy,
-            size as usize,
-        )),
-        image_list.add_bitmap(&client_tab_icon_bitmap(
-            ClientTabIconKind::TianGongClaw,
-            size as usize,
-        )),
-        image_list.add_bitmap(&dumpling_mcp_icon_bitmap(size as usize)),
-    ];
-    let icons = image_ids.map(|id| (id >= 0).then_some(id));
-    if icons.iter().any(Option::is_some) {
-        notebook.set_image_list(image_list);
-    }
-    icons
-}
-
 fn default_base_url() -> String {
     std::env::var("CODEX_REMOTE_GUI_BASE_URL")
         .ok()
@@ -2455,7 +2188,7 @@ fn toggle_dumpling_mcp_page(
     if let Some(menu) = frame.get_menu_bar() {
         menu.check_item(ID_MENU_SHOW_DUMPLING_MCP, page.visible.get());
     }
-    page.checkbox.set_value(page.visible.get());
+    page.visibility_switch.set_selected(page.visible.get());
     if let Err(error) = result {
         show_error(frame, &error);
     }
@@ -2661,13 +2394,13 @@ fn bind_system_commands(
         ID_MENU_THEME_LIGHT => handle_theme_selected(&frame, text, ThemeMode::Light),
         ID_MENU_THEME_DARK => handle_theme_selected(&frame, text, ThemeMode::Dark),
         ID_MENU_PROXY_SYSTEM => {
-            handle_outbound_proxy_selected(&frame, text, &api, OutboundProxyMode::System)
+            handle_outbound_proxy_selected(&frame, text, &api, OutboundProxyMode::System);
         }
         ID_MENU_PROXY_DIRECT => {
-            handle_outbound_proxy_selected(&frame, text, &api, OutboundProxyMode::Direct)
+            handle_outbound_proxy_selected(&frame, text, &api, OutboundProxyMode::Direct);
         }
         ID_MENU_PROXY_CUSTOM => {
-            handle_outbound_proxy_selected(&frame, text, &api, OutboundProxyMode::Custom)
+            handle_outbound_proxy_selected(&frame, text, &api, OutboundProxyMode::Custom);
         }
         ID_ABOUT => show_about_dialog(&frame),
         _ => event.skip(true),
@@ -2739,11 +2472,11 @@ fn selected_ai_gw_provider(
     dashboard_refresh: &DashboardRefresh,
 ) -> Option<ProviderConfig> {
     let index = handles.ai_gw_provider_list.get_selected_row()?;
-    let name = handles
+    let route = handles
         .ai_gw_provider_rows
         .borrow()
         .get(index)
-        .map(|row| row.name.clone())?;
+        .map(|row| row.route.clone())?;
     let snapshot = cached_dashboard_snapshot(dashboard_refresh)?;
     snapshot
         .ai_gateway
@@ -2752,17 +2485,17 @@ fn selected_ai_gw_provider(
             config
                 .providers
                 .iter()
-                .find(|provider| provider.name == name)
+                .find(|provider| crate::ai_gateway::config::provider_route_id(provider) == route)
         })
         .cloned()
 }
 
 fn start_ai_gw_provider_save(
     api: &ApiClient,
-    dashboard_refresh: &DashboardRefresh,
     handles: &UiHandles,
     gui_tx: &tokio_mpsc::UnboundedSender<GuiMessage>,
     in_flight: &Arc<AtomicBool>,
+    original: Option<ProviderConfig>,
     provider: ProviderConfig,
 ) {
     if in_flight.swap(true, Ordering::SeqCst) {
@@ -2773,8 +2506,10 @@ fn start_ai_gw_provider_save(
     let worker_api = api.clone();
     let gui_tx = gui_tx.clone();
     let in_flight = in_flight.clone();
+    let text = handles.text;
     thread::spawn(move || {
-        let outcome = save_ai_gw_provider(&worker_api, provider);
+        let outcome = save_ai_gw_provider(&worker_api, original.as_ref(), provider, text)
+            .map_err(ai_gateway::ProviderError::message);
         let refresh = matches!(outcome, Ok(true));
         in_flight.store(false, Ordering::SeqCst);
         let _ = gui_tx.send(GuiMessage::AiGwAction(AiGwActionResult::Save(
@@ -2785,7 +2520,6 @@ fn start_ai_gw_provider_save(
             let _ = worker_api.refresh_codex_app_models();
         }
     });
-    schedule_dashboard_refresh(api, dashboard_refresh);
 }
 
 /// Limit model editors to the currently visible Hub window. Windows also
@@ -2813,6 +2547,16 @@ fn show_ai_gw_channel_dialog(
     text: GuiText,
     api: &ApiClient,
     initial: Option<&ProviderConfig>,
+) -> Option<ProviderConfig> {
+    show_provider_editor(parent, text, api, initial, None)
+}
+
+fn show_provider_editor(
+    parent: &Frame,
+    text: GuiText,
+    api: &ApiClient,
+    initial: Option<&ProviderConfig>,
+    gateway: Option<&DashboardRefresh>,
 ) -> Option<ProviderConfig> {
     if initial.is_some_and(|p| p.workbuddy_builtin.is_some()) {
         workbuddy_builtin::show(parent, api, |_| {});
@@ -2848,33 +2592,6 @@ fn show_ai_gw_channel_dialog(
     panel.set_min_size(Size::new(0, 0));
     let root = BoxSizer::builder(Orientation::Vertical).build();
 
-    let help = StaticText::builder(&panel)
-        .with_label(text.ai_gw_channel_editor_help())
-        .build();
-    help.set_foreground_color(theme::theme().ink_muted);
-    help.wrap((minimum_width - 72).max(240));
-    root.add(
-        &help,
-        0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top,
-        18,
-    );
-
-    let scope_help = StaticText::builder(&panel)
-        .with_label(provider_scope_help(
-            initial.map(|provider| provider.name.as_str()).unwrap_or(""),
-            text,
-        ))
-        .build();
-    scope_help.set_foreground_color(theme::theme().ink_secondary);
-    scope_help.wrap((minimum_width - 72).max(240));
-    root.add(
-        &scope_help,
-        0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top,
-        18,
-    );
-
     let workspace = BoxSizer::builder(if stacked {
         Orientation::Vertical
     } else {
@@ -2900,6 +2617,27 @@ fn show_ai_gw_channel_dialog(
         0,
         SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Top | SizerFlag::Bottom,
         14,
+    );
+    let provider_name = initial.map(|p| p.name.as_str()).unwrap_or("");
+    let scope_row = BoxSizer::builder(Orientation::Horizontal).build();
+    let scope = StaticText::builder(&service_panel)
+        .with_label(provider_scope_display(provider_name, text))
+        .build();
+    scope.set_foreground_color(theme::theme().ink_secondary);
+    scope.wrap(service_panel.from_dip(192));
+    let scope_help = setting_groups::info_button(
+        &service_panel,
+        text,
+        text.ai_gw_col_scope(),
+        provider_scope_help(provider_name, text),
+    );
+    scope_row.add(&scope, 0, SizerFlag::AlignCenterVertical, 0);
+    scope_row.add(&scope_help, 0, SizerFlag::AlignCenterVertical, 0);
+    service_sizer.add_sizer(
+        &scope_row,
+        0,
+        SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
+        service_panel.from_dip(14),
     );
     let radio_openai = ai_gw_service_option(
         &service_panel,
@@ -3099,6 +2837,7 @@ fn show_ai_gw_channel_dialog(
         text.provider_type_openai_responses(),
         text.ai_gw_chat_disable_reasoning(),
         text.ai_gw_models_url_help(),
+        text,
     );
     let grid = provider_fields.grid;
     let [
@@ -3128,6 +2867,7 @@ fn show_ai_gw_channel_dialog(
         18,
     );
 
+    let switches = initial.is_none_or(ProviderConfig::has_model_input_switch);
     let model_header = BoxSizer::builder(Orientation::Horizontal).build();
     let model_title = StaticText::builder(&form_panel)
         .with_label(text.ai_gw_models())
@@ -3147,7 +2887,17 @@ fn show_ai_gw_channel_dialog(
         .with_kind(controls::ButtonKind::Ghost)
         .with_label(text.ai_gw_delete_model())
         .build();
-    model_header.add(&model_title, 1, SizerFlag::AlignCenterVertical, 0);
+    model_header.add(&model_title, 0, SizerFlag::AlignCenterVertical, 0);
+    if switches {
+        let info = setting_groups::info_button(
+            &form_panel,
+            text,
+            text.ai_gw_multimodal(),
+            text.ai_gw_multimodal_help(),
+        );
+        model_header.add(&info, 0, SizerFlag::AlignCenterVertical, 0);
+    }
+    model_header.add_stretch_spacer(1);
     model_header.add(
         &fetch_models_button,
         0,
@@ -3172,7 +2922,7 @@ fn show_ai_gw_channel_dialog(
         &form_panel,
         &form_sizer,
         text,
-        initial.is_none_or(ProviderConfig::has_model_input_switch),
+        switches,
     );
     form_panel.set_sizer(form_sizer, true);
     workspace.add(&form_panel, 1, SizerFlag::Expand, 0);
@@ -3251,349 +3001,70 @@ fn show_ai_gw_channel_dialog(
     }
 
     let service_template_applying = Rc::new(RefCell::new(false));
-    if let Some(provider) = initial {
-        bind_locked_ai_gw_service_selection(
-            text,
-            provider.provider_type.clone(),
-            provider.compatibility.as_deref().map(ToOwned::to_owned),
-            ai_gateway::is_minimax_channel(
-                &provider.provider_type,
-                &provider.name,
-                &provider.base_url,
-            ),
-            &radio_openai,
-            &radio_grok,
-            &radio_deepseek,
-            &radio_deepseek_responses,
-            &radio_minimax,
-            &radio_kimi,
-            &radio_anthropic,
-            &radio_glm,
-            &type_input,
-            service_template_applying.clone(),
-        );
-    }
-    if initial.is_none() {
-        let type_input = type_input;
-        let name_input = name_input;
-        let base_url_input = base_url_input;
-        let models_url_input = models_url_input;
-        let key_input = key_input;
-        let models_list = models_list;
+    let presets: [(RadioButton, fn() -> ProviderConfig); 8] = [
+        (radio_openai, || {
+            default_ai_gw_service_provider(ProviderType::OpenAiResponses)
+        }),
+        (radio_grok, || {
+            default_ai_gw_service_provider(ProviderType::GrokResponses)
+        }),
+        (radio_deepseek, || {
+            default_ai_gw_service_provider(ProviderType::ChatCompletions)
+        }),
+        (radio_deepseek_responses, || {
+            default_ai_gw_service_provider(ProviderType::DeepSeekResponses)
+        }),
+        (radio_minimax, default_ai_gw_minimax_service_provider),
+        (radio_kimi, || {
+            default_ai_gw_service_provider(ProviderType::KimiResponses)
+        }),
+        (radio_anthropic, || {
+            default_ai_gw_service_provider(ProviderType::AnthropicMessages)
+        }),
+        (radio_glm, default_ai_gw_glm_service_provider),
+    ];
+    for (radio, preset) in presets {
+        if let Some(provider) = initial {
+            bind_locked_ai_gw_service_radio(
+                text,
+                provider.provider_type.clone(),
+                provider.compatibility.clone(),
+                ai_gateway::is_minimax_channel(
+                    &provider.provider_type,
+                    &provider.name,
+                    &provider.base_url,
+                ),
+                &radio,
+                &radio_openai,
+                &radio_grok,
+                &radio_deepseek,
+                &radio_deepseek_responses,
+                &radio_minimax,
+                &radio_kimi,
+                &radio_anthropic,
+                &radio_glm,
+                &type_input,
+                service_template_applying.clone(),
+            );
+            continue;
+        }
         let model_mapping_rows = model_mapping_rows.clone();
         let model_mapping_model = model_mapping_model.clone();
-        let weight_input = weight_input;
         let service_template_applying = service_template_applying.clone();
         let current_ai_gw_provider_template = current_ai_gw_provider_template.clone();
-        radio_openai.on_selected(move |_| {
-            if radio_openai.get_value() && !*service_template_applying.borrow() {
-                chat_disable_reasoning.enable(false);
-                let provider = default_ai_gw_service_provider(ProviderType::OpenAiResponses);
+        radio.on_selected(move |_| {
+            if radio.get_value() && !*service_template_applying.borrow() {
+                let provider = preset();
+                chat_disable_reasoning.enable(matches!(
+                    provider.provider_type,
+                    ProviderType::ChatCompletions
+                ));
+                if radio_minimax.get_value() {
+                    chat_disable_reasoning.set_value(false);
+                }
                 apply_ai_gw_service_template(
                     text,
-                    provider.clone(),
-                    &radio_openai,
-                    &radio_grok,
-                    &radio_deepseek,
-                    &radio_deepseek_responses,
-                    &radio_minimax,
-                    &radio_kimi,
-                    &radio_anthropic,
-                    &radio_glm,
-                    &zai_access_controls,
-                    &type_input,
-                    &name_input,
-                    &base_url_input,
-                    &models_url_input,
-                    &key_input,
-                    &models_list,
-                    &model_mapping_rows,
-                    &model_mapping_model,
-                    &weight_input,
-                    &service_template_applying,
-                );
-                *current_ai_gw_provider_template.borrow_mut() = provider;
-            }
-        });
-    }
-    if initial.is_none() {
-        let type_input = type_input;
-        let name_input = name_input;
-        let base_url_input = base_url_input;
-        let models_url_input = models_url_input;
-        let key_input = key_input;
-        let models_list = models_list;
-        let model_mapping_rows = model_mapping_rows.clone();
-        let model_mapping_model = model_mapping_model.clone();
-        let weight_input = weight_input;
-        let service_template_applying = service_template_applying.clone();
-        let current_ai_gw_provider_template = current_ai_gw_provider_template.clone();
-        radio_grok.on_selected(move |_| {
-            if radio_grok.get_value() && !*service_template_applying.borrow() {
-                chat_disable_reasoning.enable(false);
-                let provider = default_ai_gw_service_provider(ProviderType::GrokResponses);
-                apply_ai_gw_service_template(
-                    text,
-                    provider.clone(),
-                    &radio_openai,
-                    &radio_grok,
-                    &radio_deepseek,
-                    &radio_deepseek_responses,
-                    &radio_minimax,
-                    &radio_kimi,
-                    &radio_anthropic,
-                    &radio_glm,
-                    &zai_access_controls,
-                    &type_input,
-                    &name_input,
-                    &base_url_input,
-                    &models_url_input,
-                    &key_input,
-                    &models_list,
-                    &model_mapping_rows,
-                    &model_mapping_model,
-                    &weight_input,
-                    &service_template_applying,
-                );
-                *current_ai_gw_provider_template.borrow_mut() = provider;
-            }
-        });
-    }
-    if initial.is_none() {
-        let type_input = type_input;
-        let name_input = name_input;
-        let base_url_input = base_url_input;
-        let models_url_input = models_url_input;
-        let key_input = key_input;
-        let models_list = models_list;
-        let model_mapping_rows = model_mapping_rows.clone();
-        let model_mapping_model = model_mapping_model.clone();
-        let weight_input = weight_input;
-        let service_template_applying = service_template_applying.clone();
-        let current_ai_gw_provider_template = current_ai_gw_provider_template.clone();
-        radio_deepseek.on_selected(move |_| {
-            if radio_deepseek.get_value() && !*service_template_applying.borrow() {
-                chat_disable_reasoning.enable(true);
-                let provider = default_ai_gw_service_provider(ProviderType::ChatCompletions);
-                apply_ai_gw_service_template(
-                    text,
-                    provider.clone(),
-                    &radio_openai,
-                    &radio_grok,
-                    &radio_deepseek,
-                    &radio_deepseek_responses,
-                    &radio_minimax,
-                    &radio_kimi,
-                    &radio_anthropic,
-                    &radio_glm,
-                    &zai_access_controls,
-                    &type_input,
-                    &name_input,
-                    &base_url_input,
-                    &models_url_input,
-                    &key_input,
-                    &models_list,
-                    &model_mapping_rows,
-                    &model_mapping_model,
-                    &weight_input,
-                    &service_template_applying,
-                );
-                *current_ai_gw_provider_template.borrow_mut() = provider;
-            }
-        });
-    }
-    if initial.is_none() {
-        let type_input = type_input;
-        let name_input = name_input;
-        let base_url_input = base_url_input;
-        let models_url_input = models_url_input;
-        let key_input = key_input;
-        let models_list = models_list;
-        let model_mapping_rows = model_mapping_rows.clone();
-        let model_mapping_model = model_mapping_model.clone();
-        let weight_input = weight_input;
-        let service_template_applying = service_template_applying.clone();
-        let current_ai_gw_provider_template = current_ai_gw_provider_template.clone();
-        radio_minimax.on_selected(move |_| {
-            if radio_minimax.get_value() && !*service_template_applying.borrow() {
-                chat_disable_reasoning.enable(true);
-                chat_disable_reasoning.set_value(false);
-                let provider = default_ai_gw_minimax_service_provider();
-                apply_ai_gw_service_template(
-                    text,
-                    provider.clone(),
-                    &radio_openai,
-                    &radio_grok,
-                    &radio_deepseek,
-                    &radio_deepseek_responses,
-                    &radio_minimax,
-                    &radio_kimi,
-                    &radio_anthropic,
-                    &radio_glm,
-                    &zai_access_controls,
-                    &type_input,
-                    &name_input,
-                    &base_url_input,
-                    &models_url_input,
-                    &key_input,
-                    &models_list,
-                    &model_mapping_rows,
-                    &model_mapping_model,
-                    &weight_input,
-                    &service_template_applying,
-                );
-                *current_ai_gw_provider_template.borrow_mut() = provider;
-            }
-        });
-    }
-    if initial.is_none() {
-        let type_input = type_input;
-        let name_input = name_input;
-        let base_url_input = base_url_input;
-        let models_url_input = models_url_input;
-        let key_input = key_input;
-        let models_list = models_list;
-        let model_mapping_rows = model_mapping_rows.clone();
-        let model_mapping_model = model_mapping_model.clone();
-        let weight_input = weight_input;
-        let service_template_applying = service_template_applying.clone();
-        let current_ai_gw_provider_template = current_ai_gw_provider_template.clone();
-        radio_deepseek_responses.on_selected(move |_| {
-            if radio_deepseek_responses.get_value() && !*service_template_applying.borrow() {
-                chat_disable_reasoning.enable(false);
-                let provider = default_ai_gw_service_provider(ProviderType::DeepSeekResponses);
-                apply_ai_gw_service_template(
-                    text,
-                    provider.clone(),
-                    &radio_openai,
-                    &radio_grok,
-                    &radio_deepseek,
-                    &radio_deepseek_responses,
-                    &radio_minimax,
-                    &radio_kimi,
-                    &radio_anthropic,
-                    &radio_glm,
-                    &zai_access_controls,
-                    &type_input,
-                    &name_input,
-                    &base_url_input,
-                    &models_url_input,
-                    &key_input,
-                    &models_list,
-                    &model_mapping_rows,
-                    &model_mapping_model,
-                    &weight_input,
-                    &service_template_applying,
-                );
-                *current_ai_gw_provider_template.borrow_mut() = provider;
-            }
-        });
-    }
-    if initial.is_none() {
-        let type_input = type_input;
-        let name_input = name_input;
-        let base_url_input = base_url_input;
-        let models_url_input = models_url_input;
-        let key_input = key_input;
-        let models_list = models_list;
-        let model_mapping_rows = model_mapping_rows.clone();
-        let model_mapping_model = model_mapping_model.clone();
-        let weight_input = weight_input;
-        let service_template_applying = service_template_applying.clone();
-        let current_ai_gw_provider_template = current_ai_gw_provider_template.clone();
-        radio_kimi.on_selected(move |_| {
-            if radio_kimi.get_value() && !*service_template_applying.borrow() {
-                chat_disable_reasoning.enable(false);
-                let provider = default_ai_gw_service_provider(ProviderType::KimiResponses);
-                apply_ai_gw_service_template(
-                    text,
-                    provider.clone(),
-                    &radio_openai,
-                    &radio_grok,
-                    &radio_deepseek,
-                    &radio_deepseek_responses,
-                    &radio_minimax,
-                    &radio_kimi,
-                    &radio_anthropic,
-                    &radio_glm,
-                    &zai_access_controls,
-                    &type_input,
-                    &name_input,
-                    &base_url_input,
-                    &models_url_input,
-                    &key_input,
-                    &models_list,
-                    &model_mapping_rows,
-                    &model_mapping_model,
-                    &weight_input,
-                    &service_template_applying,
-                );
-                *current_ai_gw_provider_template.borrow_mut() = provider;
-            }
-        });
-    }
-    if initial.is_none() {
-        let type_input = type_input;
-        let name_input = name_input;
-        let base_url_input = base_url_input;
-        let models_url_input = models_url_input;
-        let key_input = key_input;
-        let models_list = models_list;
-        let model_mapping_rows = model_mapping_rows.clone();
-        let model_mapping_model = model_mapping_model.clone();
-        let weight_input = weight_input;
-        let service_template_applying = service_template_applying.clone();
-        let current_ai_gw_provider_template = current_ai_gw_provider_template.clone();
-        radio_anthropic.on_selected(move |_| {
-            if radio_anthropic.get_value() && !*service_template_applying.borrow() {
-                chat_disable_reasoning.enable(false);
-                let provider = default_ai_gw_service_provider(ProviderType::AnthropicMessages);
-                apply_ai_gw_service_template(
-                    text,
-                    provider.clone(),
-                    &radio_openai,
-                    &radio_grok,
-                    &radio_deepseek,
-                    &radio_deepseek_responses,
-                    &radio_minimax,
-                    &radio_kimi,
-                    &radio_anthropic,
-                    &radio_glm,
-                    &zai_access_controls,
-                    &type_input,
-                    &name_input,
-                    &base_url_input,
-                    &models_url_input,
-                    &key_input,
-                    &models_list,
-                    &model_mapping_rows,
-                    &model_mapping_model,
-                    &weight_input,
-                    &service_template_applying,
-                );
-                *current_ai_gw_provider_template.borrow_mut() = provider;
-            }
-        });
-    }
-    if initial.is_none() {
-        let type_input = type_input;
-        let name_input = name_input;
-        let base_url_input = base_url_input;
-        let models_url_input = models_url_input;
-        let key_input = key_input;
-        let models_list = models_list;
-        let model_mapping_rows = model_mapping_rows.clone();
-        let model_mapping_model = model_mapping_model.clone();
-        let weight_input = weight_input;
-        let service_template_applying = service_template_applying.clone();
-        let current_ai_gw_provider_template = current_ai_gw_provider_template.clone();
-        radio_glm.on_selected(move |_| {
-            if radio_glm.get_value() && !*service_template_applying.borrow() {
-                chat_disable_reasoning.enable(false);
-                let provider = default_ai_gw_glm_service_provider();
-                apply_ai_gw_service_template(
-                    text,
-                    provider.clone(),
+                    &provider,
                     &radio_openai,
                     &radio_grok,
                     &radio_deepseek,
@@ -3699,23 +3170,63 @@ fn show_ai_gw_channel_dialog(
     let fetch_models_in_flight = Arc::new(AtomicBool::new(false));
     let fetch_models_closed = Arc::new(AtomicBool::new(false));
     let save_after_fetch = Rc::new(Cell::new(false));
-    let save_label = if initial.is_some() {
+    let default_save_label = if initial.is_some() {
         text.ai_gw_save_channel()
     } else {
         text.ai_gw_create_channel()
     };
+    let name_error = provider_fields.name_error;
+    let show_name_error = move |error: &str| {
+        name_error.set_label(error);
+        name_error.wrap(name_input.get_size().width.max(form_panel.from_dip(180)));
+        name_error.show(!error.is_empty());
+        form_panel.layout();
+        panel.layout();
+        panel.fit_inside();
+    };
+    let original_name = initial
+        .filter(|_| gateway.is_some())
+        .map(|p| p.name.clone());
+    let save_label = move || {
+        let renamed = original_name
+            .as_deref()
+            .is_some_and(|old| old != name_input.get_value().trim());
+        if renamed {
+            match text.locale {
+                GuiLocale::ZhCn => "改名并保存",
+                GuiLocale::EnUs => "Rename and Save",
+            }
+        } else {
+            default_save_label
+        }
+    };
+    let label_on_change = save_label.clone();
+    name_input.on_text_updated(move |_| {
+        if name_error.is_shown() {
+            show_name_error("");
+        }
+        save_button.set_label(label_on_change());
+        footer.layout();
+    });
     let validate_save: Rc<dyn Fn() -> bool> = {
-        let editing_reserved_channel = initial.is_some_and(ProviderConfig::is_client_reserved);
+        let original = initial.cloned();
+        let gateway = gateway.cloned();
         Rc::new(move || {
             let name = strip_nul(&name_input.get_value()).trim().to_string();
-            if name.is_empty() {
-                show_error(&dialog, text.ai_gw_provider_name_empty());
-                return false;
-            }
-            if (is_workbuddy_provider_name(&name) || is_gmclaw_provider_name(&name))
-                && !editing_reserved_channel
-            {
-                show_error(&dialog, text.ai_gw_reserved_provider_name());
+            let snapshot = gateway
+                .as_ref()
+                .and_then(|state| state.last_snapshot.lock().ok());
+            let names = snapshot
+                .as_deref()
+                .and_then(Option::as_ref)
+                .and_then(|s| s.ai_gateway.as_ref())
+                .into_iter()
+                .flat_map(|config| config.providers.iter().map(|p| p.name.as_str()));
+            let error = ai_gateway::provider_name_error(&name, original.as_ref(), names, text);
+            drop(snapshot);
+            if let Some(error) = error {
+                show_name_error(&error);
+                name_input.set_focus();
                 return false;
             }
             let base_url = strip_nul(&base_url_input.get_value()).trim().to_string();
@@ -3861,133 +3372,31 @@ fn show_ai_gw_channel_dialog(
         let start_model_fetch = start_model_fetch.clone();
         fetch_models_button.on_click(move |_| start_model_fetch(false));
     }
-    let fetch_models_timer = Timer::new(&dialog);
-    {
-        let fetch_models_result = fetch_models_result.clone();
-        let fetch_models_in_flight = fetch_models_in_flight.clone();
-        let fetch_models_closed = fetch_models_closed.clone();
-        let save_after_fetch = save_after_fetch.clone();
-        let validate_save = validate_save.clone();
+    // Keep the regular provider form alive through the revision-checked
+    // write. Client-owned copies still return their draft to their own writer.
+    let (save_tx, save_rx) = std::sync::mpsc::channel();
+    let saving = Rc::new(Cell::new(false));
+    let saved = Rc::new(Cell::new(false));
+    let client_draft = Rc::new(RefCell::new(None));
+    let save_loading = loading::LoadingIndicator::for_button(&dialog, save_button);
+    let submit: Rc<dyn Fn()> = {
+        let api = api.clone();
+        let is_gateway = gateway.is_some();
+        let original = initial.cloned();
         let model_mapping_rows = model_mapping_rows.clone();
-        let model_mapping_model = model_mapping_model.clone();
         let current_ai_gw_provider_template = current_ai_gw_provider_template.clone();
-        let fetch_models_loading = fetch_models_loading.clone();
-        fetch_models_timer.on_tick(move |_| {
-            if fetch_models_closed.load(Ordering::SeqCst) {
+        let saving = saving.clone();
+        let save_loading = save_loading.clone();
+        let client_draft = client_draft.clone();
+        Rc::new(move || {
+            if saving.get() {
                 return;
             }
-            let Some(outcome) = fetch_models_result
-                .lock()
-                .ok()
-                .and_then(|mut slot| slot.take())
-            else {
-                return;
-            };
-            fetch_models_loading.finish();
-            fetch_models_button.set_label(text.ai_gw_fetch_models());
-            fetch_models_button.enable(true);
-            panel.enable(true);
-            save_button.enable(true);
-            save_button.set_label(save_label);
-            fetch_models_in_flight.store(false, Ordering::SeqCst);
-            let auto_save = save_after_fetch.replace(false);
-            match outcome {
-                Ok((models, normalized_base_url)) => {
-                    if models.is_empty() {
-                        show_error(&dialog, text.ai_gw_models_empty());
-                    } else {
-                        let mut template = current_ai_gw_provider_template.borrow_mut();
-                        template.base_url =
-                            strip_nul(&base_url_input.get_value()).trim().to_string();
-                        template.confirm_base_url(&normalized_base_url);
-                        drop(template);
-                        base_url_input.change_value(&normalized_base_url);
-                        let existing_aliases =
-                            model_mapping_aliases_by_upstream(&model_mapping_rows);
-                        let text_only = text_only_models(&model_mapping_rows);
-                        replace_model_mapping_rows(
-                            &models_list,
-                            &model_mapping_rows,
-                            &model_mapping_model,
-                            &models,
-                            &existing_aliases,
-                            &text_only,
-                        );
-                        let count = model_mapping_rows.borrow().len();
-                        if auto_save {
-                            if count == 0 {
-                                show_error(&dialog, text.ai_gw_models_empty());
-                            } else if validate_save() {
-                                fetch_models_closed.store(true, Ordering::SeqCst);
-                                dialog.end_modal(ID_OK);
-                            }
-                        } else {
-                            show_info(&dialog, &text.ai_gw_models_fetched(count));
-                        }
-                    }
-                }
-                Err(err) => show_error(&dialog, &text.ai_gw_models_fetch_failed(&err)),
-            }
-        });
-    }
-    fetch_models_timer.start(DIALOG_RESULT_POLL_MS, false);
-    {
-        let dialog = dialog;
-        let fetch_models_closed = fetch_models_closed.clone();
-        cancel_button.on_click(move |_| {
-            fetch_models_closed.store(true, Ordering::SeqCst);
-            dialog.end_modal(ID_CANCEL);
-        });
-    }
-    {
-        let dialog = dialog;
-        let start_model_fetch = start_model_fetch.clone();
-        let model_mapping_rows = model_mapping_rows.clone();
-        let fetch_models_in_flight = fetch_models_in_flight.clone();
-        let fetch_models_closed = fetch_models_closed.clone();
-        save_button.on_click(move |_| {
-            if fetch_models_closed.load(Ordering::SeqCst)
-                || fetch_models_in_flight.load(Ordering::SeqCst)
-                || !validate_save()
-            {
-                return;
-            }
-            if model_mapping_rows.borrow().is_empty() {
-                start_model_fetch(true);
-            } else {
-                fetch_models_closed.store(true, Ordering::SeqCst);
-                dialog.end_modal(ID_OK);
-            }
-        });
-    }
-    {
-        let fetch_models_closed = fetch_models_closed.clone();
-        dialog.on_close(move |event| {
-            fetch_models_closed.store(true, Ordering::SeqCst);
-            event.skip(true);
-        });
-    }
-
-    name_input.set_focus();
-    dialog.center();
-    let result = dialog.show_modal();
-    fetch_models_closed.store(true, Ordering::SeqCst);
-    fetch_models_timer.stop();
-
-    let provider = if result == ID_OK {
-        let name = initial
-            .filter(|provider| provider.is_client_reserved())
-            .map(|provider| provider.name.clone())
-            .unwrap_or_else(|| strip_nul(&name_input.get_value()).trim().to_string());
-        if name.is_empty() {
-            show_error(parent, text.ai_gw_provider_name_empty());
-            None
-        } else if (is_workbuddy_provider_name(&name) || is_gmclaw_provider_name(&name))
-            && !initial.is_some_and(ProviderConfig::is_client_reserved)
-        {
-            show_error(parent, text.ai_gw_reserved_provider_name());
-            None
-        } else {
+            let initial = original.as_ref();
+            let name = initial
+                .filter(|provider| provider.is_client_reserved())
+                .map(|provider| provider.name.clone())
+                .unwrap_or_else(|| strip_nul(&name_input.get_value()).trim().to_string());
             let provider_type = initial
                 .map(|provider| provider.provider_type.clone())
                 .unwrap_or_else(|| {
@@ -4032,7 +3441,7 @@ fn show_ai_gw_channel_dialog(
                 .parse::<u32>()
                 .unwrap_or(100)
                 .max(1);
-            Some(ProviderConfig {
+            let provider = ProviderConfig {
                 desktop_binding: initial.and_then(|p| p.desktop_binding.clone()),
                 import_source: initial.and_then(|p| p.import_source.clone()),
                 gmclaw_parameters: initial.and_then(|p| p.gmclaw_parameters.clone()),
@@ -4059,13 +3468,198 @@ fn show_ai_gw_channel_dialog(
                 timeout_secs: initial
                     .map(|provider| provider.timeout_secs)
                     .unwrap_or(DEFAULT_PROVIDER_TIMEOUT_SECS),
-            })
-        }
-    } else {
-        None
+            };
+            if !is_gateway {
+                client_draft.replace(Some(provider));
+                dialog.end_modal(ID_OK);
+                return;
+            }
+            saving.set(true);
+            panel.enable(false);
+            cancel_button.enable(false);
+            save_button.enable(false);
+            save_loading.start(match text.locale {
+                GuiLocale::ZhCn => "正在保存…",
+                GuiLocale::EnUs => "Saving…",
+            });
+            let api = api.clone();
+            let original = original.clone();
+            let save_tx = save_tx.clone();
+            thread::spawn(move || {
+                let outcome = save_ai_gw_provider(&api, original.as_ref(), provider, text);
+                let refresh = matches!(outcome, Ok(true));
+                let _ = save_tx.send(outcome);
+                if refresh {
+                    let _ = api.refresh_codex_app_models();
+                }
+            });
+        })
     };
+    let fetch_models_timer = Timer::new(&dialog);
+    {
+        let fetch_models_result = fetch_models_result.clone();
+        let fetch_models_in_flight = fetch_models_in_flight.clone();
+        let fetch_models_closed = fetch_models_closed.clone();
+        let save_after_fetch = save_after_fetch.clone();
+        let validate_save = validate_save.clone();
+        let model_mapping_rows = model_mapping_rows.clone();
+        let model_mapping_model = model_mapping_model.clone();
+        let current_ai_gw_provider_template = current_ai_gw_provider_template.clone();
+        let fetch_models_loading = fetch_models_loading.clone();
+        let submit = submit.clone();
+        let saving = saving.clone();
+        let saved = saved.clone();
+        fetch_models_timer.on_tick(move |_| {
+            if fetch_models_closed.load(Ordering::SeqCst) {
+                return;
+            }
+            if saving.get() {
+                let outcome = match save_rx.try_recv() {
+                    Ok(result) => result,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                    Err(_) => Err(ai_gateway::ProviderError::Save(
+                        "未能确认保存结果，请重新读取配置。".into(),
+                    )),
+                };
+                save_loading.finish();
+                saving.set(false);
+                panel.enable(true);
+                save_button.enable(true);
+                cancel_button.enable(true);
+                match outcome {
+                    Ok(_) => {
+                        saved.set(true);
+                        fetch_models_closed.store(true, Ordering::SeqCst);
+                        dialog.end_modal(ID_OK);
+                    }
+                    Err(ai_gateway::ProviderError::Name(error)) => {
+                        show_name_error(&error);
+                        name_input.set_focus();
+                    }
+                    Err(ai_gateway::ProviderError::Save(error)) => {
+                        show_error(&dialog, &text.ai_gw_save_failed(&error));
+                    }
+                }
+                return;
+            }
+            let Some(outcome) = fetch_models_result
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+            else {
+                return;
+            };
+            fetch_models_loading.finish();
+            fetch_models_button.set_label(text.ai_gw_fetch_models());
+            fetch_models_button.enable(true);
+            panel.enable(true);
+            save_button.enable(true);
+            save_button.set_label(save_label());
+            footer.layout();
+            fetch_models_in_flight.store(false, Ordering::SeqCst);
+            let auto_save = save_after_fetch.replace(false);
+            match outcome {
+                Ok((models, normalized_base_url)) => {
+                    if models.is_empty() {
+                        show_error(&dialog, text.ai_gw_models_empty());
+                    } else {
+                        let mut template = current_ai_gw_provider_template.borrow_mut();
+                        template.base_url =
+                            strip_nul(&base_url_input.get_value()).trim().to_string();
+                        template.confirm_base_url(&normalized_base_url);
+                        drop(template);
+                        base_url_input.change_value(&normalized_base_url);
+                        let existing_aliases =
+                            model_mapping_aliases_by_upstream(&model_mapping_rows);
+                        let text_only = text_only_models(&model_mapping_rows);
+                        replace_model_mapping_rows(
+                            &models_list,
+                            &model_mapping_rows,
+                            &model_mapping_model,
+                            &models,
+                            &existing_aliases,
+                            &text_only,
+                        );
+                        let count = model_mapping_rows.borrow().len();
+                        if auto_save {
+                            if count == 0 {
+                                show_error(&dialog, text.ai_gw_models_empty());
+                            } else if validate_save() {
+                                submit();
+                            }
+                        } else {
+                            show_info(&dialog, &text.ai_gw_models_fetched(count));
+                        }
+                    }
+                }
+                Err(err) => show_error(&dialog, &text.ai_gw_models_fetch_failed(&err)),
+            }
+        });
+    }
+    fetch_models_timer.start(DIALOG_RESULT_POLL_MS, false);
+    {
+        let dialog = dialog;
+        let fetch_models_closed = fetch_models_closed.clone();
+        let saving = saving.clone();
+        cancel_button.on_click(move |_| {
+            if saving.get() {
+                return;
+            }
+            fetch_models_closed.store(true, Ordering::SeqCst);
+            dialog.end_modal(ID_CANCEL);
+        });
+    }
+    {
+        let start_model_fetch = start_model_fetch.clone();
+        let model_mapping_rows = model_mapping_rows.clone();
+        let fetch_models_in_flight = fetch_models_in_flight.clone();
+        let fetch_models_closed = fetch_models_closed.clone();
+        let saving = saving.clone();
+        save_button.on_click(move |_| {
+            if fetch_models_closed.load(Ordering::SeqCst)
+                || fetch_models_in_flight.load(Ordering::SeqCst)
+                || saving.get()
+                || !validate_save()
+            {
+                return;
+            }
+            if model_mapping_rows.borrow().is_empty() {
+                start_model_fetch(true);
+            } else {
+                submit();
+            }
+        });
+    }
+    {
+        let fetch_models_closed = fetch_models_closed.clone();
+        dialog.on_close(move |event| {
+            if saving.get()
+                && let WindowEventData::General(raw) = &event
+                && raw.can_veto()
+            {
+                raw.veto();
+                return;
+            }
+            fetch_models_closed.store(true, Ordering::SeqCst);
+            event.skip(true);
+        });
+    }
 
+    name_input.set_focus();
+    dialog.center();
+    let result = dialog.show_modal();
+    fetch_models_closed.store(true, Ordering::SeqCst);
+    fetch_models_timer.stop();
+
+    let provider = client_draft.take();
     dialog.destroy();
+    if saved.get() {
+        if let Some(gateway) = gateway {
+            force_dashboard_refresh(api, gateway);
+        }
+        show_info(parent, text.ai_gw_saved());
+    }
+
     if result == CHATGPT_DIALOG {
         return chatgpt::show_channel_dialog(parent, text, api.clone(), None);
     }
@@ -4119,7 +3713,7 @@ fn apply_ai_gw_dialog_template(
         provider.zai_access_mode,
         is_zai_anthropic_provider(&provider),
     );
-    name_input.change_value(&provider.name);
+    name_input.set_value(&provider.name);
     base_url_input.change_value(&provider.base_url);
     base_url_input.set_tooltip(
         if ai_gateway::is_minimax_channel(
@@ -4146,7 +3740,7 @@ fn apply_ai_gw_dialog_template(
 
 fn apply_ai_gw_service_template(
     text: GuiText,
-    provider: ProviderConfig,
+    provider: &ProviderConfig,
     radio_openai: &RadioButton,
     radio_grok: &RadioButton,
     radio_deepseek: &RadioButton,
@@ -4170,7 +3764,7 @@ fn apply_ai_gw_service_template(
     *service_template_applying.borrow_mut() = true;
     apply_ai_gw_dialog_template(
         text,
-        Some(&provider),
+        Some(provider),
         radio_openai,
         radio_grok,
         radio_deepseek,
@@ -4191,160 +3785,6 @@ fn apply_ai_gw_service_template(
     );
     key_input.change_value("");
     *service_template_applying.borrow_mut() = false;
-}
-
-fn bind_locked_ai_gw_service_selection(
-    text: GuiText,
-    provider_type: ProviderType,
-    compatibility: Option<String>,
-    minimax: bool,
-    radio_openai: &RadioButton,
-    radio_grok: &RadioButton,
-    radio_deepseek: &RadioButton,
-    radio_deepseek_responses: &RadioButton,
-    radio_minimax: &RadioButton,
-    radio_kimi: &RadioButton,
-    radio_anthropic: &RadioButton,
-    radio_glm: &RadioButton,
-    type_input: &TextCtrl,
-    service_template_applying: Rc<RefCell<bool>>,
-) {
-    bind_locked_ai_gw_service_radio(
-        text,
-        provider_type.clone(),
-        compatibility.clone(),
-        minimax,
-        radio_openai,
-        radio_openai,
-        radio_grok,
-        radio_deepseek,
-        radio_deepseek_responses,
-        radio_minimax,
-        radio_kimi,
-        radio_anthropic,
-        radio_glm,
-        type_input,
-        service_template_applying.clone(),
-    );
-    bind_locked_ai_gw_service_radio(
-        text,
-        provider_type.clone(),
-        compatibility.clone(),
-        minimax,
-        radio_minimax,
-        radio_openai,
-        radio_grok,
-        radio_deepseek,
-        radio_deepseek_responses,
-        radio_minimax,
-        radio_kimi,
-        radio_anthropic,
-        radio_glm,
-        type_input,
-        service_template_applying.clone(),
-    );
-    bind_locked_ai_gw_service_radio(
-        text,
-        provider_type.clone(),
-        compatibility.clone(),
-        minimax,
-        radio_grok,
-        radio_openai,
-        radio_grok,
-        radio_deepseek,
-        radio_deepseek_responses,
-        radio_minimax,
-        radio_kimi,
-        radio_anthropic,
-        radio_glm,
-        type_input,
-        service_template_applying.clone(),
-    );
-    bind_locked_ai_gw_service_radio(
-        text,
-        provider_type.clone(),
-        compatibility.clone(),
-        minimax,
-        radio_deepseek,
-        radio_openai,
-        radio_grok,
-        radio_deepseek,
-        radio_deepseek_responses,
-        radio_minimax,
-        radio_kimi,
-        radio_anthropic,
-        radio_glm,
-        type_input,
-        service_template_applying.clone(),
-    );
-    bind_locked_ai_gw_service_radio(
-        text,
-        provider_type.clone(),
-        compatibility.clone(),
-        minimax,
-        radio_deepseek_responses,
-        radio_openai,
-        radio_grok,
-        radio_deepseek,
-        radio_deepseek_responses,
-        radio_minimax,
-        radio_kimi,
-        radio_anthropic,
-        radio_glm,
-        type_input,
-        service_template_applying.clone(),
-    );
-    bind_locked_ai_gw_service_radio(
-        text,
-        provider_type.clone(),
-        compatibility.clone(),
-        minimax,
-        radio_kimi,
-        radio_openai,
-        radio_grok,
-        radio_deepseek,
-        radio_deepseek_responses,
-        radio_minimax,
-        radio_kimi,
-        radio_anthropic,
-        radio_glm,
-        type_input,
-        service_template_applying.clone(),
-    );
-    bind_locked_ai_gw_service_radio(
-        text,
-        provider_type.clone(),
-        compatibility.clone(),
-        minimax,
-        radio_anthropic,
-        radio_openai,
-        radio_grok,
-        radio_deepseek,
-        radio_deepseek_responses,
-        radio_minimax,
-        radio_kimi,
-        radio_anthropic,
-        radio_glm,
-        type_input,
-        service_template_applying.clone(),
-    );
-    bind_locked_ai_gw_service_radio(
-        text,
-        provider_type,
-        compatibility,
-        minimax,
-        radio_glm,
-        radio_openai,
-        radio_grok,
-        radio_deepseek,
-        radio_deepseek_responses,
-        radio_minimax,
-        radio_kimi,
-        radio_anthropic,
-        radio_glm,
-        type_input,
-        service_template_applying,
-    );
 }
 
 fn bind_locked_ai_gw_service_radio(
@@ -5898,7 +5338,7 @@ fn handle_outbound_proxy_selected(
     text: GuiText,
     api: &ApiClient,
     mode: OutboundProxyMode,
-) {
+) -> bool {
     let mut config = load_outbound_proxy_config();
     let previous_mode = config.mode;
     if mode == OutboundProxyMode::Custom {
@@ -5914,11 +5354,11 @@ fn handle_outbound_proxy_selected(
         .build();
         if input.show_modal() != ID_OK {
             sync_outbound_proxy_menu(frame, previous_mode);
-            return;
+            return false;
         }
         let Some(value) = input.get_value() else {
             sync_outbound_proxy_menu(frame, previous_mode);
-            return;
+            return false;
         };
         config.url = value.trim().to_string();
     }
@@ -5935,6 +5375,7 @@ fn handle_outbound_proxy_selected(
                     text.outbound_proxy_restart_message()
                 },
             );
+            true
         }
         Err(err) => {
             sync_outbound_proxy_menu(frame, previous_mode);
@@ -5942,6 +5383,7 @@ fn handle_outbound_proxy_selected(
                 frame,
                 &format!("{}: {err}", text.outbound_proxy_save_failed()),
             );
+            false
         }
     }
 }
@@ -6014,6 +5456,9 @@ struct UiHandles {
     im_account_list: DataViewCtrl,
     im_account_rows: ImAccountRows,
     im_account_model: ImAccountModel,
+    im_action_in_flight: Arc<AtomicBool>,
+    im_page: ScrolledWindow,
+    im_empty: StaticText,
     pending_im_toggle: PendingImToggle,
     delete_im_account_button: Button,
     save_telegram_button: Button,
@@ -6028,15 +5473,14 @@ struct UiHandles {
     ai_gw_provider_model: AiGwProviderModel,
     pending_ai_gw_channel_toggle: PendingAiGwChannelToggle,
     ai_gw_filter_image_generation: CheckBox,
+    image_filter_saving: Rc<Cell<bool>>,
     ai_gw_enable_logging: CheckBox,
     ai_gw_enable_log_details: CheckBox,
     ai_gw_delete_button: Button,
+    ai_gw_selected: StaticText,
     ai_gw_new_button: Button,
     ai_gw_edit_button: Button,
     // Request logs fields
-    request_log_list: DataViewCtrl,
-    request_log_rows: RequestLogRows,
-    request_log_model: RequestLogModel,
     request_log_disabled_hint: StaticText,
     request_log_limit: request_log_limit::Picker,
 }
@@ -6691,125 +6135,9 @@ fn set_actions_enabled(handles: &UiHandles, enabled: bool) {
     handles.connect_wechat_button.enable(enabled);
     handles.connect_wecom_button.enable(enabled);
     handles.save_telegram_button.enable(enabled);
-    handles.delete_im_account_button.enable(enabled);
+    im_accounts::sync_delete_button(handles);
     codex_tab::set_actions_enabled(&handles.codex_tab, enabled);
     set_ai_gw_actions_enabled(handles, enabled);
-}
-
-fn start_request_log_timer(timer_store: &FrameTimerStore) {
-    let store = timer_store.borrow();
-    if let Some(timer) = store.as_ref()
-        && !timer.is_running()
-    {
-        timer.start(REQUEST_LOG_REFRESH_INTERVAL_MS, false);
-    }
-}
-
-fn stop_request_log_timer(timer_store: &FrameTimerStore) {
-    let store = timer_store.borrow();
-    if let Some(timer) = store.as_ref()
-        && timer.is_running()
-    {
-        timer.stop();
-    }
-}
-
-fn force_request_log_refresh(
-    api: &ApiClient,
-    result_store: &RequestLogResultStore,
-    in_flight: &Arc<AtomicBool>,
-) {
-    if in_flight.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let thread_api = api.clone();
-    let result_store = result_store.clone();
-    let in_flight = in_flight.clone();
-    thread::spawn(move || {
-        let outcome = thread_api
-            .ai_gateway_request_logs()
-            .map(|response| response.logs);
-        if let Ok(mut slot) = result_store.lock() {
-            slot.replace(outcome);
-        }
-        in_flight.store(false, Ordering::SeqCst);
-        wxdragon::wake_up_idle();
-    });
-}
-
-fn schedule_request_log_refresh(
-    api: &ApiClient,
-    result_store: &RequestLogResultStore,
-    in_flight: &Arc<AtomicBool>,
-) {
-    if in_flight.load(Ordering::SeqCst) {
-        return;
-    }
-    force_request_log_refresh(api, result_store, in_flight);
-}
-
-fn start_request_log_detail_load(
-    api: &ApiClient,
-    handles: &UiHandles,
-    row: usize,
-    result_store: &RequestLogDetailResultStore,
-    in_flight: &Arc<AtomicBool>,
-) {
-    if in_flight.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let Some(id) = handles.request_log_rows.borrow().get(row).map(|log| log.id) else {
-        in_flight.store(false, Ordering::SeqCst);
-        return;
-    };
-    let thread_api = api.clone();
-    let result_store = result_store.clone();
-    let in_flight = in_flight.clone();
-    thread::spawn(move || {
-        let outcome = thread_api
-            .ai_gateway_request_log_detail(id)
-            .map(|response| response.log)
-            .map_err(|error| error.to_string());
-        if let Ok(mut slot) = result_store.lock() {
-            slot.replace((id, outcome));
-        }
-        in_flight.store(false, Ordering::SeqCst);
-        wxdragon::wake_up_idle();
-    });
-}
-
-fn apply_pending_request_log_detail(
-    frame: &Frame,
-    handles: &UiHandles,
-    result_store: &RequestLogDetailResultStore,
-) {
-    let result = result_store.lock().ok().and_then(|mut slot| slot.take());
-    let Some((_id, result)) = result else {
-        return;
-    };
-    match result {
-        Ok(detail) => {
-            request_log_detail::show(frame, handles.text, &detail);
-        }
-        Err(err) => {
-            show_error(frame, &handles.text.request_log_detail_failed(&err));
-        }
-    }
-}
-
-fn apply_pending_request_logs(handles: &UiHandles, result_store: &RequestLogResultStore) {
-    let result = result_store.lock().ok().and_then(|mut slot| slot.take());
-    let Some(result) = result else {
-        return;
-    };
-    match result {
-        Ok(logs) => {
-            refresh_request_log_list(handles, logs);
-        }
-        Err(err) => {
-            tracing::warn!("failed to load request logs: {err}");
-        }
-    }
 }
 
 fn apply_pending_diagnostics_export(
@@ -6977,19 +6305,21 @@ fn confirm_switch_compatible_connection(parent: &dyn WxWidget, text: GuiText) ->
 }
 
 fn confirm_uninstall_codex_app_config(parent: &dyn WxWidget, text: GuiText) -> bool {
-    feedback::confirm(
+    feedback::confirm_removal(
         parent,
         text.confirm_uninstall_codex_app_title(),
         text.confirm_uninstall_codex_app_message(),
         "移除",
+        text.cancel(),
     )
 }
 
 fn confirm_delete_im_account(parent: &dyn WxWidget, text: GuiText, account_name: &str) -> bool {
-    feedback::confirm(
+    feedback::confirm_removal(
         parent,
         text.confirm_delete_im_account_title(),
         &text.confirm_delete_im_account_message(account_name),
         "删除",
+        text.cancel(),
     )
 }

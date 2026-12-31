@@ -4,6 +4,29 @@ use super::super::{
 };
 use super::*;
 
+fn invoice_total(overview: &Value, key: &str) -> Option<i64> {
+    let sources = overview["sources"].as_array().filter(|v| !v.is_empty())?;
+    sources
+        .iter()
+        .try_fold(0i64, |sum, source| sum.checked_add(source[key].as_i64()?))
+}
+
+#[cfg(test)]
+#[test]
+fn invoice_credit_requires_complete_amounts_and_distinguishes_zero() {
+    let available = |sources: Value| invoice_total(&json!({"sources":sources}), "available_cents");
+    assert_eq!(available(json!([])), None);
+    assert_eq!(available(json!([{"available_cents":100},{}])), None);
+    assert_eq!(
+        available(json!([{"available_cents":100},{"available_cents":-100}])),
+        Some(0)
+    );
+    assert_eq!(
+        available(json!([{"available_cents":0},{"available_cents":1}])),
+        Some(1)
+    );
+}
+
 pub(super) fn invoices(frame: &Frame, api: ApiClient, scope: Value) {
     let chrome = SquadDialog::new(
         frame,
@@ -160,40 +183,61 @@ pub(super) fn invoices(frame: &Frame, api: ApiClient, scope: Value) {
     chrome
         .actions
         .add(&close, 0, SizerFlag::Right, dialog.from_dip(8));
-    let add = Button::builder(&dialog)
-        .with_label("申请开票")
-        .with_kind(ButtonKind::Primary)
-        .build();
+    let add = Button::builder(&dialog).with_label("申请开票").build();
     chrome.actions.add(&add, 0, SizerFlag::default(), 0);
     let status = chrome.status;
     let data: Rc<RefCell<Value>> = Default::default();
     let rows: Rc<RefCell<Vec<Value>>> = Default::default();
     let page = Rc::new(Cell::new(1usize));
     let loading = Rc::new(Cell::new(false));
-    let (pending, p, r) = (loading.clone(), page.clone(), rows.clone());
+    let r = rows.clone();
+    let selected = Rc::new(move || {
+        let i = table.get_next_item(-1, ListNextItemFlag::All, ListItemState::Selected);
+        r.borrow().get(usize::try_from(i).ok()?).cloned()
+    });
+    let (pending, s) = (loading.clone(), selected.clone());
+    let update_row = Rc::new(move || {
+        let row = if pending.get() { None } else { s() };
+        details.enable(row.is_some());
+        let row = row.as_ref().unwrap_or(&Value::Null);
+        files.enable(row["deliveries"].as_array().is_some_and(|v| !v.is_empty()));
+        cancel.enable(row["status"] == "pending");
+        remove.enable(row["status"] == "rejected");
+    });
+    let update = update_row.clone();
+    table.on_item_selected(move |_| update());
+    let update = update_row.clone();
+    table.on_item_deselected(move |_| update());
+    let (pending, p, r, d) = (loading.clone(), page.clone(), rows.clone(), data.clone());
     let set_busy = Rc::new(move |busy: bool| {
         pending.set(busy);
-        for button in [add, details, files, cancel, remove] {
-            button.enable(!busy);
-        }
+        add.enable(!busy);
+        add.set_primary(
+            !busy && invoice_total(&d.borrow(), "available_cents").is_some_and(|v| v > 0),
+        );
+        update_row();
         previous.enable(!busy && p.get() > 1);
         next.enable(!busy && r.borrow().len() >= 50);
     });
     let (d, r, p, busy) = (data.clone(), rows.clone(), page.clone(), set_busy.clone());
     let apply = Rc::new(move |value: Option<Value>, page_number: usize| {
         let Some(value) = value else {
+            *d.borrow_mut() = Value::Null;
+            for amount in amounts {
+                amount.set_label("—");
+                amount.set_tooltip("");
+            }
             busy(false);
             return;
         };
-        let sources = value["sources"].as_array().cloned().unwrap_or_default();
-        let sum =
-            |key: &str| sources.iter().filter_map(|v| v[key].as_i64()).sum::<i64>() as f64 / 100.;
         for (amount, key) in
             amounts
                 .iter()
                 .zip(["available_cents", "pending_cents", "issued_cents"])
         {
-            let text = crate::desktop::squad_money::cny(sum(key));
+            let text = invoice_total(&value, key)
+                .map(|cents| crate::desktop::squad_money::cny(cents as f64 / 100.))
+                .unwrap_or_else(|| "—".into());
             amount.set_label(&text);
             amount.set_tooltip(&text);
         }
@@ -277,16 +321,7 @@ pub(super) fn invoices(frame: &Frame, api: ApiClient, scope: Value) {
                 }
             },
         ) {
-            busy(false);
-        }
-    });
-    let r = rows.clone();
-    let selected = Rc::new(move || {
-        let i = table.get_next_item(-1, ListNextItemFlag::All, ListItemState::Selected);
-        if i < 0 {
-            None
-        } else {
-            r.borrow().get(i as usize).cloned()
+            apply(None, page_number);
         }
     });
     let (a, f, d, s, l, p) = (
@@ -326,9 +361,13 @@ pub(super) fn invoices(frame: &Frame, api: ApiClient, scope: Value) {
                 );
                 return;
             }
-            if super::super::external_import::confirm(
+            let action = if operation == "cancel" { "撤销申请" } else { "删除申请" };
+            if super::super::feedback::confirm_removal(
                 &f,
+                action,
                 if operation == "cancel" { "撤销此开票申请？" } else { "删除此退回申请？" },
+                action,
+                "取消",
             ) {
                 let (refresh, page, done) = (l.clone(), p.clone(), busy.clone());
                 busy(true);
@@ -462,12 +501,7 @@ fn apply_invoice(frame: &Frame, api: ApiClient, scope: &Value, overview: &Value)
             .unwrap()
             .retain(|(_, v)| v == "balance");
     }
-    let available = overview["sources"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s["available_cents"].as_i64())
-        .sum::<i64>();
+    let available = invoice_total(overview, "available_cents");
     let rate = overview["tax_settings"]["tax_rate_bps"]
         .as_i64()
         .unwrap_or(0);
@@ -489,6 +523,7 @@ fn apply_invoice(frame: &Frame, api: ApiClient, scope: &Value, overview: &Value)
         fields,
         options,
         move |body| {
+            let available = available.ok_or("可开票额度未读取完整，请返回后重新读取")?;
             let cents = body["amount_cents"].as_i64().unwrap_or(0);
             if cents <= 0 || cents > available {
                 return Err(format!(

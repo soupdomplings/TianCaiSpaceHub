@@ -35,6 +35,18 @@ pub(super) struct SettingsCard {
 }
 
 impl SettingsCard {
+    pub fn divide(&self) {
+        let line = Panel::builder(&self.panel).build();
+        line.set_background_color(theme::theme().divider);
+        line.set_min_size(Size::new(1, 1));
+        self.body.add(
+            &line,
+            0,
+            SizerFlag::Expand | SizerFlag::Top | SizerFlag::Bottom,
+            self.panel.from_dip(theme::SPACE_MD),
+        );
+    }
+
     pub fn new(page: &ScrolledWindow, pair: &GridSizer, title: &str) -> Self {
         let panel = Panel::builder(page)
             .with_style(PanelStyle::TabTraversal)

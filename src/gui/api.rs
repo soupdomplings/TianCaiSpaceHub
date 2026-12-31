@@ -40,9 +40,10 @@ pub(super) enum ModelListRefresh {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum EnhancedLaunchError {
-    CdpStartTimeout(String),
-    Other(String),
+pub(super) struct EnhancedLaunchError {
+    pub(super) detail: String,
+    pub(super) cdp_start_timeout: bool,
+    pub(super) report: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -60,18 +61,12 @@ impl std::fmt::Display for RequestLogDetailError {
     }
 }
 
-impl EnhancedLaunchError {
-    fn from_response(status: reqwest::StatusCode, body: &str) -> Self {
-        let parsed = serde_json::from_str::<Value>(body).unwrap_or_default();
-        let detail = parsed["error"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("HTTP {status}: {body}"));
-        if parsed["code"].as_str() == Some("codex_cdp_start_timeout") {
-            Self::CdpStartTimeout(detail)
-        } else {
-            Self::Other(detail)
+impl From<String> for EnhancedLaunchError {
+    fn from(detail: String) -> Self {
+        Self {
+            detail,
+            cdp_start_timeout: false,
+            report: None,
         }
     }
 }
@@ -368,27 +363,46 @@ impl ApiClient {
         )
     }
 
-    pub(super) fn launch_codex_app_enhanced(
-        &self,
-    ) -> Result<serde_json::Value, EnhancedLaunchError> {
+    pub(super) fn launch_codex_app_enhanced(&self) -> Result<Option<Value>, EnhancedLaunchError> {
         let path = "/api/codex-app/enhanced-launch";
-        let response = self
-            .send_request(
-                self.http
-                    .post(self.url(path))
-                    .timeout(GUI_CODEX_ENHANCED_LAUNCH_TIMEOUT),
-                true,
-            )
-            .map_err(EnhancedLaunchError::Other)?;
+        let response = self.send_request(
+            self.http
+                .post(self.url(path))
+                .timeout(GUI_CODEX_ENHANCED_LAUNCH_TIMEOUT),
+            true,
+        )?;
         let status = response.status();
-        let body = response
-            .text()
-            .map_err(|err| EnhancedLaunchError::Other(err.to_string()))?;
-        if !status.is_success() {
-            return Err(EnhancedLaunchError::from_response(status, &body));
+        let body = response.text().map_err(|err| err.to_string())?;
+        let mut parsed: Value = self.parse_response(path, &body)?;
+        let report = parsed
+            .get_mut("report")
+            .filter(|v| v.is_object())
+            .map(Value::take);
+        if status.is_success() && parsed["ok"] == true {
+            return Ok(report);
         }
-        self.parse_response(path, &body)
-            .map_err(EnhancedLaunchError::Other)
+        Err(EnhancedLaunchError {
+            detail: parsed["error"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("HTTP {status}")),
+            cdp_start_timeout: parsed["code"].as_str() == Some("codex_cdp_start_timeout"),
+            report,
+        })
+    }
+
+    pub(super) fn recheck_enhanced_launch(&self, launch_id: &str) -> Result<Option<Value>, String> {
+        let body: Value = self.post_json_with_timeout(
+            "/api/codex-app/enhanced-launch/recheck",
+            &serde_json::json!({ "launchId": launch_id }),
+            Duration::from_secs(6),
+        )?;
+        match body {
+            Value::Null => Ok(None),
+            report if report["launchId"] == launch_id => Ok(Some(report)),
+            _ => Err("增强启动记录已更新，请重新检测。".into()),
+        }
     }
 
     pub(super) fn codex_app_enhanced_preflight(
@@ -589,10 +603,6 @@ impl ApiClient {
             &serde_json::json!({"revision": revision}),
             GUI_CONFIG_TIMEOUT,
         )
-    }
-
-    pub(super) fn ai_gateway_request_logs(&self) -> Result<RequestLogsResponse, String> {
-        self.get_with_timeout("/ai-gateway/request-logs?limit=200", GUI_CONFIG_TIMEOUT)
     }
 
     pub(super) fn ai_gateway_request_log_detail(
@@ -865,8 +875,15 @@ mod tests {
                 match index {
                     0 => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":detail}))),
                     1 => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":detail,"code":"different_timeout"}))),
-                    2 => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":detail,"code":"codex_cdp_start_timeout"}))),
-                    _ => (StatusCode::OK, Json(json!({"ok":true,"report":{"ready":true}}))),
+                    2 => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                        "error":detail, "code":"codex_cdp_start_timeout", "report":{"elapsedMs":30000}
+                    }))),
+                    3 => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                        "ok":false, "error":detail, "report":{"elapsedMs":21}
+                    }))),
+                    4 => (StatusCode::OK, Json(json!({"ok":false,"error":detail,"report":"invalid"}))),
+                    5 => (StatusCode::OK, Json(json!({"ok":true}))),
+                    _ => (StatusCode::OK, Json(json!({"ok":true,"report":{"ready":true,"browserUi":false}}))),
                 }
             }
         }));
@@ -877,12 +894,23 @@ mod tests {
             let api = ApiClient::new(url, GuiText::new(crate::gui::text::GuiLocale::ZhCn));
             let text = "The client did not respond in 30 seconds.";
             for _ in 0..2 {
-                assert_eq!(api.launch_codex_app_enhanced(), Err(EnhancedLaunchError::Other(text.into())));
+                assert_eq!(api.launch_codex_app_enhanced(), Err(text.to_owned().into()));
             }
-            assert_eq!(api.launch_codex_app_enhanced(), Err(EnhancedLaunchError::CdpStartTimeout(text.into())));
-            assert_eq!(api.launch_codex_app_enhanced().unwrap()["report"]["ready"], true);
+            let timeout = api.launch_codex_app_enhanced().unwrap_err();
+            assert!(timeout.cdp_start_timeout);
+            assert_eq!(timeout.detail, text);
+            assert_eq!(timeout.report, Some(json!({"elapsedMs":30000})));
+            let failure = api.launch_codex_app_enhanced().unwrap_err();
+            assert!(!failure.cdp_start_timeout);
+            assert_eq!(failure.report, Some(json!({"elapsedMs":21})));
+            assert_eq!(api.launch_codex_app_enhanced(), Err(text.to_owned().into()));
+            assert_eq!(api.launch_codex_app_enhanced(), Ok(None));
+            assert_eq!(
+                api.launch_codex_app_enhanced(),
+                Ok(Some(json!({"ready":true,"browserUi":false})))
+            );
         }).await.unwrap();
-        assert_eq!(replies.load(Ordering::SeqCst), 4);
+        assert_eq!(replies.load(Ordering::SeqCst), 7);
         server.abort();
     }
     #[test]
@@ -962,13 +990,6 @@ mod tests {
         assert!(snapshot.im_accounts.is_none());
         assert!(snapshot.ai_gateway.is_none());
     }
-}
-
-#[derive(Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct RequestLogsResponse {
-    #[serde(default)]
-    pub(super) logs: Vec<RequestLogItem>,
 }
 
 #[derive(Clone, Default, Deserialize, PartialEq)]

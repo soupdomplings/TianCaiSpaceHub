@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hub 第二轮评审 · 交互与代码精简</title>
+<style>
+:root{font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;color:#1d1d1f;background:#fff;--muted:#63666f;--stroke:#dedfe5;--soft:#f5f5f7;--blue:#0664c5;--wash:#e5efff;--head:74px;--accent:#b94b13}
+*{box-sizing:border-box}
+body,h1,h2,p,figure{margin:0}button,select,input{font:inherit;color:inherit;min-width:0;border:none;background:transparent}button,select,summary{cursor:pointer}button{color:var(--blue);padding:5px 9px;border-radius:8px;font-size:14px}button:hover{background:var(--wash)}button:disabled{opacity:.38;pointer-events:none}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #1486ef;outline-offset:2px}a{color:var(--blue);text-underline-offset:3px}a:hover{text-decoration:underline}
+[hidden]{display:none!important}
+header,.top,.brand,.total,.arrows,.tools,figcaption,.viewerbar,.picks,.tiny,.tabs,.segment,#tags,.footer,.smallgroup{display:flex;align-items:center;gap:10px}
+header{height:var(--head);padding:0 26px 0 21px;border-bottom:1px solid var(--stroke);background:white}
+.brand{gap:12px;margin-right:auto;line-height:1.35}.brand strong{font-size:17px}.brand span{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.total{font-size:13px;color:var(--muted);padding-right:18px;border-right:1px solid var(--stroke)}#menu{display:none}
+.layout{display:grid;grid-template-columns:288px minmax(0,1fr);height:calc(100dvh - var(--head))}
+aside{background:var(--soft);min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--stroke)}
+.filters{padding:18px 15px 0}.filters input,.picks select{width:100%;background:white;border:1px solid #d9dbe1;border-radius:8px;padding:7px 10px;font-size:13px}
+.segment{background:#e6e6ea;border-radius:9px;gap:0;padding:3px;margin:12px 0}.segment button{flex:1;color:#454550;font-size:13px;white-space:nowrap;padding:4px 0}
+.segment button[aria-pressed=true]{background:white;border-radius:7px;box-shadow:0 1px 4px #0002;color:#17171c;font-weight:600}
+.picks{gap:6px}.picks select{flex:1;padding:6px 3px}.picks select:first-child{flex:1.32}
+.tiny{justify-content:space-between;color:var(--muted);font-size:12px;margin:7px 0 4px}.tiny button{font-size:12px}
+nav{padding:0 10px 20px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#c8cad1 transparent}
+nav h2{font-size:12px;color:var(--muted);font-weight:600;padding:10px 9px 4px}
+nav button{display:block;width:100%;text-align:left;color:inherit;line-height:1.45;padding:10px 10px 11px;margin:2px 0;border-radius:10px;font-size:13px}
+nav button:hover{background:#ebebef}
+nav button span{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:12px;margin-bottom:4px}
+nav button b{margin-left:auto;font-size:11px;font-weight:600;white-space:nowrap}
+nav button[aria-current=true]{background:var(--wash);color:#074f9b;font-weight:600}
+nav button[aria-current=true] span{color:#125894}
+.p1{color:#a33e18}.p2{color:#125fab}.p0{color:#117548}
+main{overflow:auto;padding:22px clamp(20px,2.5vw,52px) 30px;min-width:0}main>*{max-width:1600px;margin-inline:auto}
+.top,.viewerbar,.footer,figcaption,.tools{justify-content:space-between}
+.bread{font-size:14px;font-weight:550;color:var(--blue)}
+.arrows{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.arrows button,header button{background:var(--soft);padding:6px 11px}
+.arrows button[aria-label^=上],.arrows button[aria-label^=下]{font:24px/20px "Segoe UI",sans-serif}
+h1{font-size:clamp(22px,1.9vw,32px);letter-spacing:-.025em;line-height:1.35;margin-block:10px 12px;text-wrap:balance}
+#tags{gap:7px;flex-wrap:wrap;color:var(--muted);font-size:12px}#tags span{padding:3px 9px;border-radius:6px;background:var(--soft)}#tags .p1{background:#fff0e8}#tags .p2{background:#eaf3ff}#tags .p0{background:#e8f8ee}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(292px,29%);align-items:start;gap:clamp(20px,2.2vw,40px);margin-top:22px}
+article,.notes{min-width:0}.tools{margin-bottom:12px;gap:5px}.tools button{font-size:13px}.tools>button{flex-shrink:0}
+.tabs{gap:4px;flex-wrap:wrap}.tabs button{color:var(--muted);font-weight:500}.tabs button[aria-pressed=true]{background:var(--wash);color:#0659b5;font-weight:600}
+#zoom{background:#f0f1f4;padding:12px;cursor:zoom-in;border-radius:14px;display:grid;place-items:center;width:100%;min-height:230px;border:1px solid #e1e2e7}
+.picture{position:relative;display:block;line-height:0;max-width:100%}.picture img{display:block;max-width:100%;height:auto;box-shadow:0 2px 10px #14203114}
+.marker{position:absolute;border:2px solid #e05016;box-shadow:0 0 0 1px #fff9,0 0 0 3px #ed712c24;border-radius:6px;pointer-events:none}
+figcaption{padding:10px 0;font-size:13px;gap:5px}figcaption button{flex-shrink:0;font-size:13px}
+#caption:before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;border:2px solid #e05016;margin-right:7px;vertical-align:-1px}#caption.plain:before{display:none}
+#evidence,.footer,.reading,.smallgroup{color:var(--muted);font-size:13px}#evidence{padding:11px 0;border-top:1px solid var(--stroke)}
+.smallgroup{flex-wrap:wrap;gap:6px}.smallgroup button{font-size:13px;background:var(--soft)}.smallgroup:empty{display:none}
+.notes section{padding:16px 0;border-top:1px solid var(--stroke)}
+.notes section:first-child{padding-top:4px;border:none}
+h2{font-size:16px;font-weight:650}.notes p{line-height:1.78;font-size:14px;color:#393940;margin-top:6px}
+#copybox{background:#f1f6fe;border-radius:12px;color:#203e67;font-size:13px;line-height:1.65;margin-top:12px;padding:12px 14px}
+#copybox strong{color:#115caa;display:block;margin-bottom:6px;font-size:12px}
+#copybox>div+div{padding-top:6px;margin-top:6px;border-top:1px solid #dce6f5}
+details{padding:12px 0;border-top:1px solid var(--stroke);font-size:13px;color:var(--muted)}
+#source{font:12px/1.8 Consolas,monospace;margin:8px 0;overflow-wrap:anywhere}
+.footer{border-top:1px solid var(--stroke);margin-top:22px;padding-top:13px}
+#none{padding:80px;text-align:center}
+
+.viewerbar{padding:13px 18px;border-bottom:1px solid var(--stroke);position:sticky;top:0;background:#fff;z-index:1}.viewerbar strong{font-size:16px}.viewerbar button{white-space:nowrap}.viewerbar .arrows{gap:4px}
+dialog{border:1px solid var(--stroke);border-radius:16px;padding:0;max-width:min(96vw,1500px);max-height:95vh;width:min(96vw,1500px);height:95vh;box-shadow:0 18px 60px #1115;color:#1d1d1f}dialog::backdrop{background:#0007}#viewscroll{overflow:auto;display:grid;place-items:center;padding:26px;background:#f4f5f7;height:calc(100% - 58px)}#viewscroll .picture{display:block;max-width:none}#big{max-width:92vw;max-height:82vh}#method{width:min(720px,92vw);height:auto;max-height:84vh}.reading{padding:22px 25px 27px;overflow:auto;color:#3d3d43}.reading h2{margin:15px 0 4px;color:#17171b}.reading p{margin:7px 0 14px}.reading ul{margin:5px 0 15px;padding-left:22px}.reading a{color:var(--blue)}
+@media(max-width:1080px){.split{grid-template-columns:minmax(0,1fr) 34%}.total{display:none}}
+@media(max-width:760px){:root{--head:62px}header{padding:0 13px}.brand svg{width:30px;height:30px}.brand strong{font-size:14px}.brand span{font-size:11px}.total,#about{display:none}#menu{display:block}.layout{display:block;height:calc(100dvh - var(--head));position:relative}aside{position:absolute;left:-300px;top:0;bottom:0;width:288px;z-index:2;box-shadow:4px 0 20px #0002;transition:left .18s}aside.open{left:0}main{padding:16px 15px 28px}.split{display:block;margin-top:16px}.notes{margin-top:18px}.tools{align-items:flex-start}.tabs{max-width:75%}#zoom{min-height:180px}.footer{margin-top:14px}}
+
+#zoom .picture,#viewscroll .picture{width:fit-content}
+#zoom .picture img{max-height:62vh}
+#viewscroll.pixel{display:block;text-align:center}#viewscroll.pixel .picture{margin:auto}#viewscroll.pixel #big{max-width:none;max-height:none}
+#viewscroll:not(.pixel) #big{max-width:calc(95vw - 55px);max-height:calc(94dvh - 120px)}
+.arrows button:hover,header button:hover{background:var(--wash)}
+nav button span{line-height:1.25}nav button b{flex-shrink:0}
+.reading{font-size:14px}.reading h2:first-child{margin-top:0}
+@media(max-width:1180px){.layout{grid-template-columns:256px minmax(0,1fr)}.split{grid-template-columns:1fr}#zoom .picture img{max-height:62vh}.notes{display:grid;grid-template-columns:1fr 1fr;gap:16px}.notes section,.notes section:first-child{padding:12px 0;border-top:1px solid var(--stroke)}#source{font-size:11px}}
+@media(max-width:760px){.notes{display:block}.layout{height:auto;min-height:calc(100dvh - var(--head))}aside{position:fixed;top:var(--head);display:none}aside.open{display:flex}header{position:sticky;top:0;z-index:3;gap:4px}#about{display:block;font-size:12px;padding:6px}#menu{font-size:12px;padding:6px}
+main{overflow:visible}.viewerbar{flex-wrap:wrap}.viewerbar .arrows button{font-size:12px;padding:5px 7px}#stepname{font-size:12px}#viewscroll{height:calc(100% - 125px)}#viewscroll:not(.pixel) #big{max-height:calc(94dvh - 175px)}
+#none{padding:40px}#zoom{padding:6px}#zoom .picture img{max-width:100%}.footer{font-size:11px}.footer button{white-space:nowrap}.bread{font-size:12px}.top{gap:6px}.arrows{gap:5px}.tabs button{font-size:12px;padding:4px 5px}}
+@media(max-width:390px){.brand svg{display:none}.brand span{font-size:10px}}
+@media(prefers-reduced-motion:reduce){aside{transition:none}}
+
+.sketch{width:100%;background:#f5f5f7;padding:12px 16px 16px;border-radius:13px}.legend{font-size:12px;font-weight:550;margin-bottom:8px;color:#626770}
+.mock{padding:12px 18px 6px;background:white;border-radius:11px;color:#27272b}.mock b{font-size:15px}
+.line{display:flex;align-items:center;justify-content:space-between;gap:3px 12px;padding:7px 0;flex-wrap:wrap;overflow-wrap:anywhere}
+.line+.line{border-top:1px solid #ebebed}.line span+span{color:#5d626d}.line.good span+span{color:#187341;font-weight:550}.line.action span+span{color:#0061c4;font-weight:550}.line.danger span+span,.line.bad span:first-child{color:#b42820}
+:root{--bar:#eef0f4}
+button.primary,#choices button[aria-pressed=true]{background:#0664c5;color:white;font-weight:600}
+button.primary:hover,#choices button[aria-pressed=true]:hover{background:#064f9d}
+.progress{display:grid;gap:4px;min-width:135px;margin-right:10px;font-size:13px;font-variant-numeric:tabular-nums}
+#meter{appearance:none;border:none;border-radius:10px;height:4px;width:100%;background:#e6e8ed;accent-color:var(--blue)}
+#meter::-webkit-progress-bar{background:#e6e8ed;border-radius:10px}
+#meter::-webkit-progress-value{background:var(--blue);border-radius:10px}
+.tiny{gap:4px}.tiny button{padding:6px 4px}
+#status{font-size:13px;max-width:111px;flex:1;color:#262731;padding:5px 2px;border:1px solid #d9dbe1;border-radius:8px;background:white}
+#list small{display:block;color:var(--muted);font-size:12px;font-weight:500;line-height:1.25;margin-top:5px}
+#list small[data-state=pending]{font-weight:400}
+#list small[data-state=accept],#list small[data-state=custom]{color:#0c714a;font-weight:600}
+#list small[data-state=draft],#list small[data-state=later],.warning,#required{color:#9d4214}
+#list small:not([data-state=pending])::before{content:'';display:inline-block;width:6px;height:6px;margin:0 6px 2px 0;border-radius:50%;background:currentColor}
+#workspace{display:grid;grid-template-rows:minmax(0,1fr) auto;min-width:0;min-height:0}
+#decision{border-top:1px solid var(--stroke);background:#fcfcfd;box-shadow:0 -4px 14px #25374405;padding:14px clamp(20px,2.5vw,52px)}
+.decisionBar,#editor{max-width:1600px;margin-inline:auto}
+.decisionBar,.editTitle{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.decisionTitle{font-size:14px;line-height:1.5;white-space:nowrap;margin-right:9px}
+#saveState{display:block;color:var(--muted);font-size:12px}
+#saveState.warning,#storageInfo.warning{color:#9d4214;font-weight:600}
+#choices{margin:0;background:#e8eaef;flex-wrap:wrap;max-width:100%}
+#choices button{flex:auto;padding:6px 14px;color:#2e303a}
+#choices button[aria-pressed=true]{color:#fff}
+#choices button:hover:not([aria-pressed=true]){background:#fff9}
+#unread{margin-left:auto;font-weight:550}
+#undo{font-size:13px;color:var(--muted)}
+#editor{margin-bottom:10px}
+.editTitle{font-size:13px;margin-bottom:6px;min-height:28px}
+.editTitle label{font-weight:600}
+#quote{margin-left:auto;padding:3px 8px;font-size:13px}
+textarea{font-family:inherit;font-size:14px;line-height:1.6;color:inherit;display:block;border-radius:9px;background:white;border:1px solid #c5c8d1;width:100%;resize:vertical;padding:8px 12px;min-height:56px;max-height:28vh}
+textarea:focus-visible{outline:3px solid #1486ef;outline-offset:1px}
+#review{width:min(760px,94vw);height:auto;max-height:min(88dvh,910px);overflow:hidden}
+#review[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+#reviewBody{padding:18px 24px;overflow:auto;font-size:14px;overscroll-behavior:contain}
+#totals{font-size:18px;font-weight:600;margin-bottom:8px}
+.hint{font-size:13px;color:var(--muted);margin:4px 0}
+#notice:not(:empty),#recovery{padding:10px 14px;background:#eff6ff;border-radius:10px;color:#144782;margin:12px 0}
+#recovery{background:#fff3e8;color:#702e10}
+#recovery p{margin-bottom:10px}
+#groups{margin-top:18px}
+#groups summary{font-size:15px;font-weight:600;color:#212327}
+#groups details[open] summary{margin-bottom:8px}
+.entry{padding:5px 0}
+.entry button{display:block;text-align:left;font-weight:550;padding:4px 8px;margin-left:-8px}
+.entry p{white-space:pre-wrap;overflow-wrap:anywhere;color:#38383f;font-size:14px}
+.reviewTools{border-top:1px solid var(--stroke);display:flex;align-items:center;padding:15px 22px;gap:8px;flex-wrap:wrap}
+.reviewTools button{font-size:13px;padding:7px 10px}
+#backup{margin-left:auto}
+@media(max-width:1180px){
+ .decisionBar{gap:5px}.decisionTitle{margin-right:6px}
+ #choices button{padding:6px 10px}#undo,#unread{padding:6px 5px;font-size:13px}
+}
+@media(max-width:1000px){
+ .decisionTitle{display:flex;gap:12px;align-items:center;width:100%;justify-content:space-between}
+ #decision{padding-block:10px}.progress{min-width:110px}
+}
+@media(max-width:855px){
+ #choices button{padding-inline:7px}#undo{padding-inline:3px}
+}
+@media(max-width:760px){
+ #workspace{display:block}
+ #decision{position:sticky;bottom:0;padding:10px 14px calc(10px + env(safe-area-inset-bottom));z-index:1}
+ #choices{flex:1 0 100%}#choices button{font-size:13px;padding:7px 4px}
+ #editor textarea{max-height:20dvh}
+ .decisionTitle{width:auto;flex:1;gap:6px;font-size:13px;justify-content:flex-start}
+ #saveState{font-size:11px}
+ #unread,#undo{font-size:12px}
+ #undo{order:-1}#unread{order:-1}.decisionTitle{order:-2}
+ header{gap:6px}#results{padding:7px 9px;font-size:13px;white-space:nowrap}
+ .progress{min-width:0;margin-right:4px;font-size:12px}
+ #reviewBody{padding:15px 17px}
+ .reviewTools{gap:5px;padding:10px 12px;justify-content:space-between}
+ .reviewTools button{font-size:12px;padding:6px 4px}
+ #backup{margin-left:0}
+}
+@media(max-width:570px){
+ .brand svg{display:none}.brand span{font-size:10px}
+ #about{font-size:11px;padding-inline:3px}
+ .decisionTitle{display:block;margin-right:0}#saveState{display:block}
+}
+@media(max-width:465px){
+ .brand span{display:none}.brand strong{font-size:13px}.progress{font-size:11px}
+ #about{display:none}
+}
+@media(max-width:355px){
+ header{padding-inline:8px}.brand strong{font-size:12px}
+ #decision{padding-inline:8px}#choices button{font-size:12px}#results{padding-inline:6px}
+}
+
+
+#codebox,#demo{background:#f5f5f7;border:1px solid #e3e5eb;border-radius:15px;padding:17px 19px;margin-bottom:16px}
+#demo{grid-row:1;background:#f1f6fe}
+#codebox:not([hidden])+#demo:not([hidden]){margin-top:0}
+.subhead{font-size:13px;font-weight:650;color:#434754}
+.srcLine{padding:10px 0 0;line-height:1.5;overflow-wrap:anywhere}
+.srcLine span{font:12px/1.55 Consolas,monospace;color:#51586a}
+.srcLine code{display:block;font:13px/1.65 Consolas,monospace;color:#154270;white-space:pre-wrap;user-select:text}
+.demoRow,.playbar{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-top:14px}
+.unit{flex:1 1 150px}.unit small,.playbar label{font-size:12px;color:#435673;white-space:normal}
+.sample{margin-top:6px;background:white;padding:11px 6px;border:1px solid #dae2f1;border-radius:9px;font-size:14px;text-align:center;position:relative;overflow:hidden}
+.sample.toast{color:white;background:#20252c}.sample i{position:absolute;bottom:0;left:0;width:100%;height:3px;background:#82dfb5;transform-origin:left}
+.sample.waiting:after{content:'';width:12px;height:12px;border:2px solid #a9c5f5;border-top-color:#0658ba;position:absolute;right:8px;top:calc(50% - 8px);border-radius:50%;animation:turn .85s linear infinite}
+@keyframes turn{to{transform:rotate(360deg)}}.playbar input{vertical-align:middle}
+article:has(#demo:not([hidden])){display:flex;flex-direction:column}#demo{order:-1}
+@media(max-width:610px){#codebox,#demo{padding:12px}.srcLine code{font-size:12px}}
+</style>
+</head>
+<body>
+<header>
+ <div class="brand"><svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#0767d3"/><path d="M9 11.5h18m-9 0v15" stroke="white" stroke-linecap="round" stroke-width="3.1"/></svg><div><strong>Hub 第二轮评审</strong><span>交互与代码精简　·　2026.12.30</span></div></div>
+ <div class="progress"><span id="progress"></span><progress id="meter" aria-label="已评审"></progress></div>
+ <button id="about">审查说明</button><button id="results" class="primary" aria-haspopup="dialog">评审结果</button><button id="menu" aria-expanded="false" aria-controls="side">目录</button>
+</header>
+<div class="layout">
+<aside id="side" aria-label="审查目录">
+ <section class="filters">
+ <input id="query" type="search" placeholder="搜索入口、问题或编号" aria-label="搜索入口、问题或编号">
+ <div class="segment" id="levels" role="group" aria-label="优先级"></div>
+ <div class="picks"><select id="part" aria-label="筛选入口"></select><select id="proof" aria-label="筛选依据"><option value="">全部依据</option><option value="0">离屏复现</option><option value="1">画面可见</option><option value="2">源码推断</option></select></div>
+ <div class="tiny"><select id="status" aria-label="筛选评审决定">
+  <option value="">全部决定</option><option value="pending">待评审</option><option value="draft">待补充</option>
+  <option value="accept">按建议改</option><option value="custom">按我的意见改</option><option value="keep">不改</option><option value="later">暂缓</option>
+ </select><span id="count" aria-live="polite"></span><button id="reset">清除筛选</button></div>
+ </section>
+ <nav id="list" aria-label="审查条目"></nav>
+</aside>
+<div id="workspace">
+<main id="main">
+ <div class="top"><div class="bread" id="crumb"></div><div class="arrows"><button id="prev" aria-label="上一项">‹</button><span id="idx"></span><button id="next" aria-label="下一项">›</button></div></div>
+ <h1 id="title"></h1>
+ <div id="tags"></div>
+ <div class="split">
+ <article>
+  <div class="tools"><div class="tabs" id="steps" role="group" aria-label="切换截图"></div><button id="marks" aria-pressed="true">隐藏标注</button></div>
+  <figure>
+   <button id="zoom" aria-label="放大当前截图"><span class="picture"><img id="shot" alt=""><i class="marker" aria-hidden="true"></i></span></button>
+   <figcaption><span id="caption"></span><button id="expand">放大查看 ↗</button></figcaption>
+  </figure>
+  <div id="codebox" hidden></div><div id="demo" hidden></div><div id="evidence"></div><div id="launch" class="smallgroup"></div>
+
+ </article>
+ <div class="notes">
+  <section><h2>当前体验</h2><p id="now"></p></section>
+  <section><h2 id="changeLabel">建议改法</h2><p id="change"></p><div id="copybox"></div></section>
+  <section><h2>验收要点</h2><p id="check"></p></section>
+  <details><summary>查看代码位置</summary><div id="source"></div></details>
+ </div>
+ </div>
+ <div class="footer"><span>第二轮提案 · 尚未实施</span><button id="advance">下一项 →</button></div>
+</main>
+<section id="decision" aria-labelledby="decideLabel">
+ <div id="editor" hidden>
+  <div class="editTitle"><label for="instruction">具体怎么改</label><span id="required">待补充，暂不列入改动</span><button id="quote">填入原建议</button></div>
+  <textarea id="instruction" rows="3" placeholder="写下要改的地方和希望保留的部分。以这里的内容为准。"></textarea>
+ </div>
+ <div class="decisionBar">
+  <div class="decisionTitle"><strong id="decideLabel">我的决定</strong><span id="saveState" role="status"></span></div>
+  <div id="choices" class="segment" role="group" aria-labelledby="decideLabel">
+   <button data-choice="accept" aria-pressed="false">按建议改</button>
+   <button data-choice="custom" aria-pressed="false">按我的意见改</button>
+   <button data-choice="keep" aria-pressed="false">不改</button>
+   <button data-choice="later" aria-pressed="false">暂缓</button>
+  </div>
+  <button id="undo" title="恢复为待评审，保留自定义草稿">撤回</button>
+  <button id="unread">下一条待评审 →</button>
+ </div>
+</section>
+</div>
+<section hidden id="none"><h2>没有匹配的条目</h2><button id="clear">清除筛选</button></section>
+</div>
+<dialog id="review" aria-labelledby="resultsTitle">
+ <div class="viewerbar"><strong id="resultsTitle">评审结果</strong><button id="closeReview">完成</button></div>
+ <div id="reviewBody">
+  <p id="totals"></p>
+  <p class="hint" id="storageInfo"></p>
+  <p class="hint">图册只记录决定。复制清单发给 Codex，或发送导出的文件。只有「按建议改」和已写明改法的「按我的意见改」列入改动。</p>
+  <div id="recovery" hidden>
+   <p id="conflict"></p>
+   <button id="replace" class="primary">替换当前进度</button><button id="cancelImport">取消</button>
+  </div>
+  <div id="notice" role="status"></div>
+  <textarea id="manualCopy" aria-label="选中后手动复制评审清单" rows="5" readonly hidden></textarea>
+  <div id="groups"></div>
+ </div>
+ <div class="reviewTools">
+  <button class="primary" id="copyResults">复制给 Codex</button>
+  <button id="exportText">导出清单</button>
+  <button id="backup">备份 JSON</button>
+  <button id="restore">导入 JSON</button>
+  <input id="readFile" type="file" accept=".json,application/json" hidden>
+ </div>
+</dialog>
+<dialog id="viewer" aria-label="查看大图">
+ <div class="viewerbar"><div id="stepname"></div><div class="arrows"><button id="lastshot" aria-label="上一张">‹</button><button id="nextshot" aria-label="下一张">›</button><button id="mark2">隐藏标注</button><button id="actual">原始尺寸</button><button id="closeviewer" aria-label="关闭大图">关闭</button></div></div>
+ <div id="viewscroll"><span class="picture"><img id="big" alt=""><i class="marker" aria-hidden="true"></i></span></div>
+</dialog>
+<dialog id="method">
+ <div class="viewerbar"><strong>审查说明</strong><button id="done">完成</button></div>
+ <div class="reading"><h2>怎么确认改动</h2><p>在每项底部选「按建议改」，或选「按我的意见改」后写下具体做法。也可以填入原建议再编辑。选「不改」表示保留现状，「暂缓」表示以后再看。「撤回」可恢复待评审，已写的草稿仍会保留。两条保留基准可选「不改，保留现状」。</p><p>在目录按决定筛选。右上角「评审结果」可回看、复制或导出，支持只评一部分。清单只包含生效的决定；JSON 备份还包含自定义草稿，可在换浏览器或文件时恢复。图册不会修改 Hub，也不会自动发送意见。</p>
+
+<h2>从哪里开始</h2><p>先看 T01 两种金额、T03 待确认入口、F01 提示归类、I03 账号开关、R01 重复提交。只想看一类时直接搜索编号前缀或筛选入口。方向键切换条目，放大后切换同组截图。</p>
+<h2>这次查了什么</h2><p>38 项独立决定，含 12 项优先核对、24 项体验优化和 2 项建议保留。第一轮已批准的 20 项另由 V1.1.10 交付，本册不读取或改写原决定。可以只评其中几项。</p>
+<h2>证据能说明什么</h2><p>沿用 V1.1.9 Windows 原生控件，新增小分队 48 张离屏图，另选 9 张原图。数据均为合成。代码位置按 V1.1.10 工作区。动效为参数模拟，点击才播放。</p>
+<ul><li>离屏复现：示例输入经过控件与显示逻辑。</li><li>画面可见：可核对文案、层级或排版。</li><li>源码推断：调用链或参数有依据；实际影响待验证，未操作真实账户。</li></ul>
+<h2>设计取舍</h2><p>参考项目指定的 <a href="https://github.com/NutshellEngineering/apple-design-skill/tree/main/skills/apple-design-skill">apple-design-skill</a> 和 Apple 人机界面指南。借鉴桌面端的层级、就地反馈与分组方式，沿用 Windows 键盘行为和 Hub 原生控件。图册右侧给出的文案和图标均为设计建议。</p><p><a href="https://developer.apple.com/design/human-interface-guidelines/feedback">反馈</a>　<a href="https://developer.apple.com/design/human-interface-guidelines/lists-and-tables">列表与表格</a>　<a href="https://developer.apple.com/design/human-interface-guidelines/settings">设置</a>　<a href="https://developer.apple.com/design/human-interface-guidelines/designing-for-macos">macOS 设计</a></p></div>
+</dialog>
+<noscript>图册使用本地脚本切换图片。也可阅读同目录的 README.md。</noscript>
+<script>
+const {modules, rows, media} = {"modules":["充值与订阅","API 密钥","使用记录","组织与扣费","组织工作台","账户","提示与日志","天工本机协助","模型导入","Dumpling-MCP","远程连接","选择与筛选","聊天接入","动效","模型与渠道","请求日志","客户端概览","天才小分队","天才搭档","桌面通用","配置保护"],"rows":[["T01",0,1,0,"天才小分队 › 充值 / 订阅","同一订阅，方案卡写 ¥1，订单预览写 ¥7","示例方案价格为 1，模拟换算率为 7、手续费为 0。左侧把原值当作元，右侧按报价折算。用户看不到两者的关系。","先核对站点字段的单位。卡片和预览共用一份报价，主价格均显示预计实付；如有换算或手续费，展开明细再列原价、单位和费用。余额充值明确区分支付和到账。","体验版　7 天　预计支付 ¥7.00｜查看价格明细","费率为 1 和非 1、有无手续费、充值和订阅分别比对。保留原始订单字段、提交前价格复核及不可支付时的禁用。","离屏控件用合成参数算出两种显示。没有下单，不能推断真实收费有误。","squad_view/purchase.rs:300 squad_view/purchase.rs:395 squad_view/purchase.rs:508 @desktop/squad_money.rs:19 @desktop/squad_quote.rs:88",[["sq-plan-680","订阅 · 窄",2.5,23,88,22,"体验版卡片和订单预览使用了同一个货币符号。"],["sq-plan-1024","订阅 · 宽",1,15,66,15,"加宽窗口后，差异仍在。"],["sq-recharge-680","余额充值",52,20,44,34,"充值另有「到账」字段，应与支付金额区分。"]]],["T02",0,1,2,"天才小分队 › 方案刷新","可选订阅消失后，预览还可能写着「购买订阅」","在已选订阅的界面模拟方案和支付方式都不可用，页头只剩「余额充值」，右侧仍是灰色「购买订阅」。","刷新后先核对已选方案和支付方式。原选择失效时清空旧预览，保留原因和刷新；不要替用户改选另一个付费方案。仅剩充值时明确让用户选择充值。","当前没有可购买的订阅｜查看余额充值　刷新","覆盖仅无方案、仅无支付方式、全部不可用、恢复供应；任何一次刷新均不得自动创建订单。","模拟时主动选中了订阅模式。截图证明这个组合能绘出，真实站点的到达顺序待验证。","squad_view/purchase.rs:315 squad_view/purchase.rs:326 squad_view/purchase.rs:459",[["sq-plan-empty-680","选项消失",52,43,44,15,"只剩余额充值页签，右下仍显示购买订阅。"],["sq-plan-empty-1024","宽窗",51,28,48,12,"右侧提示没有支付方式，左侧选择框仍显示「请选择」。"]]],["T03",1,1,1,"天才小分队 › API 密钥","有待确认记录时，「导入 Hub」变成另一个操作","同一位置平时用于导入，出现待确认记录后改为核对历史操作。用户既找不到导入，也容易把核对误认为继续导入。","固定导入入口。将待确认数量放在页标题旁，点击查看操作对象和核对方式；确有冲突时只禁用相关提交并说明原因，不绕过核对。","API 密钥　待确认 1 项｜新建密钥　导入 Hub","有无待确认、无选择与选中行分别检查位置；清除待确认仍须主动核对站点结果，不自动重试。","对照同一合成列表的两个状态，仅核对标签变化。未执行导入或移除待确认标记。","squad_view.rs:342 squad_view.rs:465 squad.rs:1141",[["sq-keys-680","平时",19,12,18,7,"第二个按钮为「导入 Hub」。"],["sq-pending-680","有待确认",19,12,18,7,"同一位置变成「待确认操作」。"],["sq-pending-1024","宽窗",11,8,13,6,"宽度充足时仍复用按钮。"]]],["T04",1,2,1,"天才小分队 › API 密钥","空列表仍摆着三个暂时用不到的按钮","还没有密钥时，只有新建能继续。导入、编辑、删除仍排在首行，空白区又解释新建后可以导入。","空列表只保留一个「新建密钥」。有数据后显示固定导入入口，编辑和删除跟随选中行；删除保留对象确认。待确认入口不随空列表消失。","还没有 API 密钥｜新建密钥","从空列表到首条、选中、删掉最后一条，焦点能回到可执行操作，键盘能完成同样的操作。","图为合成空列表与有一行但未选中的列表，未执行任何密钥操作。","squad_view.rs:157 squad_view.rs:427 squad_view/summary.rs:187",[["sq-keys-empty-680","空列表",2,12,63,7,"没有可操作的行，仍展示导入、编辑、删除。"],["sq-keys-empty-1024","宽窗",0,8,46,6,"空白区提示与工具栏有较大距离。"],["sq-keys-1024","有记录",0,8,46,6,"有记录后再保留行操作。"]]],["T05",2,2,1,"天才小分队 › 使用记录","读不到记录时，原因、重试和提示分散在三处","中间提示去右上角找刷新，真正的原因在最底下。空结果和请求失败需要不同的下一步。","空结果给「调整日期」。首次读取失败在中心给一句原因和一个「重试」，删除页底重复红字；已有列表刷新失败才用一次悬浮提示，保留原结果和详情入口。","暂时无法连接站点　重试｜没有符合日期的记录　调整日期","首次失败、刷新失败、无记录分别检查；重试沿用已应用范围，不能覆盖尚未应用的编辑。重复后台失败不叠提示。","截图取自第一轮基线。只评失败与空结果的入口；日期提交时机已在 W09 处理。","squad_view/summary.rs:184 squad_view.rs:581 squad_view.rs:596",[["sq-usage-error-680","无法读取",37,50,28,21,"中间引导去右上角，底部还有一条失败原因。"],["sq-usage-error-1024","页底提示",0,67,56,5,"红字在列表下方，与重试入口分离。"],["sq-usage-empty-680","没有结果",37,51,27,21,"空结果需要改条件，不必当作故障。"],["sq-usage-empty-1024","空结果 · 宽",38,36,24,16,"拉宽后空结果仍只提示调整日期。"]]],["T06",3,1,2,"天才小分队 › 扣费身份","余额兜底开关紧跟选中行操作，容易误解扣费范围","选择身份、资金顺序、发票和允许个人余额兜底挤在一排。复选框变更即提交，单看位置难以判断是对账户还是对所选部门生效。","单独列出账户扣费设置，显示当前扣费身份、兜底条件和开关。行操作留在表格附近，发票归入账户操作。提交时锁定本次开关，失败恢复并提示一次。","组织额度不足时使用个人余额　开｜当前扣费身份　设计组","切换部门不应误改账户偏好；模拟提交失败，核对回滚与虚假成功提示。保留后台账户归属和余额判断。","工具栏可见，提交时机由事件处理推断。示例开关状态不代表用户的实际设置，未触发扣费。","squad_view.rs:174 squad.rs:229 squad.rs:1517",[["sq-org-680","窄窗",3,17,73,8,"全局偏好和操作按钮紧靠一行。"],["sq-org-1024","宽窗",0,13,49,7,"空间增加，设置仍与当前行操作混排。"]]],["T07",3,2,1,"天才小分队 › 组织管理 / 组织用量","两个不同页面都只显示「暂无记录」","没有组织可供选择时，「管理组织」「查看用量」都无法说明下一步。无权限、确实为空和读取失败也不能互相替代。","按实际返回区分无可管理组织、无可查用量、失败。只显示已确认的原因；有入口才给「回到主站」或「重试」，不重复添加按钮。","暂无可管理的组织｜暂无可查看的组织用量","分别用空集合、权限受限、网络失败和正常组织核对；不从空列表推断用户没有权限。","仅用合成空集合检查文案。未登录组织、未读取真实权限。","squad_view/summary.rs:200 squad_view.rs:427",[["sq-admin-680","组织管理",40,53,20,19,"没有可选行，中心只有「暂无记录」。"],["sq-ou-680","组织用量",40,53,20,19,"换页后提示完全相同。"],["sq-admin-1024","管理 · 宽",40,36,20,15,"宽窗也只显示空记录。"],["sq-ou-1024","用量 · 宽",40,36,20,15,"用量空态需要不同的下一步。"]]],["T08",4,2,1,"成员与部门 › 成员 / 部门 / 部门管理员","选中「成员」后，标题和搜索区又写两次「成员」","两层导航下方再放同名标题、四个操作和搜索筛选。选中行之前，查看与移除已经占据一行。","保留两层导航和一个主动作，搜索与主动作同排；减少重复标题。选中后显示对象和常用操作，批量与排序收进「更多」。窄窗先让搜索换行。","搜索姓名、邮箱或用户名　添加成员｜示例成员　查看　更多","三个子页都能用键盘添加、查看、移除。重置只在有条件时可用；批量与排序操作仍可找到。","截图说明层级和密度，未测操作耗时。减少按钮以常用操作不增加步骤为前提。","squad_view/organization.rs:46 squad/organization.rs:485",[["org-00-760","成员",0,12,76,28,"成员页签、标题、搜索标签三处重复。"],["org-01-760","部门",0,13,74,27,"「新建部门」和行操作、排序并排。"],["org-02-760","部门管理员",0,13,68,27,"页面是管理员，搜索标签又写「成员」。"],["org-00-1080","宽窗",0,9,53,20,"加宽后仍有多行重复标签。"],["org-01-1080","部门 · 宽",0,9,53,20,"同样出现两次部门标题和部门名称标签。"]]],["T09",4,1,2,"成员与部门 › 添加 / 移除","添加成员要依次过三个窗口，移除时却看不到名字","先输入搜索词，再选成员，再选部门。想核对前一步需要折返；移除成员或撤销管理员只问「所选」对象。","把搜索、选人、选部门放在一个表单，保留搜索和已选项。提交时明确成员与部门。移除沿用一次确认，写清成员及影响，保留身份、权限和版本核对。","将示例成员加入「产品组」｜从产品组移除示例成员？","模拟同名成员、取消、返回更改部门、权限失效。取消不提交，成功只发送一次，错误保留可纠正的输入。","截图只定位操作入口。三个步骤来自调用顺序，尚未打开真实组织对话框。","squad/organization.rs:675 squad/organization.rs:681 squad/organization.rs:684 squad/organization.rs:690 squad/organization.rs:700",[["org-00-760","添加成员",0,23,36,7,"从添加成员进入查找、选择成员和选择部门。"],["org-02-1080","管理员",0,13,38,7,"撤销管理员时应展示成员和部门。"]]],["T10",4,2,1,"成员额度 › 额度分配","还没配置组织额度，却先看到四个横杠和「请求 / 结果」","没有组织额度时，四张空指标卡与设置分配入口仍然在上方，解决办法藏在下方技术标题内。","未配置时只显示一个空状态，明确需要先在主站配置。没有可用分配对象时停用设置分配，有结果后恢复原数据；不要把读取失败误报为没设置。","尚未配置组织额度｜请先在主站配置，再返回刷新。　刷新","分别模拟未配置、读取失败、已有额度但成员为空、已配置；不删除分配总额和成员变化校验。","合成未配置内容。横杠和技术标题可见，未点击设置分配。","squad/organization.rs:366 squad/organization.rs:448 squad_view/organization_data.rs:219",[["org-03-760","未配置",0,24,99,35,"四张空卡、操作、请求、结果叠在一起。"],["org-03-1080","宽窗",0,16,99,26,"宽度增加没有减少空卡或重复标题。"]]],["T11",4,1,1,"组织用量 › 成员用量","表头直接显示 departments 和 total_cost","同一行表头里，用户名和总用量是中文，部门和费用是接口字段。部门值是集合时还可能被显示为横杠。","明确映射部门、扣费合计和单位，按站点格式展示一个或多个部门。未知字段留在详情里，不用接口名直接填正式表头。","用户名　部门　扣费合计（元）　总用量","测试单部门、多部门、空数组、金额为零；汇总与明细的金额口径保持一致。","示例表头可见；部门值的真实结构还需用脱敏样本核对，不能凭横杠断言数据丢失。","squad_view/organization_data.rs:58 squad/organization.rs:379 squad/organization.rs:392",[["org-06-760","成员用量",24,41,51,12,"这里用的是接口字段名。"],["org-05-760","用量汇总",0,35,60,26,"对照汇总页的中文指标。"],["org-07-760","使用明细",0,40,99,12,"对照明细页的「实际扣费」。"]]],["T12",4,2,1,"成员额度 / 挂账与余额","邮箱被截断，金额列也装不下单位","760 宽的工作台把表格等分：短金额占了与邮箱相同的宽度，挂账余额的三列金额表头同时被截断。加宽后正常。","邮箱和标识列优先获得剩余宽度，金额列按内容设最小宽度并右对齐。同币种单位可统一放在表标题。放不下再允许横向滚动，省略时提供完整值。","挂账余额（元）｜应清　已清　剩余　账期状态","在两种宽度和 100%、150% 缩放核对长邮箱、长部门名和大额小数；可完整识别对象和金额。","图中是合成短金额。等宽分配有源码依据，高缩放和长内容是验收条件。","squad_view/organization.rs:351 squad/organization.rs:462",[["org-04-760","邮箱",0,41,22,9,"第一列已省略，旁边金额列有留白。"],["org-04-1080","宽窗邮箱",0,27,22,9,"对照完整邮箱。"],["org-08-760","挂账金额",42,42,44,9,"应清、已清、挂账余额同时截断。"],["org-08-1080","宽窗金额",42,29,44,8,"宽窗可读到三个金额字段的单位。"]]],["T13",4,1,1,"挂账与余额 › 预存余额","「充值」没有写明将给哪个部门充值","上方是合计余额，下方是各部门明细。充值位于两者之间，未选行时看不出它针对哪一层。","未选中时保留「选择部门后充值」的禁用状态。选中后在操作处显示部门名，付款前沿用原本的核对流程，不新增确认层。","产品组　可用 ¥45.00｜为产品组充值","未选、选中、切换部门、刷新删除原部门；提交对象按稳定标识核对，不按行号推测，不改订单协议。","截图展示入口；源码已按选中行启用按钮。这里改的是操作归属标示，未发生错充。","squad/organization.rs:455 squad/organization.rs:500 squad/organization.rs:645",[["org-09-760","预存余额",0,34,40,10,"充值按钮位于合计卡和部门列表之间。"],["org-09-1080","宽窗",0,22,34,9,"有空间标明当前操作对象。"]]],["T14",4,2,1,"组织用量 › 使用明细","「查看详情」独占一行，页底只告诉我每页几条","使用明细、成员用量都有日期筛选，详情按钮另占一整行。页底是「每页 50 条」，翻页后仍看不出在第几页。","把详情放到选中行附近，保留双击和键盘入口；页底复用使用记录的页码格式。只有服务提供可信总数时才显示总数。","第 2 页 · 共 124 条　上一页　下一页｜示例成员　查看详情","总数未知时仅显示当前页；连续翻页、筛选回第一页、最后一页及单页都要核对。窄窗保留键盘入口。","合成一行和分页总数，用于检查排版与状态文字，不作为真实统计。","squad/organization.rs:463 squad/organization.rs:479 squad/organization.rs:507",[["org-07-760","使用明细",0,92,99,8,"只显示每页条数，不显示当前页。"],["org-06-1080","详情位置",0,12,60,10,"查看详情单独一行，下方又有筛选。"],["sq-usage-680","已有页码样式",2,94,56,6,"个人使用记录已有当前页与总数。"],["org-07-1080","明细 · 宽",0,62,99,5,"加宽仍只有每页容量。"]]],["T15",5,2,2,"天才小分队 › 账户 › 概览","趋势图只靠鼠标悬停读单日金额","余额是当前值，扣费和请求是今天，曲线是近七天。时间口径已经有标签，但不用鼠标时难以逐天核对具体数值。","保留卡片上的时间说明。图表获得焦点或点击后显示日期和扣费，左右键逐日移动，焦点移出恢复总览，读屏同步报值。无需加一排周期按钮。","最近 7 天　12 月 27 日　扣费 ¥4.80","鼠标、键盘、触控下都能逐日读取；日期缺失不补成零，焦点不困在图表里。","图中可见不同周期。鼠标悬停来自源码；键盘和读屏可达性待实机验证，例值仅供示意。","squad/dashboard.rs:26 squad/dashboard.rs:47 squad/dashboard.rs:120",[["sq-home-680","账户概览",3,32,94,66,"三处刻度不足以直接读出每天的精确金额。"],["sq-home-1024","宽窗",0,24,99,48,"通过焦点呈现每日数值，不必再放一组按钮。"]]],["T16",5,2,1,"天才小分队 › 账户 › 个人资料","退出登录远离账户资料，靠在窗口右下角","资料集中在一张卡片内，退出操作单独贴在页面最底端，窗口越高，两者越远。","移到个人资料组末尾，用细分隔线和次要按钮标明退出当前账户，保留原退出流程。不要和「回到主站」混排。","当前账户　示例用户｜退出登录","在窄窗、宽窗和大字号下均可定位并聚焦；不引入新的退出确认，不改变凭据清理。","图中只能判断位置及距离，不推断该入口无法点击。","squad_view.rs:122 squad_view.rs:476",[["sq-profile-680","窄窗",84,94,12,6,"操作贴底，与资料组脱离。"],["sq-profile-1024","宽窗",88,65,12,6,"页底右侧仅剩退出登录。"]]],["F01",6,2,1,"模型设置及通用反馈 › 提议统一规则","小字、状态、错误和操作结果在争同一个位置","有的表单底部长期显示操作指南，有的又把瞬时结果和完整错误留在页面。把所有提示都改成会消失的悬浮框，用户又会丢掉正在纠正的错误和未保存状态。","一次操作只报一次结果：成功短提示，失败说清对象和原因，长诊断放入现有详情并可复制。输入错误紧贴字段，未保存、权限和扣费后果就地保留。可自明的操作去掉教学小字，后台刷新无变化不弹。先统一使用约定，不增加第二套通知系统。","已保存模型｜保存失败：名称重复　查看详情｜模型 A · 未保存","用成功、长错误、字段冲突、后台刷新、未保存五种场景验收。此项只确认规则；页面调整另选，不重开 C06、C07、C10 或 G01。","前两张只作提示密度样本，第三、四张是现有共用反馈。短悬浮样式和增强启动成功或失败文案按上一轮决定保留。","workbuddy.rs:1298 gmclaw.rs:1217 feedback.rs:17 feedback.rs:711",[["native-model-workbuddy-light","模型样本一",27,50,53,6,"只用于对照常驻说明；C06 保持暂缓。"],["native-model-tiangong-light","模型样本二",27,50,56,6,"C07 保持暂缓，不以全局名义直接实施。"],["audit-brief-fail-light","短提示",0,0,0,0,"沿用现有增强启动短提示。"],["feedback-prompt-details-light","技术详情",3,16,94,50,"长内容保留按需打开和复制的通道。"]]],["F02",7,2,1,"本机协助 › 权限与运行端","共享运行端、权限说明和上次任务日志挤在一起","下方同时出现准备运行端说明、权限影响、临时会话清理规则和最近任务信息。需要做决定的风险与不需要立刻看的技术记录混在一起。","保留开关旁的实际权限范围和共享运行端状态，准备条件放在对应操作下。清理规则与最近任务展开查看，操作失败沿用可复制详情的悬浮框。","完全访问可读写文件、运行命令和联网｜共享运行端　查看状态｜最近任务　查看详情","只读和完全访问都能在授权前看清影响；不隐藏重要权限或安装确认。失败详情可找到，不在常驻文字中堆日志。","合成协助设置窗口；与暂缓的天工模型状态 C07 是不同入口，未更改权限。","local_assistance.rs:112 local_assistance.rs:203 local_assistance.rs:241",[["tiangong-local-assistance-light","权限与状态",4,39,92,39,"权限、准备说明和最近任务占用相邻多行。"]]],["F03",8,1,2,"网页导入 / 小分队 › 导入 Hub","只存渠道也提示「正在接入」，取消后还可能看到「已完成」","预览按有没有目录判断进度，渠道保存后统一提示正在接入。小分队从预览返回时又写通用的已完成，无法据此区分取消、成功和失败。","按已有客户端目标数决定是否显示接入进度。小分队不再追加准备完成提示；取消保持安静，成功由预览回执负责，部分失败保留逐项结果。","正在保存渠道…｜正在接入 2 个客户端…｜渠道已保存","验证空目录、有目录但无客户端、取消、部分完成和结果未知。保留原确认、写入保护和未知时不自动重试的规则，不改 W05、W06。","截图仅定位有目录但只保存的入口。状态顺序来自源码，未执行写入或真实导入。","external_import.rs:1011 external_import.rs:1082 external_import.rs:1125 squad.rs:676 squad.rs:693",[["import-selected-1168-light","仅保存入口",74,90,23,9,"底部为「保存到 Hub」，进度应与实际动作一致。"]]],["F04",9,2,2,"客户端接入 › 连接并检测","「正在连接并检测」又被笼统的「处理中」覆盖","保存成功后先写入具体的检测进度，随后通用任务逻辑覆盖为「处理中」，并启动另一处加载提示。没有必要同时维持两行进度。","客户端操作只在所选客户端下显示一次具体进度。延迟显示沿用现有等待控件；环境操作仍在环境区显示。完成后原位切到本次结果。","ChatGPT · 正在连接并检测…｜ChatGPT · 2 个可用工具","快速请求不闪动，慢请求只出现一处进度，切换环境或客户端后丢弃过期结果；保留本次 S03 的归属校验。","旧图只定位客户端操作区，进度覆盖来自当前源码。这里不重复评审已修正的 S03 结果归属。","nvwa.rs:1414 nvwa.rs:1463 nvwa.rs:2410",[["dumpling-codex","操作区定位",19,52,65,12,"仅作位置参考，截图未截取到短暂的加载过程。"]]],["F05",10,1,2,"设备 › 打开会话网页","取得接口回执，不代表浏览器已打开","共用任务在回调之前就报告「完成」。如果缺少网页地址，或调用系统浏览器失败，用户可能先收到成功再收到错误。","只对打开网页动作关闭自动成功提示。等系统接受打开请求后再结束，失败只提示一次明确原因。保留网络失败提示，不把系统接收请求说成网页已连接。","没有收到会话地址，请重试。｜无法打开浏览器，查看详情。","分别模拟地址缺失、系统拒绝打开、正常移交、接口失败。每个动作最多一条结果，不能宣称会话已正常加载。","仅针对「打开会话网页」。电脑连接码的回执时机已随 S06 单独修正。未连接真实设备。","dialog_job.rs:234 dialog_job.rs:243 remote_connection.rs:515 remote_connection.rs:519 remote_connection.rs:669",[]],["I01",11,2,1,"个人 / 组织 › 日期与筛选","日期和下拉框同排，尺寸与内容不完全匹配","快捷范围按 120 × 36 请求空间，完整日期用 152 × 34，筛选与重置分别 72、64 宽。短周期占用固定宽度，较窄视图仍要同时容纳自定义日期和两项动作。","先让同排日期、下拉与按钮同高，按最长选项和图标计算最小宽度，默认周期只显示实际范围；选择「自定日期」再展开两项日期。保留重置和原有键盘操作。","今天　12 月 30 日｜自定日期　开始日期　结束日期　筛选","680、760、1024 宽与放大字体下能看清完整日期。自定时键盘能打开日历并返回，预设与手选继续遵从各页原有生效规则。","尺寸是控件请求值，不是测得的屏幕点击区域。截图不证明无法点击。W09 日期草稿规则不变。","controls.rs:733 squad_view/filters.rs:53 squad_view/filters.rs:79 squad_view/calendar.rs:24",[["sq-usage-680","个人 · 窄",2,13,86,10,"选了「今天」，仍占着完整的起止日和筛选、重置。"],["sq-usage-1024","个人 · 宽",0,9,60,9,"宽窗可保留足够空间。"],["org-05-1080","组织 › 汇总",0,18,62,9,"组织使用同类筛选条。"],["squad-calendar-days-light","现有日历",0,0,0,0,"保留现有日历和键盘行为。"]]],["I02",0,2,2,"充值 / 订阅 › 选择方案","方案看起来是一张卡，明确可点的却只有名称","价格、天数和说明组成一个视觉整体。代码只给名称按钮绑定选中事件，价格和期限没有相同的点击入口。","整张卡共用一个选择动作，点击价格或期限也选中。用单选语义和清楚的选中边框，每张卡只保留一个键盘焦点。支付方式下拉按内容适配，付款仍须单独点击。","已选 · 体验版　7 天｜支付方式　支付宝","分别点名称、空白、价格与期限；键盘选择只触发一次预览，不下单。窄窗换行不遮挡支付方式。","名称绑定和独立静态文字可从代码确认，未在实机点击其他区域。金额口径单独见 T01。","squad_view/purchase.rs:150 squad_view/purchase.rs:378 squad_view/purchase.rs:385 squad_view/purchase.rs:394",[["sq-plan-680","订阅卡片",5,22,22,20,"当前蓝色边框只包住方案名称。"],["sq-recharge-1024","充值参照",0,16,30,19,"充值快捷金额与支付方式控件大小不同。"]]],["I03",12,1,2,"机器人列表 › 启用与停用","连续切换两个账号时，后一次可能覆盖前一次","界面先改开关，然后用一个待处理位置记录操作。上一项仍忙时再次切换，可能覆盖尚未取出的操作。失败若按旧行号回滚，列表重排后也可能对应错误对象。","复用现有忙状态。已有待提交或正在处理的变更时不再接受新切换，删除同步禁用，完成后按平台及账号恢复，必要时只刷新一次。无需再加一套队列。","正在更新示例机器人…｜更新失败，已恢复原状态。","延迟回执时连续切换两账号，并在回执前重排列表。只提交接受的动作，最终显示以对应账号为准。保留后台互斥。","源码可见单槽覆盖和按行号回滚，未在真实聊天平台复现。与 S05 的新增入口和删除选择条件分开。","@gui.rs:975 @gui.rs:6287 @gui.rs:6297 @gui.rs:6303 im_accounts.rs:70",[]],["I04",8,2,1,"保存到 Hub › 选择已有渠道","渠道名称开头相同，真正有区别的尾部却看不到","长渠道名在下拉框和名称输入中都被截短。不同环境如果只差结尾，可能在更新前看错目标。","下拉项保留首尾、优先显示区别部分；焦点或悬停可查看完整名称，编辑框保留原值和原生横向滚动。确认区显示最终对象，避免再叠一层确认框。","更新已有渠道：示例项目…生产｜查看完整名称","用前缀相同、尾缀不同的两个名称测试鼠标、键盘和放大字体；无障碍名称保留全值，提交仍按原对象与版本核对。","使用合成长名称，图上可见截断。没有执行覆盖；不更改原导入默认值或保存文案。","external_import.rs:634 external_import.rs:948 controls.rs:729",[["import-selected-760-light","窄窗",4,36,92,24,"同前缀渠道在下拉和输入框里都看不到完整尾部。"],["import-selected-1168-light","宽窗",4,23,92,20,"长名称在宽窗仍会被省略。"]]],["A01",13,2,2,"导航 › 页面与对话框","切页和弹窗用同样的时长，是否都需要位移","源码里页面移动 2 个逻辑像素，弹窗移动 8 个，时长均为 145 毫秒。快速换页时焦点在内容，微小位移可能没有必要。","普通页签直接切换，保留弹窗的轻微进入提示，试用 4 个逻辑像素、120 毫秒。减少动效时两者直接到位。先看样例再决定，不加新开关。","页签　直接切换｜弹窗　轻移 4，120 毫秒","连续快速切换以最后一页为准；弹窗关闭、键盘焦点、减少动效与窗口恢复无残影。需要实机复核流畅度。","点击样例对照两种参数。网页用 CSS 像素模拟原生逻辑距离，不是实机录屏或性能测量。","motion.rs:12 motion.rs:323 motion.rs:343",[]],["A02",13,2,2,"异步操作 › 等待与抖动","短请求延迟显示合理，慢请求不必让多处同时跳动","共用加载器先等 180 毫秒，较慢的任务可显示变化的省略号或按钮活动标识。多个区域同步显示时，同一动作的焦点会分散。","保留 180 毫秒延迟。每个操作只在发起处保留一个等宽进度标志和固定动词，避免文字长度变化带动布局；减少动效时仅显示静态文字。已有结果能看时不清空。","正在检测…｜检测完成","分别模拟 100、250、1500 毫秒，关注快请求不闪、慢请求不跳、取消立即恢复。保留提交期间的防重入。","样例模拟状态文字，真实按钮和各页面可见性需要 Windows 验收；F04 另管具体重复提示。","loading.rs:11 loading.rs:12 loading.rs:43 loading.rs:172",[]],["A03",13,0,2,"通用反馈 › 悬浮框","短通知保留原样，鼠标停留时应能从容阅读","已有行内结果悬浮框：成功约 3 秒，失败按文字长度约 8.2 到 24 秒，指针悬停或操作控件获得焦点时可暂停。","保留 G01 结论和当前时长，不重新设计提示样式。后续精简的是重复发送方。减少动效时保留静态结果和手动关闭，不能因关闭动画漏报失败。","增强启动成功｜增强启动失败","只点播网页示意即可。产品若另改发送方，再验一次操作一条提示、详情可聚焦、暂停后可继续。","样例只展示成功提示的计时和悬停暂停，未测真实辅助技术与原生动画。此条是保留基准，不重新授权更改 G01。","feedback.rs:19 feedback.rs:21 feedback.rs:555 feedback.rs:585 feedback.rs:676 motion.rs:13",[]],["R01",14,1,2,"过滤生图工具 › 同一控件两次注册","一个开关绑定了两份保存逻辑","同一个过滤生图工具开关注册两次切换回调。一处读取控件，一处读取事件，两处都启动线程保存，并在保存结束前请求刷新。可能引起重复写入或版本冲突。","只保留读取本次事件值的一处绑定，沿用保存回执刷新。保留配置版本核对，不添加防抖计时器掩盖重复绑定。","一次切换 → 一次提交 → 一次反馈","记录一次切换触发的保存次数；成功只刷新一次，模拟写入失败只出现一次失败提示且恢复真实值。快速连续切换以最终实际值为准。","源码确认两次注册；wxDragon 可累加回调。未对真实配置写入，不能断言每台设备必然双写。","@gui.rs:1700 @gui.rs:1701 @gui.rs:1706 @gui.rs:1807 @gui.rs:1812 ai_gateway.rs:345",[]],["R02",15,1,2,"请求日志 › 隐藏列表与刷新","旧日志表被隐藏了，保存策略却还在看旧开关","主界面创建 13 列旧表后隐藏。导航激活新列表，同时将旧标志固定为 false。旧定时器、详情回调和空槽轮询仍在；保存策略成功时也检查旧标志，当前列表可能没有立即刷新。","让当前请求浏览器决定是否刷新。移除旧表、旧轮询和只为旧表服务的结果槽与回调。保留记录开关、停用说明、共用数据类型与详情 API。","保存策略后刷新正在查看的日志页","首页和非首页修改策略后检查结果；双击详情、禁用记录、筛选和再次进入均正常。确认无旧表轮询，仍可查看已有记录。","旧路径没有同时查询两次。问题是保留无入口实现并误用它的状态，不是双倍网络开销。","@gui.rs:1281 @gui.rs:1910 @gui.rs:1929 @gui.rs:2051 @gui.rs:2099 request_browser.rs:241 request_browser.rs:252",[]],["R03",16,2,2,"状态概览 › 资源计数","概览反复读取资源库，但图上没有对应节点","客户端概览可见时还会额外读取资源库，重绘时遍历计算 Skill 和 MCP。现有绘图入口使用模型、渠道等节点，没有消费这两项数据。","移除只供概览使用的资源请求、缓存、计数和无消费者的绘图字段。保留活动状态、模型刷新、专用资源管理与后端接口。","可见概览不再单独请求资源目录","概览停留 15 秒检查请求来源，确认图上四个节点、状态、点击和切页可用。专用管理或恢复入口仍可独立取数据。","可见范围和调用链来自源码，未在运行实例上抓取请求；实际节省多少时间尚未量化。","clients.rs:675 clients.rs:708 clients.rs:1285 clients.rs:1408 clients.rs:1420 visual.rs:934 @web/desktop.rs:399",[]],["R04",16,2,2,"客户端 › 不可达资源页","五个客户端仍各自创建两张不能切入的资源页","主窗口按客户端逐个挂载 Skill、MCP 页面，创建控件、绑定事件并放入遍历列表。导航按钮隐藏，页签切换也拒绝这两个索引。","停止为这两个不可见入口装配完整控件，先保留稳定页签位置。移除只为它们服务的装配和遍历代码，不删独立管理、恢复入口或资源后端。","减少 5 × 2 个不可达面板的装配","逐个客户端验证模型、接入设置、状态概览、管理及帮助跳转；另验 Dumpling-MCP 和恢复功能。确认辅助入口没有依赖后再清掉容器。","按当前可见客户端与每端两次挂载静态计数，不等于已测量的启动加速。与 R03 的概览读取分开决定。","@gui.rs:1365 @gui.rs:1369 @gui.rs:1374 client_header.rs:275 clients.rs:1438 resources.rs:313 resources.rs:322 resources.rs:609",[]],["R05",17,2,2,"个人资料 › 已撤下的安全设置","入口已下线，约 205 行旧安全设置窗口仍然保留","旧安全设置函数在桌面端没有调用者，通知邮箱编辑又只从该函数进入。一条失去入口的私有调用链仍包含多步表单、回执和确认。","删除旧安全设置及其专用通知邮箱编辑函数，边界止于密钥表单之前。保留个人资料只读展示、付款共用窗口、站点接口及已有数据。","不改变现有个人资料界面","重新检索私有调用链和平台条件；核对个人资料通知邮箱计数、密钥编辑和继续付款。不删账号安全能力或服务器接口。","静态定位到 security → notify_email → notify_email_loaded 三个函数。计数按当前源码的 1162 至 1366 行，不等于二进制可缩减大小。","squad.rs:1162 squad.rs:1176 squad.rs:1187 squad.rs:1196 squad.rs:1202 squad.rs:1367",[]],["R06",14,2,2,"新增与编辑厂商 › 模板切换","八类厂商各复制了一遍模板选择和锁定流程","多组回调反复捕获相同控件，再调同一个套用函数。新增页与编辑锁定页都维护一轮厂商列表，变更容易只改一处。","把预设与单选控件列成一个局部表，循环绑定现有套用和锁定函数。保留不同厂商的协议、地址和专用字段差异，不另建通用表单系统。","保持原界面，减少两组重复绑定","逐个切换八种模板，验证名称、候选地址、密钥清空、特殊协议和编辑锁定。保留防重入及 W03 的重名提示更新。","只合并重复装配。编辑对象身份、版本校验和模板互斥处理不是应删除的重复保护。","@gui.rs:3331 @gui.rs:3374 @gui.rs:3417 @gui.rs:3633 @gui.rs:4313 @gui.rs:4362",[]],["R07",18,2,2,"会话编辑器 › 按钮状态","空闲时每 150 毫秒仍更新整组按钮","计时器处理消息后无条件更新操作按钮，即使没有新消息。应用新状态时也会更新一次。空会话判断草稿是否为空时可能读取整段文字。","保留收消息和恢复窗口所需的计时器。把按钮更新放到消息、任务、选择和输入实际变化的位置，草稿只判断是否为空，不为判空复制正文。","空闲不重复设置按钮；输入和任务变化立即更新","长草稿、清空、发送失败、任务开始或停止、切换会话和窗口恢复分别核对。不能丢掉 S02 的空会话禁用或异步回执保护。","静态路径确认轮询与重复更新，没有测 CPU 占用，不能承诺性能提升比例。","assistant.rs:1177 assistant.rs:1633 assistant.rs:1661 assistant.rs:1754 assistant.rs:1933",[]],["R08",19,2,2,"旧标签图标 / 厂商控件","旧标签页图标工厂和两个赋值助手已无调用者","旧主标签图标函数没有入口。配套客户端与 Dumpling 位图助手只有这处调用。另外两个厂商控件赋值函数在产品和示例中只剩定义。","移除无引用的旧图标装配、专用缓存分支和两个赋值助手，保留仍使用的品牌资源、通用绘图和文本清理函数。先核对各平台与示例的编译条件。","只清理源码，现有图标和表单行为不变","对照桌面侧栏、托盘和各客户端图标，验证厂商预设切换与名称清理。碰到其他平台或示例仍有引用则保留对应实现。","按源码和示例交叉查找，没有把全部未使用警告当作死代码。未实际删除或编译精简版。","@gui.rs:2359 @gui.rs:2365 @gui.rs:2386 widgets.rs:571 widgets.rs:582 provider.rs:4 provider.rs:11",[]],["R09",4,2,2,"组织列表 › 结果刷新","新列表还没换好，就用旧行算了一次按钮状态","渲染结果时先设为就绪并判断按钮，随后才替换内部行数据，再判断一次。第一次会读取旧行，第二次才对应新数据。","保持未就绪直至表格、行快照和详情数据全部替换，再按当前选择统一计算一次按钮。保留选中对象、权限和提交前的再次核对。","结果到齐后一次更新可操作状态","验证切换部门、空结果、重排与删除当前行。刷新途中不可操作旧对象，最终详情和选中行一致。","两次调用在同一函数内可见。未证明存在可见闪动或误操作；不删除跨异步边界的必要保护。","squad/organization.rs:460 squad/organization.rs:461 squad/organization.rs:480 squad/organization.rs:481 squad/organization.rs:482",[]],["R10",20,0,2,"草稿、厂商、连接码 › 相似判断","不是所有「再检查一次」都能安全删除","编辑时验证输入，真正写入时再核对对象和版本；连接码显示有效期，复制时再看截止时间。两次检查之间，文件、对象或时间都可能已经改变。","保留提交前校验、账号归属、异步回执匹配、付款报价核对和到期判断。能合并的是同一时刻同一数据上的重复计算，以及面向用户的重复错误。","名称已存在，请换一个名称。｜配置已变化，请核对后再保存。","模拟外部改名、删除、回执晚到和时间刚好越过截止点。不得覆盖外部改动、串账号或复制过期码，用户只收到一条能行动的提示。","用实际保护路径作为清理边界。这里不改已暂缓的 C10 文案，也不增加任何确认窗口。","@gui.rs:3797 clients/model_edits.rs:150 remote_connection.rs:478 squad.rs:624",[]]],"media":["sq-plan-680","sq-plan-1024","sq-recharge-680","sq-plan-empty-680","sq-plan-empty-1024","sq-keys-680","sq-pending-680","sq-pending-1024","sq-keys-empty-680","sq-keys-empty-1024","sq-keys-1024","sq-usage-error-680","sq-usage-error-1024","sq-usage-empty-680","sq-usage-empty-1024","sq-org-680","sq-org-1024","sq-admin-680","sq-ou-680","sq-admin-1024","sq-ou-1024","org-00-760","org-01-760","org-02-760","org-00-1080","org-01-1080","org-02-1080","org-03-760","org-03-1080","org-06-760","org-05-760","org-07-760","org-04-760","org-04-1080","org-08-760","org-08-1080","org-09-760","org-09-1080","org-06-1080","sq-usage-680","org-07-1080","sq-home-680","sq-home-1024","sq-profile-680","sq-profile-1024","native-model-workbuddy-light","native-model-tiangong-light","audit-brief-fail-light","feedback-prompt-details-light","tiangong-local-assistance-light","import-selected-1168-light","dumpling-codex","sq-usage-1024","org-05-1080","squad-calendar-days-light","sq-recharge-1024","import-selected-760-light"]};
+const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)];
+const levels=['建议保留','P1 · 优先处理','P2 · 体验优化'], proofs=['离屏复现','画面可见','源码推断'];
+const kind={"T01":"金额展示","T02":"异常状态","T03":"入口稳定","T04":"按钮数量","T05":"错误恢复","T06":"操作范围","T07":"空状态","T08":"按钮数量","T09":"多步弹窗","T10":"空状态","T11":"字段文案","T12":"列宽","T13":"操作对象","T14":"分页与操作","T15":"图表交互","T16":"布局","F01":"全局原则","F02":"提示归类","F03":"结果时机","F04":"重复提示","F05":"结果时机","I01":"控件尺度","I02":"点击范围","I03":"操作丢失","I04":"识别长名称","A01":"切页与弹窗","A02":"加载节奏","A03":"减少打扰","R01":"重复提交","R02":"旧实现残留","R03":"无效读取","R04":"隐藏控件","R05":"无入口代码","R06":"重复代码","R07":"重复更新","R08":"无调用者","R09":"过度防御","R10":"必要保护"};
+let filtered=rows,current=0,shotIndex=0,marks=true;
+function moduleName(r){return [r[1]].flat().map(x=>modules[x]).join(' / ')}
+function esc(v){return String(v??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function press(el,on){el.setAttribute('aria-pressed',String(on))}
+function makeFilters(){
+ $('#levels').innerHTML=[['','全部'],['1','P1'],['2','P2'],['0','保留']].map(([v,t])=>'<button aria-pressed="'+(!v)+'" data-v="'+v+'">'+t+'</button>').join('');
+ $('#levels').onclick=e=>{let b=e.target.closest('button');if(!b)return;all('#levels button').forEach(x=>press(x,b===x));apply()};
+ $('#part').innerHTML='<option value="">全部入口</option>'+modules.map((m,i)=>'<option value="'+i+'">'+esc(m)+'</option>').join('');
+ $('#part').onchange=$('#proof').onchange=$('#status').onchange=$('#query').oninput=()=>apply();
+}
+function apply(id,pin=false){
+ const q=$('#query').value.trim().toLowerCase(),lev=$('#levels button[aria-pressed=true]').dataset.v,mod=$('#part').value,pr=$('#proof').value,st=$('#status').value;
+ filtered=rows.filter(r=>{
+  if(pin&&r[0]===id)return true;
+  const text=[moduleName(r),r[0],kind[r[0]],...r.slice(4,12)].join(' ').toLowerCase();
+  return (!st||statusOf(r)===st)&&(q.length===1&&'tfair'.includes(q)?r[0][0].toLowerCase()===q:text.includes(q))&&(!lev||String(r[2])===lev)&&(!mod||[r[1]].flat().includes(+mod))&&(!pr||String(r[3])===pr)
+ });
+ $('#count').textContent=filtered.length+' 项';$('#workspace').hidden=!filtered.length;$('#none').hidden=!!filtered.length;
+ let group='';
+ $('#list').innerHTML=filtered.map((r,j)=>{
+  const cat={"T":"天才小分队","F":"提示与日志","I":"控件与交互","A":"动效","R":"代码精简"}[r[0][0]],h=group!==cat?'<h2>'+cat+'</h2>':'';
+  group=cat;return h+'<button data-j="'+j+'"><span>'+r[0]+' · '+esc(moduleName(r))+'<b class="p'+r[2]+'">'+(r[2]?'P'+r[2]:'保留')+'</b></span>'+esc(r[5])+'<small data-state="'+statusOf(r)+'">'+labels[statusOf(r)]+'</small></button>'
+ }).join('');
+ if(filtered.length) {
+  const j=Math.max(0,filtered.findIndex(r=>r[0]===id));
+  if(pin){current=j;updateNav()}else show(j,true)
+ }
+}
+$('#list').onclick=e=>{let b=e.target.closest('button');if(b){show(+b.dataset.j);menu(false)}};
+function show(j,fromFilter=false){
+ if(j<0||j>=filtered.length)return;
+ if(!fromFilter&&j!==current&&$('#status').value&&statusOf(filtered[current])!==$('#status').value)return apply(filtered[j][0]);
+ current=j;const r=filtered[j];shotIndex=0;sketch(r[0]);
+ location.hash!==('#'+r[0])&&history.replaceState(null,'','#'+r[0]);
+ $('#main').scrollTop=0;$('#crumb').textContent=moduleName(r)+'　/　'+r[4];$('#title').textContent=r[5];
+ $('#tags').innerHTML='<span class="p'+r[2]+'">'+levels[r[2]]+'</span><span>'+proofs[r[3]]+'</span><span>'+kind[r[0]]+'</span><span>'+r[0]+'</span>';
+ $('#now').textContent=r[6];$('#change').textContent=r[7];$('#check').textContent=r[9];$('#changeLabel').textContent=r[2]?'建议改法':'建议保留';
+ $('#source').innerHTML=r[11].split(' ').map(x=>'<div>'+esc(x[0]==='@'?'src/'+x.slice(1):'src/gui/'+x)+'</div>').join('');
+ $('.notes details').open=false;
+ $('#copybox').innerHTML='<strong>'+(r[0][0]==='R'?'预期结果':r[2]?'建议文案 · 示意':'保留基准')+'</strong><div>'+esc(r[8]).replace(/｜/g,'</div><div>')+'</div>';
+ $('#evidence').textContent='依据：'+r[10];
+ $('#steps').innerHTML=r[12].map((x,k)=>'<button data-k="'+k+'">'+esc(x[1])+'</button>').join('');
+ updateNav();renderDecision();
+ if(matchMedia('(max-width:760px)').matches)window.scrollTo(0,0);
+ paint();
+}
+function updateNav(){
+ const j=current;
+ $('#prev').disabled=j===0;$('#next').disabled=j===filtered.length-1;$('#advance').disabled=$('#next').disabled;
+ $('#idx').textContent=(j+1)+' / '+filtered.length;
+ all('#list button').forEach((b,i)=>b.setAttribute('aria-current',i===j?'true':'false'));
+ $('#list button[aria-current=true]').scrollIntoView({block:'nearest'});
+}
+
+function paint(){
+
+ const r=filtered[current],id=r[0],isCode=!r[12].length;
+ $('.tools').hidden=$('figure').hidden=isCode;
+ $('#codebox').hidden=!isCode;
+ $('#demo').hidden=id[0]!=='A';
+ if(isCode){
+   $('#codebox').innerHTML='<div class="subhead">源码定位 · V1.1.10</div>'+extracts[id].map(([p,n,l])=>'<div class="srcLine"><span>'+esc(p)+' : '+n+'</span><code>'+esc(l)+'</code></div>').join('');
+   if(id[0]==='A')motionDemo(id);
+   return;
+ }
+ const x=r[12][shotIndex],url='native/'+x[0]+'.png';
+ for(const img of [$('#shot'),$('#big')]){img.src=url;img.alt=moduleName(r)+' · '+x[1]+' · '+x[6]}
+ $('#caption').textContent=x[6];$('#caption').classList.toggle('plain',!x[4]||!marks);
+ $('#stepname').textContent=r[0]+' · '+x[1]+'　'+x[6];
+ all('.marker').forEach(a=>{a.style.left=x[2]+'%';a.style.top=x[3]+'%';a.style.width=x[4]+'%';a.style.height=x[5]+'%';a.hidden=!marks||!x[4]});
+ all('#steps button').forEach((b,k)=>press(b,k===shotIndex));
+ for(const b of [$('#marks'),$('#mark2')]){b.hidden=!x[4];b.textContent=marks?'隐藏标注':'显示标注';press(b,marks)}
+ $('#lastshot').disabled=$('#nextshot').disabled=r[12].length===1;
+}
+function step(d){
+ const n=filtered[current][12].length;
+ shotIndex=(shotIndex+d+n)%n;paint();
+}
+function move(d){if(filtered.length)show(current+d)}
+$('#steps').onclick=e=>{const b=e.target.closest('button');if(b){shotIndex=+b.dataset.k;paint()}};
+$('#prev').onclick=()=>move(-1);$('#next').onclick=$('#advance').onclick=()=>move(1);
+function menu(open){$('#side').classList.toggle('open',open);$('#menu').setAttribute('aria-expanded',String(open))}
+$('#menu').onclick=()=>menu(!$('#side').classList.contains('open'));
+$('#about').onclick=()=>$('#method').showModal();$('#done').onclick=()=>$('#method').close();
+$('#reset').onclick=$('#clear').onclick=()=>clearFilters(filtered[current]?.[0]);
+$('#marks').onclick=$('#mark2').onclick=()=>{marks=!marks;paint()};
+$('#zoom').onclick=$('#expand').onclick=()=>{$('#viewer').showModal();$('#viewscroll').scrollTop=0};
+$('#closeviewer').onclick=()=>$('#viewer').close();
+$('#lastshot').onclick=()=>step(-1);$('#nextshot').onclick=()=>step(1);
+$('#actual').onclick=()=>{$('#actual').textContent=$('#viewscroll').classList.toggle('pixel')?'适合窗口':'原始尺寸'};
+document.onkeydown=e=>{
+ if(e.key==='Escape')menu(false);
+ if($('#method').open||$('#review').open||e.target.matches('input,select,textarea')||e.target.isContentEditable||e.isComposing||!filtered.length||e.altKey||e.metaKey||e.ctrlKey)return;
+ const d=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0;
+ if(d){e.preventDefault();$('#viewer').open?step(d):move(d)}
+};
+const specimens={"T01":["体验版 · 7 天",[["预计支付","¥7.00"],["手续费","¥0.00"],["价格明细","查看","action"]]],"T02":["订阅方案",[["当前没有可购买的订阅","刷新","action"],["其他方式","查看余额充值"]]],"T03":["API 密钥",[["需要核对历史操作","待确认 1 项","action"],["选中密钥","导入 Hub","action"]]],"T04":["还没有 API 密钥",[["首次使用","新建密钥","action"]]],"T05":["暂时无法连接站点",[["使用记录","重试","action"],["技术原因","查看详情"]]],"T06":["账户扣费设置",[["当前扣费身份","设计组"],["组织额度不足时使用个人余额","开"],["资金顺序","调整","action"]]],"T07":["组织管理",[["暂无可管理的组织","回到主站","action"]]],"T08":["成员与部门 · 成员",[["搜索姓名或邮箱","添加成员","action"],["示例成员","查看　更多"]]],"T09":["添加成员",[["成员","示例成员"],["部门","产品组"],["取消","添加成员","action"]]],"T10":["尚未配置组织额度",[["请先在主站配置","刷新","action"]]],"T11":["成员用量",[["示例成员","产品组"],["扣费合计","¥12.00"]]],"T12":["挂账余额 · 元",[["产品组","应清 12.00　已清 3.00"],["待清","9.00"]]],"T13":["预存余额",[["当前部门","产品组"],["可用 ¥45.00","为产品组充值","action"]]],"T14":["组织用量 · 使用明细",[["示例成员","查看详情","action"],["第 2 页 · 共 124 条","上一页　下一页"]]],"T15":["站点扣费趋势",[["最近 7 天","12 月 27 日"],["当日扣费","¥4.80"]]],"T16":["个人资料",[["当前账户","示例用户"],["账户操作","退出登录"]]],"F01":["反馈放在哪里",[["瞬时结果","悬浮提示 · 一次"],["可修正的输入","字段下方"],["长期状态和操作后果","对象旁"],["诊断记录","查看详情","action"]]],"F02":["本机协助",[["允许修改当前项目","关"],["共享运行端","查看状态","action"],["最近任务","查看详情","action"]]],"F03":["导入模型",[["无客户端目标","正在保存渠道…"],["目标已选","正在接入所选客户端…"],["取消","不再提示"]]],"F04":["客户端接入",[["ChatGPT","正在连接并检测…"],["工具列表","检测完成后显示"]]],"F05":["打开会话网页",[["获取链接","尚未完成"],["浏览器拒绝打开","仅提示一次失败","bad"]]],"I01":["使用记录",[["日期范围","今天　⌄"],["已应用","12 月 30 日"],["自定日期时","展开起止日"]]],"I02":["选择方案",[["体验版 · 7 天","已选","good"],["日常版 · 30 天","选择"],["支付方式","支付宝　⌄"]]],"I03":["机器人列表",[["示例机器人 A","正在更新…"],["示例机器人 B","等待本次完成"],["删除","暂不可用"]]],"I04":["保存到 Hub",[["更新已有渠道","示例项目…生产　⌄"],["完整名称","聚焦查看"]]],"A01":["普通动效",[["页签","直接切换"],["弹窗","4 · 120 ms"],["减少动效","无位移"]]],"A02":["等待反馈",[["短于 180 ms","不显示等待"],["超过 180 ms","一处固定进度"],["减少动效","静态文字"]]],"A03":["沿用现有悬浮框",[["成功","3 秒"],["失败","依内容延长"],["悬停或聚焦","暂停"]]],"R01":["一处事件即可",[["删除","直接读控件的重复回调"],["保留","事件值与配置版本校验"],["验证","一次点击一次写入"]]],"R02":["一张列表负责刷新",[["删除","旧表、旧计时器和结果槽"],["保留","开关、详情与当前浏览器"],["修正","策略保存后的刷新条件"]]],"R03":["删除没有展示用途的计算",[["删除","概览专用的第二路资源读取"],["保留","活动、模型与专用资源管理"]]],"R04":["隐藏资源页",[["可停止创建","每个客户端的两组完整控件"],["暂时保留","页签位置"],["必须保留","独立管理和恢复入口"]]],"R05":["无入口窗口",[["可删","三个私有窗口函数"],["保留","只读资料、付款与站点能力"]]],"R06":["一个局部模板清单",[["可合并","八类单选项的重复绑定"],["保留","编辑锁定、清空旧密钥和协议差异"]]],"R07":["按状态变化刷新",[["可删","无条件重复更新按钮"],["保留","消息处理和任务轮询"]]],"R08":["只移除孤立链",[["可删","旧主标签图标组、未引用赋值函数"],["保留","共享位图、品牌原图、文本清理"]]],"R09":["同一回执只更新一次",[["合并","同一轮渲染中的两次按钮计算"],["保留","刷新期间禁用与提交前对象核对"]]],"R10":["判断是否多余",[["读写间隔中条件会变","保留复核"],["同一快照重复计算","可以合并"],["同一错误说两次","保留一处"]]]};
+const extracts={"F05":[["src/gui/dialog_job.rs",234,"if outcome.is_err() || report.get() {"],["src/gui/dialog_job.rs",243,"finished(outcome);"],["src/gui/remote_connection.rs",515,"if let Err(error) = super::browser::open_url_in_browser(text, url) {"],["src/gui/remote_connection.rs",519,"feedback::error(&frame, \"后台未返回会话网页地址\");"],["src/gui/remote_connection.rs",669,"action != \"create\","]],"I03":[["src/gui.rs",975,".replace(ImAccountToggle {"],["src/gui.rs",6287,"if in_flight.load(Ordering::SeqCst) {"],["src/gui.rs",6297,"in_flight.store(true, Ordering::SeqCst);"],["src/gui.rs",6303,"let row = toggle.row;"],["src/gui/im_accounts.rs",70,"pub(super) fn sync_delete_button(handles: &UiHandles) {"]],"A01":[["src/gui/motion.rs",12,"pub(super) const PAGE_MS: u64 = 145;"],["src/gui/motion.rs",323,"Point::new(0, book.from_dip(2)),"],["src/gui/motion.rs",343,"Point::new(0, dialog.from_dip(8)),"]],"A02":[["src/gui/loading.rs",11,"const DELAY: Duration = Duration::from_millis(180);"],["src/gui/loading.rs",12,"const DOT_MS: u64 = 280;"],["src/gui/loading.rs",43,"fn presentation(started: Instant, now: Instant, visible: bool, motion: bool) -> Presentation {"],["src/gui/loading.rs",172,"self.target.set_label(&label);"]],"A03":[["src/gui/feedback.rs",19,"(3_500 + message.chars().take(150).count() as u64 * 140).clamp(8_200, 24_000)"],["src/gui/feedback.rs",21,"3_000"],["src/gui/feedback.rs",555,"widget.on_mouse_enter(move |e| {"],["src/gui/feedback.rs",585,"|| self.close.has_focus()"],["src/gui/feedback.rs",676,"super::motion::POPUP_MS,"],["src/gui/motion.rs",13,"pub(super) const POPUP_MS: u64 = 130;"]],"R01":[["src/gui.rs",1700,"let input = handles.ai_gw_filter_image_generation;"],["src/gui.rs",1701,"input.on_toggled(move |_| {"],["src/gui.rs",1706,"let outcome = set_filter_image_generation_tool(&worker_api, enabled);"],["src/gui.rs",1807,"ai_gw_filter_image_generation.on_toggled(move |event| {"],["src/gui.rs",1812,"let outcome = set_filter_image_generation_tool(&worker_api, enabled);"],["src/gui/ai_gateway.rs",345,"pub(super) fn set_filter_image_generation_tool("]],"R02":[["src/gui.rs",1281,"request_log_list.hide();"],["src/gui.rs",1910,"request_browser.enter(page == PageId::Logs);"],["src/gui.rs",1929,"let active = false;"],["src/gui.rs",2051,"apply_pending_request_logs(&handles, &request_log_result);"],["src/gui.rs",2099,"if outcome.is_ok() && request_logs_active.get() {"],["src/gui/request_browser.rs",241,"if v.active.get()"],["src/gui/request_browser.rs",252,"pub fn enter(&self, active: bool) {"]],"R03":[["src/gui/clients.rs",675,"self.fetch_auxiliary(true);"],["src/gui/clients.rs",708,"api.get_with_timeout(\"/api/desktop/library\", Duration::from_secs(10)),"],["src/gui/clients.rs",1285,"let lib = self.library.borrow();"],["src/gui/clients.rs",1408,"(\"Skill\".into(), skill, skill_state),"],["src/gui/clients.rs",1420,"skill: &labels[3].1,"],["src/gui/visual.rs",934,"pub(super) fn draw_client("],["src/web/desktop.rs",399,"async fn library_view("]],"R04":[["src/gui.rs",1365,"for (id, client) in crate::desktop::clients::ClientId::VISIBLE"],["src/gui.rs",1369,"resource_ui.mount_client("],["src/gui.rs",1374,"resource_ui.mount_client("],["src/gui/client_header.rs",275,"b.hide();"],["src/gui/clients.rs",1438,"if matches!(index, 2 | 3) {"],["src/gui/resources.rs",313,"let mut tab = Tab::new(parent, kind);"],["src/gui/resources.rs",322,"self.client_tabs.borrow_mut().push(tab);"],["src/gui/resources.rs",609,"for tab in &self.all_tabs() {"]],"R05":[["src/gui/squad.rs",1162,"fn security(frame: &Frame, api: ApiClient) {"],["src/gui/squad.rs",1176,"Some(1) => notify_email(frame, api),"],["src/gui/squad.rs",1187,"fn notify_email(frame: &Frame, api: ApiClient) {"],["src/gui/squad.rs",1196,"notify_email_loaded(&parent, api, profile);"],["src/gui/squad.rs",1202,"fn notify_email_loaded(frame: &Frame, api: ApiClient, profile: Value) {"],["src/gui/squad.rs",1367,"fn key_form(frame: &Frame, api: ApiClient, row: Option<&Value>) {"]],"R06":[["src/gui.rs",3331,"radio_openai.on_selected(move |_| {"],["src/gui.rs",3374,"radio_grok.on_selected(move |_| {"],["src/gui.rs",3417,"radio_deepseek.on_selected(move |_| {"],["src/gui.rs",3633,"radio_glm.on_selected(move |_| {"],["src/gui.rs",4313,"fn apply_ai_gw_service_template("],["src/gui.rs",4362,"fn bind_locked_ai_gw_service_selection("]],"R07":[["src/gui/assistant.rs",1177,"timer.start(150, false);"],["src/gui/assistant.rs",1633,"|| !self.input.get_value().is_empty())"],["src/gui/assistant.rs",1661,"fn poll(&self) {"],["src/gui/assistant.rs",1754,"self.update_buttons();"],["src/gui/assistant.rs",1933,"self.update_buttons();"]],"R08":[["src/gui.rs",2359,"fn create_main_tab_icons(notebook: &Notebook) -> [Option<i32>; 7] {"],["src/gui.rs",2365,"image_list.add_bitmap(&client_tab_icon_bitmap("],["src/gui.rs",2386,"image_list.add_bitmap(&dumpling_mcp_icon_bitmap(size as usize)),"],["src/gui/widgets.rs",571,"pub(super) fn dumpling_mcp_icon_bitmap(size: usize) -> Bitmap {"],["src/gui/widgets.rs",582,"pub(super) fn client_tab_icon_bitmap(kind: ClientTabIconKind, size: usize) -> Bitmap {"],["src/gui/provider.rs",4,"pub(super) fn set_combo_value_if_changed(input: &ComboBox, value: &str) {"],["src/gui/provider.rs",11,"pub(super) fn change_text_value_if_changed(input: &TextCtrl, value: &str) {"]],"R09":[["src/gui/squad/organization.rs",460,"self.ready.set(true);"],["src/gui/squad/organization.rs",461,"self.enable_actions();"],["src/gui/squad/organization.rs",480,"*self.rows.borrow_mut() = rows;"],["src/gui/squad/organization.rs",481,"self.enable_actions();"],["src/gui/squad/organization.rs",482,"*self.data.borrow_mut() = data;"]],"R10":[["src/gui.rs",3797,"let error = ai_gateway::provider_name_error(&name, original.as_ref(), names, text);"],["src/gui/clients/model_edits.rs",150,"let stale = self.stale_saved_model();"],["src/gui/remote_connection.rs",478,"ui.expire_code(crate::types::now_ms());"],["src/gui/squad.rs",624,"let body = super::squad_view::confirm_checkout(&before, &current, &body)?;"]]};
+function sketch(id){
+ const pack=specimens[id],host=$('#launch');
+ host.innerHTML=pack?'<div class="sketch"><div class="legend">'+(id[0]==='R'?'精简边界':id[0]==='A'?'节奏与状态':'建议排版 · 局部示意')+'</div><div class="mock"><b>'+esc(pack[0])+'</b>'+pack[1].map(([a,b,c])=>'<div class="line '+(c||'')+'"><span>'+esc(a)+'</span>'+(b?'<span>'+esc(b)+'</span>':'')+'</div>').join('')+'</div></div>':'';
+}
+function clearFilters(id){
+ $('#query').value=$('#part').value=$('#proof').value=$('#status').value='';
+ all('#levels button').forEach(b=>press(b,b.dataset.v===''));apply(id);
+}
+function jump(id){
+ if(filtered.some(r=>r[0]===id))show(filtered.findIndex(r=>r[0]===id));
+ else clearFilters(id);
+ menu(false);
+}
+window.addEventListener('hashchange',()=>jump(location.hash.slice(1)));
+
+
+function motionDemo(id){
+ const host=$('#demo');
+ host.replaceChildren();
+ let type=id==='A01'?'切页与弹窗':id==='A02'?'加载节奏':'悬浮停留';
+ const examples={
+  A01:[['页签 · 当前 2 / 145 ms','页签 · 建议直接切换'],['弹窗 · 当前 8 / 145 ms','弹窗 · 建议 4 / 120 ms']],
+  A02:[['100 ms · 不显示等待','1500 ms · 文字固定']],
+  A03:[['3 秒成功提示 · 悬停或聚焦暂停']]
+ };
+ host.innerHTML='<div class="subhead">'+type+' · 参数模拟，非录屏</div><div id="stages"></div><div class="playbar"><button class="primary" id="play">播放示意</button><label><input type="checkbox" id="still"> 减少动效</label></div>';
+ const stages=$('#stages');
+ let epoch=0;
+ $('#still').checked=matchMedia('(prefers-reduced-motion: reduce)').matches;
+ const frames=examples[id];
+ function replay(play){
+  const still=$('#still').checked;
+  const turn=++epoch;
+  stages.replaceChildren();
+  frames.forEach((pairs,i)=>{
+   let row=document.createElement('div');row.className='demoRow';stages.append(row);
+   pairs.forEach((caption,j)=>{
+    let box=document.createElement('div');box.className='unit';row.append(box);
+    box.innerHTML='<small>'+esc(caption)+'</small><div class="sample"></div>';
+    let face=box.querySelector('.sample');
+    const delay=(fn,ms)=>setTimeout(()=>{if(turn===epoch&&face.isConnected)fn()},ms);
+    if(id==='A01'){
+     face.textContent=play?(i?'打开对话框':'已切换至模型'):(i?'对话框':'状态概览');
+     if(play&&!still&&(i||!j)){
+      const pixels=i?(j?4:8):2;
+      face.animate([{transform:'translateY('+pixels+'px)'},{transform:'translateY(0)'}],{duration:j?120:145,easing:'ease-out'});
+     }
+    }else if(id==='A02'){
+     face.textContent='检测';
+     if(play){
+      if(j)delay(()=>{face.textContent='正在检测…';if(!still)face.classList.add('waiting')},180);
+      delay(()=>{face.classList.remove('waiting');face.textContent='检测完成'},j?1500:100);
+     }
+    }else{
+     face.classList.add('toast');face.tabIndex=0;face.textContent='✓　增强启动成功';
+     if(play){
+      const bar=document.createElement('i');face.append(bar);
+      const timer=bar.animate([{transform:'scaleX(1)'},{transform:'scaleX(0)'}],{duration:3000,fill:'forwards'});
+      if(still)bar.style.visibility='hidden';
+      const pause=()=>{if(timer.playState!=='finished')face.matches(':focus,:hover')?timer.pause():timer.play()};
+      for(const e of ['focus','blur','mouseenter','mouseleave'])face.addEventListener(e,pause);
+      pause();timer.onfinish=()=>{face.textContent='提示已结束';face.classList.remove('toast')};
+     }
+    }
+   });
+  });
+ }
+ replay(false);$('#play').onclick=()=>replay(true);$('#still').onchange=()=>replay(false);
+}
+
+// Decisions are independent of the suggested priority. Only custom decisions with text take effect.
+const labels={pending:'待评审',draft:'待补充',accept:'按建议改',custom:'按我的意见改',keep:'不改',later:'暂缓'};
+const auditId='Hub-Interaction-Review/20261230', storageKey=auditId+'/review/1';
+let decisions=Object.fromEntries(rows.map(([id])=>[id,{choice:'pending',text:''}]));
+let local=true, pendingImport=null;
+function statusOf(r){
+ const d=decisions[r[0]];
+ return d.choice==='custom'&&!d.text.trim()?'draft':d.choice;
+}
+function unfinished(r){return ['pending','draft'].includes(statusOf(r))}
+function ready(r){return ['accept','custom'].includes(statusOf(r))}
+function backupData(full=false){
+ const items=rows.map(r=>{
+  const id=r[0],{choice,text}=decisions[id];
+  const rec={id,choice,text};
+  if(full) Object.assign(rec,{title:r[5],decision:labels[statusOf(r)],change:changeFor(r)});
+  return rec;
+ });
+ return JSON.stringify({audit:auditId,format:1,items},null,full?2:0);
+}
+function parseBackup(raw){
+ const data=JSON.parse(raw);
+ if(data?.audit!==auditId||data.format!==1||!Array.isArray(data.items)||data.items.length!==rows.length)throw Error();
+ const next={};
+ for(const item of data.items){
+  const {id,choice,text}=item;
+  const r=rows.find(x=>x[0]===id);
+  if(!r||Object.hasOwn(next,id)||!['pending','accept','custom','keep','later'].includes(choice)||
+     (!r[2]&&choice==='accept')||typeof text!=='string')throw Error();
+  next[id]={choice,text};
+ }
+ return next;
+}
+function loadProgress(){
+ try{
+  const raw=localStorage.getItem(storageKey);
+  if(raw!==null)decisions=parseBackup(raw);
+  else localStorage.setItem(storageKey,backupData());
+ }catch{local=false}
+}
+function saveProgress(){
+ try{localStorage.setItem(storageKey,backupData());local=true}
+ catch{local=false}
+}
+function renderDecision(){
+ const r=filtered[current],d=decisions[r[0]],chosen=d.choice;
+ $('#decideLabel').textContent=r[0]+' · 我的决定';
+ $('#choices [data-choice=accept]').hidden=!r[2];
+ $('#choices [data-choice=keep]').textContent=r[2]?'不改':'不改，保留现状';
+ all('#choices button').forEach(b=>press(b,b.dataset.choice===chosen));
+ $('#undo').hidden=chosen==='pending';
+ $('#editor').hidden=chosen!=='custom';
+ $('#instruction').value=d.text;
+ updateProgress();
+}
+function pendingTarget(){
+ // Review the current filter first, then offer to look outside of it.
+ const here=filtered[current];
+ function after(list){
+  const i=list.indexOf(here);
+  return list.slice(i+1).concat(list.slice(0,i)).find(unfinished);
+ }
+ return after(filtered)||after(rows);
+}
+function updateProgress(){
+ const done=rows.filter(r=>!unfinished(r)).length;
+ $('#meter').max=rows.length;$('#meter').value=done;
+ $('#progress').textContent='已评审 '+done+' / '+rows.length;
+ $('#saveState').textContent=local?(done||rows.some(r=>decisions[r[0]].choice!=='pending'||decisions[r[0]].text)?'已保存在本机':'自动保存在本机'):'仅本页保留，请备份';
+ $('#saveState').classList.toggle('warning',!local);
+ const r=filtered[current];if(!filtered.length||!r)return;
+ const state=statusOf(r);
+ $('#required').hidden=state!=='draft';
+ $('#quote').hidden=!!decisions[r[0]].text;
+ $('#instruction').setAttribute('aria-invalid',String(state==='draft'));
+ const next=pendingTarget();
+ $('#unread').textContent=next?(filtered.includes(next)?'下一条待评审 →':'查看其余待评审 →'):'查看评审结果';
+ $('#unread').title=next?'前往 '+next[0]+' · '+labels[statusOf(next)]+(filtered.includes(next)?'':'（清除筛选）'):'汇总所有决定';
+}
+function edit(choice,text){
+ const r=filtered[current],d=decisions[r[0]],prev=statusOf(r);
+ d.choice=choice;
+ if(text!==undefined)d.text=text;
+ saveProgress();
+ if(prev!==statusOf(r)){
+  if($('#status').value)apply(r[0],true);
+  else {
+   const flag=$('#list button[aria-current=true] small');
+   flag.textContent=labels[statusOf(r)];flag.dataset.state=statusOf(r);
+  }
+ }
+ // Do not reset the textarea value or caret during composition.
+ if(text!==undefined)updateProgress();else renderDecision();
+}
+$('#choices').onclick=e=>{
+ const b=e.target.closest('button');if(!b)return;
+ edit(b.dataset.choice);
+ if(b.dataset.choice==='custom')$('#instruction').focus();
+};
+$('#undo').onclick=()=>{edit('pending');$('#choices button:not([hidden])').focus()};
+$('#instruction').oninput=e=>edit('custom',e.target.value);
+$('#quote').onclick=()=>{
+ const r=filtered[current];
+ $('#instruction').value=r[7]+'\n文案：'+r[8].replace(/｜/g,'\n');
+ edit('custom',$('#instruction').value);
+ $('#instruction').focus();
+};
+$('#unread').onclick=()=>{
+ const next=pendingTarget();
+ if(next)jump(next[0]);else openResults();
+};
+function changeFor(r){
+ const s=statusOf(r);
+ if(s==='custom')return decisions[r[0]].text.trim();
+ if(s==='accept')return r[7]+(r[0][0]==='R'?'\n预期结果：':'\n参考文案：')+r[8].replace(/｜/g,' / ');
+ return '';
+}
+const order=['accept','custom','keep','later','draft','pending'];
+function byStatus(s){return rows.filter(r=>statusOf(r)===s)}
+function summary(){
+ return '已评审 '+rows.filter(r=>!unfinished(r)).length+' / '+rows.length+' 项，确认改动 '+rows.filter(ready).length+' 项';
+}
+function report(){
+ const lines=['# Hub 第二轮评审 · 交互与代码精简',summary()+'。仅按以下明确确认的改法处理，其他项目不改动。'];
+ for(const s of order){
+  const items=byStatus(s);if(!items.length)continue;
+  lines.push('','## '+labels[s]+'（'+items.length+' 项）');
+  if(['pending','draft'].includes(s)){lines.push(items.map(r=>r[0]).join('、'));continue}
+  for(const r of items){
+   lines.push('- '+r[0]+' · '+moduleName(r)+' · '+r[5]);
+   if(ready(r))lines.push('  改法：'+changeFor(r).replace(/\n/g,'\n  '));
+  }
+ }
+ return lines.join('\n');
+}
+function renderResults(){
+ $('#totals').textContent=summary();
+ $('#storageInfo').textContent=local?'进度保存在当前浏览器。换设备或文件前，请备份 JSON（含草稿）。':'无法在本机保存。关闭或刷新前，请先备份 JSON（含草稿）。';
+ $('#storageInfo').classList.toggle('warning',!local);
+ $('#groups').innerHTML=order.map(s=>{
+  const items=byStatus(s);
+  if(!items.length)return '';
+  return '<details '+(s!=='pending'||items.length===rows.length?'open':'')+'><summary>'+labels[s]+' · '+items.length+' 项</summary>'+
+  items.map(r=>'<div class="entry"><button data-id="'+r[0]+'">'+r[0]+' · '+esc(moduleName(r))+' · '+esc(r[5])+'</button>'+
+    (ready(r)?'<p>'+esc(changeFor(r))+'</p>':'')+'</div>').join('')+'</details>';
+ }).join('');
+}
+function announce(msg){
+ $('#manualCopy').hidden=true;
+ $('#notice').textContent=msg;
+ $('#reviewBody').scrollTop=0;
+}
+function cancelImport(){
+ pendingImport=null;$('#recovery').hidden=true;
+}
+function openResults(){
+ menu(false);cancelImport();renderResults();
+ $('#review').showModal();announce('');
+}
+$('#results').onclick=openResults;
+$('#closeReview').onclick=()=>$('#review').close();
+$('#groups').onclick=e=>{
+ const b=e.target.closest('button');if(!b)return;
+ $('#review').close();jump(b.dataset.id);
+};
+$('#copyResults').onclick=async()=>{
+ const text=report();
+ try{await navigator.clipboard.writeText(text);announce('已复制。粘贴到对话里发送即可。')}
+ catch{
+  announce('浏览器未允许直接复制。清单已选中，请手动复制。');
+  const field=$('#manualCopy');field.hidden=false;field.value=text;field.focus();field.select();
+ }
+};
+function download(ext,type,contents){
+ const url=URL.createObjectURL(new Blob([contents],{type:type+';charset=utf-8'}));
+ const a=document.createElement('a');a.href=url;a.download='Hub-Interaction-Decisions.'+ext;
+ document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+ announce('已请求下载 '+a.download+'。若未出现下载，可用「复制给 Codex」传递清单。');
+}
+$('#exportText').onclick=()=>download('md','text/markdown',report());
+$('#backup').onclick=()=>download('json','application/json',backupData(true));
+$('#restore').onclick=()=>$('#readFile').click();
+$('#readFile').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;e.target.value='';
+ cancelImport();announce('');
+ try{
+  const incoming=parseBackup(await file.text());
+  if(!$('#review').open)return;
+  const changes=rows.filter(([id])=>decisions[id].choice!==incoming[id].choice||decisions[id].text!==incoming[id].text);
+  if(!changes.length){announce('备份与当前进度一致。');return}
+  pendingImport=incoming;
+  const overwritten=changes.filter(([id])=>decisions[id].choice!=='pending'||decisions[id].text);
+  $('#conflict').textContent='导入将替换 '+changes.length+' 项。'+(overwritten.length?'以下项目已有决定或草稿，会被覆盖：'+overwritten.map(([id])=>id).join('、')+'。建议先备份当前进度。':'其余进度不变。');
+  $('#recovery').hidden=false;$('#cancelImport').focus();
+ }catch{announce('文件不匹配。请选择这份 Hub 第二轮图册导出的完整 JSON 备份。当前进度未变。')}
+};
+$('#cancelImport').onclick=()=>{cancelImport();announce('已取消导入，当前进度未变。')};
+$('#replace').onclick=()=>{
+ if(!pendingImport)return;
+ decisions=pendingImport;cancelImport();saveProgress();
+ clearFilters(location.hash.slice(1));renderResults();
+ announce(local?'已恢复评审进度。':'已载入当前页面，无法自动保存。');
+};
+loadProgress();makeFilters();apply(location.hash.slice(1));
+
+</script>
+</body></html>

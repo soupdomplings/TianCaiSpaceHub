@@ -244,6 +244,9 @@ impl Dashboard {
             .unwrap_or_else(|| "—".into());
         set(&self.values[2], &active);
     }
+    pub fn usage_snapshot(&self) -> Value {
+        self.trend.borrow().clone()
+    }
     pub fn usage(&self, usage: Value) {
         let total = usage["summary"]["requests"].as_i64().unwrap_or(0);
         let success = usage["summary"]["successful"]
@@ -342,16 +345,26 @@ mod tests {
             ui.busy.store(true, std::sync::atomic::Ordering::SeqCst);
             let view = ui.clone();
             nav.on_changed(move |id| view.enter(id));
-            ui.summary_days.set(7);
-            ui.filters.borrow_mut().channel = Some("fixture-channel".into());
-            for index in [0, 1] {
+            for (index, days) in [(0, 7), (1, 1), (1, 7)] {
+                ui.summary_days.set(days);
+                ui.days.set(30);
+                ui.filters.borrow_mut().channel = Some("fixture-channel".into());
+                ui.usage_view.client.set_selection(1);
+                ui.usage_view.update_filter_label("", "fixture-channel");
                 ui.select_panel(index);
                 assert_eq!(ui.book.selection(), index as i32);
+                if index == 1 {
+                    assert_eq!(ui.filter().calendar_days, days);
+                    assert!(ui.filter().channel.is_none());
+                    assert_eq!(ui.usage_view.client.get_selection(), Some(0));
+                    assert_eq!(ui.usage_view.periods.map(|b| b.selected()), [days == 1, days == 7, false]);
+                    assert!(!ui.usage_view.reset.is_shown());
+                    ui.days.set(30);
+                }
                 nav.navigate(PageId::Overview);
                 assert!(d.page.is_shown());
                 assert_eq!(ui.mode.get(), super::super::SUMMARY);
-                assert_eq!(ui.filter().calendar_days, 7);
-                assert_eq!(ui.filters.borrow().channel.as_deref(), Some("fixture-channel"));
+                assert_eq!(ui.filter().calendar_days, days);
             }
             ui.enter(PageId::Logs);
             ui.summary_days.set(1);

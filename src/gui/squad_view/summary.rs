@@ -4,20 +4,53 @@ use wxdragon::dc::GraphicsDC;
 #[derive(Clone)]
 pub(super) struct Summary {
     pub panel: Panel,
+    pub logout: Button,
+    pub action: Button,
+    reason: StaticText,
     snapshot: Rc<RefCell<(String, Value, Value, crate::desktop::squad_money::Money)>>,
 }
 impl Summary {
+    #[cfg(all(test, windows))]
+    pub fn review_key(&self) -> String {
+        self.snapshot.borrow().0.clone()
+    }
     pub fn new(parent: &dyn WxWidget) -> Self {
         let panel = Panel::builder(parent).build();
         panel.set_background_style(BackgroundStyle::Paint);
         panel.set_background_color(theme::theme().bg_app);
         visual::redraw_on_resize(panel);
+        let logout = Button::builder(&panel)
+            .with_label("退出当前账户")
+            .with_kind(ButtonKind::Secondary)
+            .build();
+        let action = Button::builder(&panel)
+            .with_label("调整日期")
+            .with_kind(ButtonKind::Secondary)
+            .build();
+        let reason = StaticText::builder(&panel)
+            .with_style(StaticTextStyle::AlignCenterHorizontal)
+            .build();
+        reason.set_background_color(theme::theme().bg_card);
+        reason.set_foreground_color(theme::theme().ink_secondary);
+        for b in [logout, action] {
+            b.set_background_color(theme::theme().bg_card);
+            b.hide();
+        }
+        reason.hide();
         let ui = Self {
             panel,
+            logout,
+            action,
+            reason,
             snapshot: Default::default(),
         };
         let u = ui.clone();
         panel.on_paint(move |_| u.paint());
+        let u = ui.clone();
+        panel.on_size(move |event| {
+            u.layout_actions();
+            event.skip(true);
+        });
         ui
     }
     pub fn render(
@@ -29,7 +62,61 @@ impl Summary {
     ) {
         self.snapshot
             .replace((key.into(), user.clone(), data.clone(), money));
+        self.logout.show(key == "profile");
+        let failed = matches!(
+            key,
+            "usage-error" | "organization-admin-error" | "organization-usage-error"
+        );
+        self.action.show(failed || key == "usage");
+        self.action.enable(true);
+        self.action
+            .set_label(if failed { "重试" } else { "调整日期" });
+        self.reason.show(failed);
+        self.layout_actions();
         self.panel.refresh(false, None);
+    }
+    fn layout_actions(&self) {
+        let size = self.panel.get_client_size();
+        let dip = |n| self.panel.from_dip(n);
+        if self.logout.is_shown() {
+            let width = (self.logout.get_text_extent("退出当前账户").width + dip(40)).max(dip(132));
+            let height = self.logout.get_min_size().height.max(dip(36));
+            let bottom = size.height.min(dip(366));
+            self.logout.set_size_with_pos(
+                (size.width - dip(22) - width).max(0),
+                (bottom - height - dip(10)).max(0),
+                width.min(size.width.max(1)),
+                height,
+            );
+        }
+        if !self.action.is_shown() {
+            return;
+        }
+        let mut y = (size.height / 2 - dip(84)).max(dip(4)) + dip(100);
+        let h = dip(36);
+        if self.reason.is_shown() {
+            let snapshot = self.snapshot.borrow();
+            let reason = friendly_error(snapshot.2["loadError"].as_str().unwrap_or(""));
+            let width = (size.width - dip(48)).clamp(dip(80), dip(520));
+            self.reason.set_label(reason.trim());
+            self.reason.set_tooltip(&reason);
+            self.reason.wrap(width);
+            let lines = self
+                .reason
+                .get_best_size()
+                .height
+                .min((size.height - y - h - dip(16)).max(1));
+            self.reason
+                .set_size_with_pos((size.width - width) / 2, y, width, lines);
+            y += lines + dip(10);
+        }
+        let width = self.action.get_min_size().width.max(dip(100));
+        self.action.set_size_with_pos(
+            (size.width - width) / 2,
+            y.min(size.height - h - dip(4)).max(0),
+            width,
+            h,
+        );
     }
     fn paint(&self) {
         let base = AutoBufferedPaintDC::new(&self.panel);
@@ -50,7 +137,7 @@ impl Summary {
                 user
             };
             let card_h = h.min(366);
-            let compact = card_h < 280;
+            let compact = card_h < 325;
             c.rounded(Rect::new(0, 0, w, card_h), 12, t.bg_card, None);
             c.rounded(Rect::new(22, 16, 44, 44), 14, t.bg_muted, None);
             c.icon(Icon::Squad, Rect::new(32, 26, 24, 24), t.accent);
@@ -108,7 +195,14 @@ impl Summary {
                 ),
             ];
             let first_y = divider + 12;
-            let rh = ((card_h - first_y - 10) / 3).clamp(34, 78);
+            let footer_y = (card_h - 56).max(0);
+            c.line(
+                Point::new(22, footer_y),
+                Point::new(w - 22, footer_y),
+                t.divider,
+                false,
+            );
+            let rh = ((footer_y - first_y - 4) / 3).clamp(38, 72);
             for (i, (label, value)) in fields.iter().enumerate() {
                 let x = 24 + (i % 2) as i32 * (w - 48) / 2;
                 let y = first_y + (i / 2) as i32 * rh;
@@ -184,12 +278,19 @@ impl Summary {
         let (title, note) = match key.as_str() {
             "loading" => ("正在读取账户数据", ""),
             "error" => ("未能读取此页", "点击右上角的刷新按钮重试"),
-            "keys" => ("还没有 API 密钥", "新建密钥后，可直接导入 Hub"),
-            "usage" => ("暂无使用记录", "可以调整日期范围"),
+            "keys" => ("还没有 API 密钥", ""),
+            "usage" => ("所选日期暂无使用记录", ""),
+            "usage-error" => ("未能读取使用记录", ""),
             "orders" => ("暂时没有订单", ""),
             "subscriptions" => ("还没有订阅", ""),
             "redeem" => ("暂无兑换记录", ""),
             "organization" => ("暂无可用的扣费身份", ""),
+            "organization-admin" => ("暂无可管理的组织", ""),
+            "organization-usage" => ("暂无可查询用量的组织", ""),
+            "organization-admin-error" => ("未能读取可管理的组织", ""),
+            "organization-usage-error" => ("未能读取组织用量列表", ""),
+            "organization-admin-denied" => ("当前账户没有组织管理权限", ""),
+            "organization-usage-denied" => ("当前账户没有组织用量查看权限", ""),
             key if key.starts_with("custom-") => (
                 data["label"].as_str().unwrap_or("站内工具"),
                 data["description"]
@@ -200,12 +301,16 @@ impl Summary {
             _ => ("暂无记录", ""),
         };
         c.rounded(Rect::new(0, 0, w, h.max(1)), 12, t.bg_card, None);
-        let cy = (h / 2 - 55).max(20);
+        let cy = if self.action.is_shown() {
+            (h / 2 - 84).max(4)
+        } else {
+            (h / 2 - 55).max(20)
+        };
         c.rounded(Rect::new(w / 2 - 24, cy, 48, 48), 14, t.bg_muted, None);
         c.icon(
             if key == "keys" {
                 Icon::Channel
-            } else if key == "error" {
+            } else if key == "error" || key.ends_with("-error") {
                 Icon::Help
             } else {
                 Icon::Squad

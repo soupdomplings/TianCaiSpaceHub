@@ -6,7 +6,10 @@ use super::{
     theme,
 };
 use crate::gui::controls::{Choice, TextCtrl};
-use crate::{ai_gateway::request_log::desktop::LogFilter, desktop::request_source};
+use crate::{
+    ai_gateway::request_log::desktop::{LogFilter, valid_date},
+    desktop::request_source,
+};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -18,7 +21,7 @@ use std::{
     time::Duration,
 };
 use wxdragon::{prelude::*, timer::Timer};
-type Slot = Arc<Mutex<Option<(u64, Result<Value, String>)>>>;
+type Slot = Arc<Mutex<Option<(u64, bool, Result<Value, String>)>>>;
 type DetailSlot = Arc<Mutex<Option<Result<RequestLogDetailResponse, RequestLogDetailError>>>>;
 #[derive(Clone)]
 pub(super) struct RequestBrowser {
@@ -48,6 +51,8 @@ pub(super) struct RequestBrowser {
     channel: TextCtrl,
     start: TextCtrl,
     end: TextCtrl,
+    more: Panel,
+    date_error: StaticText,
 }
 impl RequestBrowser {
     pub fn new<W: WxWidget>(
@@ -68,6 +73,8 @@ impl RequestBrowser {
             channel,
             start,
             end,
+            more,
+            date_error,
             table,
             status,
             previous,
@@ -121,6 +128,8 @@ impl RequestBrowser {
             channel,
             start,
             end,
+            more,
+            date_error,
         };
         let v = view.clone();
         apply.on_click(move |_| {
@@ -144,12 +153,10 @@ impl RequestBrowser {
             filter.channel = Some(channel.get_value());
             filter.start_date = Some(start.get_value());
             filter.end_date = Some(end.get_value());
-            if let Err(error) = filter.validate() {
-                v.status.set_label(&error);
-                return;
+            if v.validate_filter(&filter) {
+                *v.filter.borrow_mut() = filter;
+                v.refresh();
             }
-            *v.filter.borrow_mut() = filter;
-            v.refresh();
         });
         let v = view.clone();
         reset.on_click(move |_| v.set_filter(LogFilter::default()));
@@ -204,13 +211,16 @@ impl RequestBrowser {
         let v = view.clone();
         timer.on_tick(move |_| {
             let pending = v.pending.lock().ok().and_then(|mut s| s.take());
-            if let Some((serial, result)) = pending {
+            if let Some((serial, requested, result)) = pending {
                 v.busy.store(false, Ordering::SeqCst);
                 v.loading.finish();
                 if serial == v.serial.get() {
                     match result {
                         Ok(value) => v.render(value),
-                        Err(error) => v.status.set_label(&error),
+                        Err(error) if requested => {
+                            super::show_error(&v.page, &format!("读取请求日志失败：{error}"));
+                        }
+                        Err(_) => {} // Keep the last result and its page count on a background retry.
                     }
                 }
                 if v.queued.replace(false) {
@@ -253,7 +263,46 @@ impl RequestBrowser {
             }
         }
     }
+    fn clear_date_error(&self) {
+        if self.date_error.is_shown() {
+            self.date_error.hide();
+            self.page.layout();
+        }
+    }
+
+    // This belongs to the draft, not the active query. Polling and changing
+    // table columns may update the result count but must not clear this error.
+    fn validate_filter(&self, filter: &LogFilter) -> bool {
+        let Err(error) = filter.validate() else {
+            self.clear_date_error();
+            return true;
+        };
+        let invalid = |s: &Option<String>| {
+            s.as_deref()
+                .is_some_and(|v| !v.is_empty() && !valid_date(v))
+        };
+        let (field, message) = if invalid(&filter.start_date) {
+            (self.start, "开始日期请填写有效的 YYYY-MM-DD")
+        } else if invalid(&filter.end_date) {
+            (self.end, "结束日期请填写有效的 YYYY-MM-DD")
+        } else {
+            (self.start, error.as_str())
+        };
+        self.more.show(true);
+        self.date_error
+            .set_label(&format!("{message}。仍显示上次筛选结果。"));
+        self.date_error.wrap(
+            (self.page.get_client_size().width - self.page.from_dip(24))
+                .max(self.page.from_dip(240)),
+        );
+        self.date_error.show(true);
+        self.page.layout();
+        field.set_focus();
+        false
+    }
+
     pub fn set_filter(&self, filter: LogFilter) {
+        self.clear_date_error();
         self.search.set_value(filter.query.as_deref().unwrap_or(""));
         self.client.set_selection(
             filter
@@ -299,7 +348,8 @@ impl RequestBrowser {
             return;
         }
         self.last.set(std::time::Instant::now());
-        if self.feedback_requested.replace(false) {
+        let requested = self.feedback_requested.replace(false);
+        if requested {
             self.loading.start("读取中…");
         }
         let (api, slot, filter, serial) = (
@@ -333,7 +383,7 @@ impl RequestBrowser {
                     .and_then(|s| serde_json::from_str(&s).map_err(|_| "请求列表格式不匹配".into()))
             });
             if let Ok(mut s) = slot.lock() {
-                *s = Some((serial, result));
+                *s = Some((serial, requested, result));
             }
             wxdragon::wake_up_idle();
         });
@@ -468,6 +518,47 @@ mod tests {
     use crate::{ai_gateway::request_log::RequestLogRecord, gui::text::GuiLocale};
     use axum::{Json, Router, http::StatusCode, routing::get};
     use serde_json::json;
+
+    #[cfg(windows)]
+    #[test]
+    fn request_filter_error_survives_result_refreshes() {
+        use super::{LogFilter, RequestBrowser, theme};
+        use wxdragon::prelude::*;
+        wxdragon::app::render_offscreen(|| {
+            theme::init(theme::ThemeMode::Light);
+            let frame = Frame::builder().build();
+            let text = GuiText::new(GuiLocale::ZhCn);
+            let ui = RequestBrowser::new(
+                &frame,
+                frame,
+                ApiClient::new(String::new(), text),
+                text,
+                LogFilter::default(),
+            );
+            ui.page
+                .set_size(crate::gui::visual::dip_size(&frame, 900, 520));
+            ui.start.set_value("2026-12-25");
+            ui.end.set_value("2026-12-15");
+            let mut draft = LogFilter {
+                start_date: Some(ui.start.get_value()),
+                end_date: Some(ui.end.get_value()),
+                ..Default::default()
+            };
+            assert!(!ui.validate_filter(&draft));
+            for _ in 0..2 {
+                ui.render(json!({"rows":[{"id":1}],"total":1}));
+                assert!(ui.more.is_shown() && ui.date_error.is_shown());
+                assert!(ui.date_error.get_label().contains("仍显示上次筛选结果"));
+                assert_eq!(ui.status.get_label(), "1 条 · 第 1 页");
+                assert!(ui.filter.borrow().start_date.is_none());
+            }
+            draft.end_date = Some("2026-12-30".into());
+            assert!(ui.validate_filter(&draft));
+            assert!(!ui.date_error.is_shown());
+            frame.destroy();
+        })
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn request_browser_detail_loads_summaries_bodies_and_reports_cleared_records() {

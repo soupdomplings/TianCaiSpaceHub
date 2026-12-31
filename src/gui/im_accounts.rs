@@ -52,7 +52,7 @@ pub(super) fn apply_pending_im_action(
             handles
                 .delete_im_account_button
                 .set_label(handles.text.delete_selected());
-            handles.delete_im_account_button.enable(true);
+            handles.im_account_list.unselect_all();
             show_info(frame, handles.text.im_account_deleted());
             force_dashboard_refresh(api, refresh);
         }
@@ -60,11 +60,31 @@ pub(super) fn apply_pending_im_action(
             handles
                 .delete_im_account_button
                 .set_label(handles.text.delete_selected());
-            handles.delete_im_account_button.enable(true);
             show_error(frame, &err);
             schedule_dashboard_refresh(api, refresh);
         }
     }
+    sync_delete_button(handles);
+}
+
+pub(super) fn sync_delete_button(handles: &UiHandles) {
+    let can_delete = handles.change_bot_button.is_enabled()
+        && !handles
+            .im_action_in_flight
+            .load(std::sync::atomic::Ordering::SeqCst)
+        && handles
+            .im_account_list
+            .get_selected_row()
+            .is_some_and(|index| {
+                handles
+                    .im_account_rows
+                    .borrow()
+                    .get(index)
+                    .is_some_and(|row| {
+                        !row[3].trim().is_empty() && im_platform_key(&row[1]).is_some()
+                    })
+            });
+    handles.delete_im_account_button.enable(can_delete);
 }
 
 pub(super) struct SelectedImAccount {
@@ -129,6 +149,14 @@ pub(super) fn refresh_im_account_list(handles: &UiHandles, snapshot: &DashboardS
 
     let rows = im_account_list_rows(handles.text, snapshot);
     refresh_im_status_from_rows(handles.text, &handles.im_status, &rows);
+    let empty = rows.is_empty();
+    if handles.im_empty.is_shown() != empty {
+        handles.im_empty.show(empty);
+        handles.im_account_list.show(!empty);
+        handles.delete_im_account_button.show(!empty);
+        handles.im_page.layout();
+        handles.im_page.fit_inside();
+    }
     let mut current_rows = handles.im_account_rows.borrow_mut();
     if *current_rows == rows {
         return;
@@ -136,16 +164,21 @@ pub(super) fn refresh_im_account_list(handles: &UiHandles, snapshot: &DashboardS
 
     let previous_len = current_rows.len();
     let previous_rows = current_rows.clone();
-    let selected_row = handles.im_account_list.get_selected_row();
+    let selected_row = handles
+        .im_account_list
+        .get_selected_row()
+        .and_then(|row| previous_rows.get(row))
+        .filter(|old| !old[3].is_empty())
+        .and_then(|old| {
+            rows.iter()
+                .position(|row| row[1] == old[1] && row[3] == old[3])
+        });
     let new_len = rows.len();
     *current_rows = rows;
     drop(current_rows);
 
     if previous_len != new_len {
         handles.im_account_model.borrow_mut().reset(new_len);
-        if let Some(row) = selected_row.filter(|row| *row < new_len) {
-            handles.im_account_list.select_row(row);
-        }
     } else {
         let model = handles.im_account_model.borrow();
         let current_rows = handles.im_account_rows.borrow();
@@ -155,6 +188,13 @@ pub(super) fn refresh_im_account_list(handles: &UiHandles, snapshot: &DashboardS
             }
         }
     }
+    if handles.im_account_list.get_selected_row() != selected_row {
+        handles.im_account_list.unselect_all();
+        if let Some(row) = selected_row {
+            handles.im_account_list.select_row(row);
+        }
+    }
+    sync_delete_button(handles);
 }
 
 fn im_account_list_rows(text: GuiText, snapshot: &DashboardSnapshot) -> Vec<[String; 5]> {
@@ -176,15 +216,6 @@ fn im_account_list_rows(text: GuiText, snapshot: &DashboardSnapshot) -> Vec<[Str
             "false".to_string(),
         ]];
     };
-    if accounts.accounts.is_empty() {
-        return vec![[
-            text.not_connected().to_string(),
-            "IM".to_string(),
-            text.scan_or_token().to_string(),
-            String::new(),
-            "false".to_string(),
-        ]];
-    }
     accounts
         .accounts
         .iter()

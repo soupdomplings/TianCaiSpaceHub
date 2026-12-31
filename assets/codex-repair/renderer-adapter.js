@@ -6,7 +6,7 @@
   const runtime=options.persistentModelExperience!==true;
   const guard=!runtime?'true':'globalThis.__CODEXHUB_ENHANCED_MODE__?.modelControlsEnabled===true';
   const localGuard=host=>`(${guard}&&${host}==="local")`;
-  const result={source,fastUi:false,fastRequest:false,fastRestore:false,ultraModels:false,ultraHost:false,power:false,ultraPreference:false,goal:false,pluginUi:false,browserUi:false,computerUi:false,locale:false};
+  const result={source,fastUi:false,fastRequest:false,fastRestore:false,ultraModels:false,ultraHost:false,power:false,ultraPreference:false,goal:false,pluginUi:false,pluginInstallUi:false,pluginSidebarUi:false,browserUi:false,externalBrowserUi:false,computerUi:false,locale:false};
   const rx=String.raw,shape=(...parts)=>new RegExp(parts.join(''),'g');
   // Count across supported versions, so a mixed or duplicated chunk also
   // stays untouched. Stop as soon as a second candidate is found.
@@ -127,21 +127,96 @@
     (m,auth,hook,middle,blocked,isBlocked,tail)=>`{authMethod:${auth}}=${hook}(),${middle}${blocked}=${isBlocked}(${auth})&&!(${guard})/*CODEXHUB_PLUGIN_UI_V1*/,${tail}`);
   if(source.includes('locale_source')&&!source.includes('CODEXHUB_LOCALE_V1'))result.locale=unique(/([\w$]+=)([\w$]+)\?\.get\(`enable_i18n`,!1\)/g,
     (m,assign,layer)=>`${assign}(${layer}?.get(\`enable_i18n\`,!1)||(${guard}))/*CODEXHUB_LOCALE_V1*/`);
+  result.pluginInstallUi=result.pluginUi;
   if(source.includes('533078438')&&!source.includes('CODEXHUB_PLUGIN_SIDEBAR_V1')){
-    result.pluginUi=unique(/\{authMethod:([\w$]+)\}=([\w$]+)\(\),([\w$]+)=([\w$]+)\(`533078438`\),([\w$]+)=([\w$]+)\(\1\),([\w$]+)=e&&\3&&\5,([\w$]+)=([\w$]+)\(\{hostId:([\w$]+)\}\),([\w$]+)=e&&\8&&!\5,/g,
-      (m,auth,authHook,flag,gate,blocked,isBlocked,disabled,available,availability,host,enabled)=>`{authMethod:${auth}}=${authHook}(),${flag}=${gate}(\`533078438\`),${blocked}=${isBlocked}(${auth})&&!(${guard}),${disabled}=e&&${flag}&&${blocked},${available}=${availability}({hostId:${host}}),${enabled}=e&&${available}&&!${blocked},/*CODEXHUB_PLUGIN_SIDEBAR_V1*/`)||result.pluginUi;
+    result.pluginSidebarUi=unique(/\{authMethod:([\w$]+)\}=([\w$]+)\(\),([\w$]+)=([\w$]+)\(`533078438`\),([\w$]+)=([\w$]+)\(\1\),([\w$]+)=e&&\3&&\5,([\w$]+)=([\w$]+)\(\{hostId:([\w$]+)\}\),([\w$]+)=e&&\8&&!\5,/g,
+      (m,auth,authHook,flag,gate,blocked,isBlocked,disabled,available,availability,host,enabled)=>`{authMethod:${auth}}=${authHook}(),${flag}=${gate}(\`533078438\`),${blocked}=${isBlocked}(${auth})&&!(${guard}),${disabled}=e&&${flag}&&${blocked},${available}=${availability}({hostId:${host}}),${enabled}=e&&${available}&&!${blocked},/*CODEXHUB_PLUGIN_SIDEBAR_V1*/`);
+    result.pluginUi ||= result.pluginSidebarUi;
   }
   if(source.includes('featureName:`computer_use`')||source.includes('showComputerUseSetup')){
     result.computerUi=unique(/([\w$]+)=([\w$]+)\(`1506311413`\)(?=,|;)/g,
       (m,v,fn)=>`${v}=(${fn}(\`1506311413\`)||(${guard}))/*CODEXHUB_COMPUTER_UI_V1*/`);
   }
-  // Preserve configuration, loading and host checks. Only the rollout gates
-  // are compatible here; main-process/runtime repair is a separate operation.
-  if(source.includes('featureName:`browser_use`')&&source.includes('featureName:`browser_use_external`')&&!source.includes('CODEXHUB_BROWSER_UI_V1')) {
-    for(const id of ['410262010','410065390']) {
-      if(unique(new RegExp(`([\\w$]+)=([\\w$]+)\\(\x60${id}\x60\\)(?=,)`,'g'),
-        (m,v,fn)=>`${v}=(${fn}(\`${id}\`)||(${guard}))/*CODEXHUB_BROWSER_UI_V1*/`))result.browserUi=true;
+  // Keep the original subscription and the native reason/availability calculation.
+  // Bind the gate to this hook's local host, capability, feature query and memo.
+  // Other chunks also read browser gates; a bare numeric ID isn't enough.
+  if(runtime&&source.includes('410262010')&&source.includes('isBrowserAgentGateEnabled:')&&
+     !source.includes('CODEXHUB_BROWSER_UI_V2')&&!source.includes('__hubBrowser')){
+    result.browserUi=unique(shape(
+      rx`\{enabled:(?<input>[\w$]+),hostId:(?<host>[\w$]+)\}=[\w$]+,(?<on>[\w$]+)=void 0===\k<input>\|\|\k<input>;`,
+      rx`[^;\n]{1,120}?\((?<arg>[\w$]+)=\{name:(?<q>["\x60])browser\.in-app\k<q>\},[^;\n]{1,90};`,
+      rx`let\{isCapable:(?<pane>[\w$]+),isLoading:[\w$]+\}=[\w$.]+\([\w$.]+,\k<arg>\),(?<assignment>(?<gate>[\w$]+)=(?<read>[\w$.]+\(\k<q>410262010\k<q>\)));`,
+      rx`[^;{}]{1,120}\((?<query>[\w$]+)=\{enabled:\k<on>,featureName:\k<q>browser_use\k<q>,hostId:\k<host>\},[^;\n]{1,130};`,
+      rx`let (?<feature>[\w$]+)=[\w$.]+\(\k<query>\),[^;\n]{1,140};[^;\n]{1,330};let [^;\n]{1,190}\.runCodexInWsl\),[^;\n]{1,120}?,`,
+      rx`(?<use>[\w$]+)=\k<feature>\.enabled&&!\k<feature>\.isLoading,[^;\n]{1,240};`,
+      rx`(?<memo>[\w$]+\[\d+\]!==\k<gate>\|\|)[^;{}\n]{1,200}\?\((?<reason>[\w$]+)=function\(\{areRequirementsPending:[^}]{1,240}\}\)\{return [^;{}\n]{1,260}"statsig-disabled"[^;{}\n]{1,130}\}`,
+      rx`\(\{areRequirementsPending:(?<pending>[\w$]+),isBrowserAgentGateEnabled:\k<gate>,isBrowserAndComputerUseAllowed:(?<allowed>[\w$]+),isBrowserEnabled:\k<pane>,isBrowserUseEnabled:\k<use>,isLoading:(?<loading>[\w$]+),runCodexInWsl:[\w$]+\}\),[^;\n]{1,220};`,
+      rx`let (?<value>[\w$]+)=\k<reason>,[\w$]+="available"===\k<value>,(?<available>[\w$]+)="available"===\k<value>,[\w$]+="loading"===\k<value>;return `
+    ),(...args)=>{
+      const g=args.at(-1);
+      const state='__hubBrowserState',native='__hubBrowserNative';
+      const observe=`if(${state})${state}.inAppBrowser={paneEnabled:!!${g.pane},featureEnabled:!!${g.use},nativeGate:!!${native},gateEnabled:!!${g.gate},adapted:!${native}&&!!${g.gate},reason:${g.value},available:${g.available}};`;
+      const eligible=`${state}?.browserCompatibilityEnabled===true&&${g.allowed}===true&&!${g.pending}&&!${g.loading}&&${g.pane}===true`;
+      return args[0]
+        .replace(g.assignment,()=>`${native}=${g.read},${state}=${g.host}==="local"&&${g.on}===true?globalThis.__CODEXHUB_ENHANCED_MODE__:null`)
+        .replace(g.memo,()=>`let ${g.gate}=${native}||(${eligible});/*CODEXHUB_BROWSER_UI_V2*/${g.memo}`)
+        .replace(/return $/,()=>observe+'return ');
+    });
+  }
+  result.inAppBrowserUi=result.browserUi;
+  // This gate is already in the core set. Identify only its external browser
+  // entry, without changing other reads or inferring extension connectivity.
+  if(runtime&&source.includes('isExternalBrowserUseGateEnabled:')&&!source.includes('CODEXHUB_EXTERNAL_BROWSER_V2')){
+    result.externalBrowserUi=unique(shape(
+      rx`(?<gate>[\w$]+)=[\w$.]+\("410065390"\);[^;{}]{1,120}\([\w$]+=\{enabled:[\w$]+,featureName:"browser_use_external",hostId:[\w$]+\},`,
+      rx`[^;\n]{1,130};let [^;\n]{1,190};[^;\n]{1,350};let [^;\n]{1,200}\.runCodexInWsl\)[^;\n]{1,220};`,
+      rx`[^;\n]{1,750}?isExternalBrowserUseGateEnabled:\k<gate>,runCodexInWsl:[\w$]+\}`
+    ),match=>match+'/*CODEXHUB_EXTERNAL_BROWSER_V2*/');
+    result.browserUi ||= result.externalBrowserUi;
+  }
+  // Legacy chunks bind the gate before a feature request in the same hook.
+  if(runtime&&source.includes('featureName:`browser_use`')&&source.includes('featureName:`browser_use_external`')&&!source.includes('CODEXHUB_BROWSER_UI_V1')){
+    for(const [id,feature] of [['410262010','browser_use'],['410065390','browser_use_external']]){
+      const changed=unique(shape(rx`(?<gate>[\w$]+)=(?<read>[\w$]+\(\x60${id}\x60\)),(?<next>[^{};\n]{0,170}\{enabled:[\w$]+,featureName:\x60${feature}\x60,hostId:(?<host>[\w$]+)\})`),
+        (...args)=>{const g=args.at(-1);return `${g.gate}=(${g.read}||(globalThis.__CODEXHUB_ENHANCED_MODE__?.browserCompatibilityEnabled===true&&${g.host}==="local"))/*CODEXHUB_BROWSER_UI_V1*/,${g.next}`;});
+      if(changed)result.browserUi=true;
+      if(changed&&feature==='browser_use')result.inAppBrowserUi=true;
+      if(changed&&feature==='browser_use_external')result.externalBrowserUi=true;
     }
+  }
+  // Observe the desktop's final decision independently of the optional gate
+  // adapter. Pass the original object through exactly once; never change it.
+  if(runtime&&source.includes('inAppBrowserUse:')&&!source.includes('CODEXHUB_FEATURE_REPORT_V1')){
+    function recordFeatures(value) {
+      try {
+        const state=globalThis.__CODEXHUB_ENHANCED_MODE__;
+        const reasons=value.bundledPluginEligibilityReasons;
+        if(state)state.desktopFeatures={
+          browserPane:value.browserPane,
+          inAppBrowserAvailable:value.inAppBrowserUse,inAppBrowserAllowed:value.inAppBrowserUseAllowed,
+          externalBrowserAvailable:value.externalBrowserUse,externalBrowserAllowed:value.externalBrowserUseAllowed,
+          computerAvailable:value.computerUse,
+          inAppBrowserReason:reasons.browser,externalBrowserReason:reasons.chrome,computerReason:reasons.computerUse,
+        };
+      }catch{}
+      return value;
+    }
+    result.featureReport=unique(/(\.desktopApplication\??\.setFeatures\()(\{[^;\n]{0,4096}?bundledPluginEligibilityReasons:\{[^;{}\n]{1,800}\}\})\)/g,
+      (match,call,body)=>{
+        for(const key of ['inAppBrowserUse','externalBrowserUse']){
+          const field=name=>[...body.matchAll(new RegExp('(?:^\\{|,)'+name+':([\\w$]+)\\.(available|allowed)(?=,|\\})','g'))];
+          const use=field(key),allow=field(key+'Allowed');
+          if(use.length!==1||allow.length!==1||use[0][1]!==allow[0][1]||
+             use[0][2]!=='available'||allow[0][2]!=='allowed')return null;
+        }
+        return call+'/*CODEXHUB_FEATURE_REPORT_V1*/('+recordFeatures.toString()+')('+body+'))';
+      });
+  }
+  // The desktop emits this case only for a completed browser navigation.
+  // A manual page load and a tool invocation are different observations.
+  if(runtime&&source.includes('browser-sidebar-page-loaded')&&!source.includes('CODEXHUB_AGENT_PAGE_V1')){
+    result.pageReport=unique(/case"browser-sidebar-page-loaded":\{[\w$.]+\([\w$.]+\.CODEX_IN_APP_BROWSER_COUNTER_PAGE_LOADED\);let [\w$]+=function\(\{agentInitiated:([\w$]+),url:[\w$]+\},[\w$]+,[\w$]+\)\{/g,
+      (match,agent)=>match+'/*CODEXHUB_AGENT_PAGE_V1*/try{if('+agent+'===true)globalThis.__CODEXHUB_ENHANCED_MODE__.activity.agentPageLoaded=true}catch{}');
   }
   // Keep the normal ChatGPT account path. Only a failed account-settings query
   // in a Hub-managed local session uses the existing local preference API.
@@ -186,8 +261,79 @@
   if(source.includes('showUltraInModelPickerSlider')&&source.includes('model_picker_persists_ultra_effort')){
     const next=ultraFallback(result.source);if(next){result.source=next;result.ultraPreference=true;}
   }
-  if(Object.entries(result).some(([k,v])=>k!=='source'&&v===true)){
-    const flags=Object.fromEntries(Object.entries(result).filter(([k,v])=>k!=='source'&&v===true));
+  // Reuse the local device's real setting and plain-text preview component.
+  // No changes to account flags, cloud availability or the native service.
+  const hubDraft = "globalThis.__CODEXHUB_ENHANCED_MODE__?.predictions";
+  const drafts = runtime && options.predictions === true;
+  // The local plugin normally excludes receiver follow-ups from onboarding.
+  // Keep their plain-text parser and their exclusion from service analytics.
+  // Only the exact object delivered to this composer uses the native hint,
+  // accepted preference and lifetime (hide on edit, retire on submission).
+  if(drafts && source.includes('"composer.prediction.pressTabToAccept"') &&
+      source.includes('"receiver-followup"') && !source.includes("hubOwnsPreview")) {
+    result.predictionHint = unique(/zHfl\([\w$]+,[\w$]+,[\w$]+\)\{[\s\S]{1,9500}?"receiver-followup"===[\w$]+\.kind\}/g,
+      plugin => {
+        const hint = /\.widget\(([\w$]+)\.doc,!\("kind"in \1\.prediction\)\)/g;
+        const accept = /[\w$]+\(([\w$]+)\)&&[\w$]+\.setMeta\([\w$]+,null\),[\w$]+\.dispatch\([^;]{1,160},"kind"in\([\w$]+=\1\)\|\|\((([\w$]+)\.set\([\w$]+\.J,!0\)),\3\.set\([\w$]+\.t,/g;
+        const submit = /null!=([\w$]+)&&"kind"in \1\.prediction\|\|\(null!=([\w$]+)&&[\w$]+\.set\([\w$]+\.u,\2\),/g;
+        if(!plugin.includes('"composer.prediction.pressTabToAccept"') ||
+            !plugin.includes('interaction:"accepted"') || !plugin.includes("hiddenForComposition") ||
+            ![hint,accept,submit].every(re=>[...plugin.matchAll(re)].length===1))return;
+        return plugin.replace("{","{const hubOwnsPreview=value=>"+hubDraft+"?.owns?.(value)===true;")
+          .replace(hint, (match,obj)=>match.slice(0,-1)+"||hubOwnsPreview("+obj+".prediction))")
+          .replace(accept, (match,value,markAccepted)=>match
+            .replace("&&","&&!hubOwnsPreview("+value+")&&")
+            .replace(',"kind"in(', ",hubOwnsPreview("+value+")&&"+markAccepted+',"kind"in('))
+          .replace(submit, (match,obj)=>match.replace("||","&&!hubOwnsPreview("+obj+".prediction)||"));
+      });
+  }
+  if(drafts && source.includes('id:"general-show-predictions"') &&
+      source.includes(".cumberbatch.isEnabledByRemoteConfig()") && !source.includes("HUB_DRAFT_SETTING")) {
+    result.predictionSetting = unique(
+      /if\(!([\w$]+)\("search"===([\w$]+)\?[\w$]+\.P:[\w$]+\.J,"4290031608"\)\)return null;let\{data:([\w$]+),isError:([\w$]+)\}=\1\([\w$]+\);return!0!==\3\|\|\4\?null:([\w$]+)\}/g,
+      (original,get,mode,data,error,entry) => {
+        if(!source.includes(entry+'={section:"general-settings",id:"general-show-predictions"'))return;
+        return '/*HUB_DRAFT_SETTING*/if('+hubDraft+')return '+entry+';'+original;
+      });
+  }
+  if(drafts && source.includes(".requestUserMessagePrediction(") &&
+      source.includes(".readCachedUserMessagePrediction(") && !source.includes("HubDraftPreview")) {
+    // Keep the native conversation component (including its account/turn
+    // selectors, query observer and editor). Supply only a scoped data source.
+    const shape = /([\w$]+)\([\w$]+,([\w$]+),([\w$]+)\)\{\3\.d\(\2,\{P:\(\)=>([\w$]+),Q:\(\)=>([\w$]+)\}\);var ([\w$]+)=\3\("Kkz8"\),([^;]{1,680});[^;]{1,70};var [^;]{1,110},([\w$]+)=\3\("dlg1"\);function \4\(([\w$]+)\)\{let [^;]{1,70}?,[\w$]+=([\w$]+)\.y\(\8\.S\);/g;
+    const editorShape = new RegExp(shape.source+
+      /([\s\S]{1,380}?)function ([\w$]+)\(([\w$]+)\)\{([\s\S]{1,3100}?)let\{data:[\w$]+\}=([\w$]+)\.I\(([\w$]+),[\w$]+\.queryClient\)/.source,"g");
+    result.predictionComposer = unique(editorShape, (original,moduleId,exports,load,local,preview,jsx,imports,target,props,hooks,entry,component,input,body,observer,options) => {
+      const ref = key => imports.split(",").find(i=>i.endsWith('='+load+'("'+key+'")'))?.split("=")[0];
+      const react = ref("PsLZ"), scope = ref("Sd8U");
+      if(!react || !scope || ref("fo2r")!==hooks || !source.includes('"B4HU"') ||
+          !source.includes('"RxZZ"') || !body.includes(hooks+".y("+target+".a)") ||
+          !entry.includes(".jsx)("+component+",") || ref("Pyol")!==observer ||
+          !ref("Kqqw") || !body.includes("queryKey:"+ref("Kqqw")+".p(") ||
+          !body.includes("cacheTarget:") || !body.includes("chatGptAuthenticatedAccountId$") ||
+          !body.includes(".requestUserMessagePrediction(") || !body.includes(".readCachedUserMessagePrediction(") ||
+          !source.includes("function "+preview+"(") || !source.includes("canShowPrediction:") ||
+          !source.includes(".useLayoutEffect)") || !source.includes("prediction:"))return;
+      const cut = original.indexOf("function "+local+"(");
+      return original.slice(0,cut) +
+        'function '+local+'(props){return (0,'+jsx+'.jsx)(props.hostId==="local"&&'+hubDraft+'?HubDraftPreview:HubOriginalPreview,props)}'+
+        'function HubDraftPreview(props){'+
+          'const api='+hubDraft+',scope='+hooks+'.g('+scope+'.P),thread=scope.value.conversationId,'+
+          'target='+hooks+'.y('+target+'.a),enabled='+load+'("RxZZ").i('+load+'("B4HU").W().enabled),'+
+          '[value,show]=(0,'+react+'.useState)(null),controller=props.controller,'+
+          'allowed=!props.isQuestionPreview&&props.mode!=="plan"&&props.mode?.mode!=="plan",canShow=!!props.canShowPrediction;'+
+          '(0,'+react+'.useLayoutEffect)(()=>{show(null);return api?.attach(controller,thread,enabled,show,scope,'+load+')},[api,controller,thread,enabled,scope]);'+
+          '(0,'+react+'.useLayoutEffect)(()=>{api?.update(controller,target,allowed,canShow)},[api,controller,target,allowed,canShow,enabled,thread,scope]);'+
+          'if(!enabled||!allowed||!value||target?.hostId!=="local"||target.threadId!==thread||value.threadId!==thread||target.latestTurnId!==value.sourceTurnId)return null;'+
+          'if(value.kind==="native")return (0,'+jsx+'.jsx)(HubOriginalPreview,props);'+
+          'return (0,'+jsx+'.jsx)('+component+',{...props,hubDraftQuery:value.query})}'+
+        original.slice(cut).replace("function "+local+"(", "function HubOriginalPreview(")
+          .replace(/\.I\([\w$]+,(?=[\w$]+\.queryClient\)$)/,
+            ()=>".I("+input+".hubDraftQuery?"+input+".hubDraftQuery("+options+"):"+options+",");
+    });
+  }
+  const flags=Object.fromEntries(Object.entries(result).filter(([k,v])=>v===true&&k!=='featureReport'&&k!=='pageReport'));
+  if(Object.keys(flags).length){
     result.source+='\n;globalThis.__CODEXHUB_MODEL_CONTROLS_SOURCE__=Object.assign(globalThis.__CODEXHUB_MODEL_CONTROLS_SOURCE__??{},{version:2},'+JSON.stringify(flags)+');\n';
   }
   return result;

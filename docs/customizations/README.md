@@ -1,5 +1,41 @@
 # 二开功能总表
 
+[V1.2.0](../releases/v1.2.0.md) 汇总 V1.1.6 至 V1.1.22 的开发批次。包含 TC-031 预测消息、增强启动和历史会话复检、接入与桌面操作、天才小分队加载和下载续传。以下批次编号保留原测试与验收归属。
+
+V1.1.22 · TC-031。[切回会话恢复预测](codex-predictions.md#切回会话)：受管模型生成，客户端的预测查询组件保存与恢复本轮结果。命中时不重新采样，不另建 Hub 缓存。[用户实测](../releases/v1.1.22.md#用户实测)确认切回后仍显示建议。
+
+V1.1.21 · TC-031。[显示预测消息](codex-predictions.md#引导与草稿)沿用客户端的接受提示与设备记录。输入和中文选字时隐藏，同轮清空草稿可恢复原建议，不因编辑重复采样。
+
+V1.1.20 · TC-031。[显示预测消息](codex-predictions.md)修复普通本机对话误报不支持采样，区分会话读取、回合变化、请求通道和采样接口状态。
+
+V1.1.19 · TC-031。[显示预测消息](codex-predictions.md)改用原生会话采样，沿用设备开关和输入框。默认跟随主对话，也可单独设置模型、渠道或推理强度。所选渠道会收到当前有效上下文，可能额外计费。
+
+V1.1.18 · TC-019。[天才小分队](tiancai-squad-account.md#账户与组织切页v1118)先显示账户余额和密钥列表，再补统计与用量；组织工作台七类分页列表短时复用。手动刷新读取新结果，账务操作仍走实时核对。
+
+V1.1.17 · TC-031。[显示预测消息](codex-predictions.md)默认关闭。在 ChatGPT / Codex 接入设置里单独指定预测模型、渠道和推理强度。增强启动后，本机对话可在空输入框接收建议，按 Tab 填入草稿。开启后会把当轮文字片段发给指定渠道，可能额外计费。
+
+V1.1.16 · [21 项布局调整](../releases/v1.1.16.md)：[四端接入](desktop-client-adapters.md)、[搭档](genius-buddy.md)、[远程](remote-connection.md)、[Dumpling](nvwa-mcp.md)与 [XshellB](xshellb-mcp.md)按任务分组。[增强启动](codex-startup-repair.md#状态概览怎么排)优先显示待处理结果，[厂商编辑](client-channel-scope.md)、[导入](../hub-external-import.md)、[聊天接入](../wechat-integration-plan.zh-CN.md)、[设置与帮助](../development/desktop-visual-system.md)就地呈现条件及操作。[小分队](tiancai-squad-account.md)调整扣费身份、密钥、组织汇总与已有订单。C10 暂缓。无配置迁移，实际安装与客户端验收由用户完成。
+
+V1.1.15 · [接入设置](../dynamic-codex-models.zh-CN.md)的 WebSocket、Hub 请求压缩及设置页的减少界面动效使用[同一自绘开关](../development/desktop-visual-system.md)，移除 V1.1.14 的开关截图特例。设置无需迁移。[Windows 测试记录](../releases/v1.1.15.md)，实机待用户验收。
+
+V1.1.14 · [ChatGPT / Codex 接入设置](../dynamic-codex-models.zh-CN.md)按样稿调整三组卡片、右侧控件、说明入口和上下文编辑区。压缩的 80 MB 阈值及额外额度提醒仍可直接看到。配置、默认值和生效时机不变。[Windows 测试记录](../releases/v1.1.14.md)；实机待用户验收。
+
+V1.1.13 · [Windows x64 测试批次与验证](../releases/v1.1.13.md)。[ChatGPT / Codex](../dynamic-codex-models.zh-CN.md)接入设置分三组，折叠时保留未保存状态。[远程连接](remote-connection.md)、[天才搭档](genius-buddy.md)、[Dumpling-MCP](nvwa-mcp.md)、[XshellB-MCP](xshellb-mcp.md)、[WorkBuddy](workbuddy-builtin-sharing-assessment.md)、[天工 Work](tiangong-builtin-models.md)和[小分队](tiancai-squad-account.md)按有效操作决定主色。[普通按钮](../development/desktop-visual-system.md)增加悬停、按下层次，调整禁用外观。无配置迁移，实机待用户验收。
+
+V1.1.12 · [Windows x64 测试包与验证结果](../releases/v1.1.12.md)。[五端模型列表](desktop-client-adapters.md)统一行尾「×」，[Codex](../dynamic-codex-models.zh-CN.md)移除等同取消勾选；[WorkBuddy](../workbuddy.md)、[天工 Work](gmclaw.md)、Harness、ZCode 确认后移除已有项。后两端精简模型页底部。[厂商修改](client-channel-scope.md)随选择突出，[桌面按钮](../development/desktop-visual-system.md)按操作、选择和编辑状态定色。无配置迁移，真实安装与客户端操作待用户验收。
+
+V1.1.11 · [第二轮决定](../design/desktop-audit-supplement/README.md)与[27 项实施及 Windows x64 测试包](../releases/v1.1.11.md)，待用户验收。[小分队](tiancai-squad-account.md)调整密钥、用量、扣费、组织工作台、资料和选购；[通用反馈与动效](../development/desktop-visual-system.md)统一操作结果及等待提示；[本机协助](tiangong-local-assistance.md)、[远程网页](remote-connection.md)、[网页导入](../hub-external-import.md)按操作呈现状态。精简[渠道绑定](client-channel-scope.md)、[请求日志](../ai-gateway-request-log-detail-patch.zh-CN.md)、[客户端概览与资源装配](desktop-capability-management.md)、[搭档按钮更新](genius-buddy.md)、[旧图标和赋值代码](desktop-and-packaging.md)。沿用现有数据格式。
+
+V1.1.10 · [第一轮用户确认的 20 项及交付状态](../releases/v1.1.10.md)。TC-006 / 018：可见模型移除、压缩设置、按模型保留编辑与展开状态。TC-009 / 010 / 013 / 016 / 019：概览周期、厂商重名和删除、无目录导入、小分队恢复与筛选、日志日期错误。TC-014 / 023 / 025 / 026：MCP 状态与目标、清空对话、电脑连接码；另调整聊天平台入口、设置与帮助。保持 8 项原状，暂缓 3 项。
+
+V1.1.9 · TC-006 / TC-007 / TC-016。[增强启动](codex-startup-repair.md#哪些能确认实际使用)分开统计「已确认」和「仅识别」。内外浏览器与电脑操控优先显示客户端判断或本次实际调用结果，侧栏和 Power 可确认控件显示，[历史会话](codex-history-recovery.md#增强启动复检)可核对准备恢复与重试返回。缺少匹配标记不再报告「未适配」。[验证与交付](../releases/v1.1.9.md)。
+
+V1.1.8 · TC-006 / TC-007 / TC-016。[增强启动](codex-startup-repair.md#增强启动)成功后在第 3、10、30 秒复检，支持手动「重新检测」。区分等待加载、未适配、未启用和异常，识别新版原生入口，补充[历史恢复与分页重试](codex-history-recovery.md#增强启动复检)。[验证与交付](../releases/v1.1.8.md)。
+
+V1.1.7 · TC-006 / TC-007 / TC-016。[ChatGPT 增强启动](codex-startup-repair.md#增强启动)兼容部分 Windows 客户端的内置浏览器判断；状态概览列出三组 18 项，详情可复制，结束仅提示成功或失败。[状态概览样稿](../design/hub-desktop-preview/enhanced-start.html) · [验证与交付](../releases/v1.1.7.md)。
+
+V1.1.6 · TC-007 / TC-030。[Hub 后台更新](desktop-and-packaging.md#hub-正式版更新)中断后可在底栏重试，[客户端管理](client-management.md#下载中断后重试)重新下载相同安装包时自动尝试续传。外部商店和包管理器仍独立下载。[验证与交付](../releases/v1.1.6.md)。
+
 [V1.1.5 正式版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.1.5)已整合 V1.1.2 至 V1.1.4 的三个本地测试批次。[下载、校验值与发布核验](../releases/v1.1.5.md#正式发布)。
 
 V1.1.5 · TC-007 / TC-016 / TC-019。[设置 → 日志管理](../ai-gateway-request-log-detail-patch.zh-CN.md#分开管理两类日志v115)把请求和运行日志分为两行，默认各保留 3 天，可分别设置天数、MB 或关闭。合计仅展示，移除请求日志页的清理控件。[小分队网络圆点](tiancai-squad-account.md#主站网络状态圆点v115)显示实际主站连接状态，悬停显示脱敏地址和解析信息。[验证与交付](../releases/v1.1.5.md)。
@@ -199,7 +235,8 @@ TC-016 视觉呈现共用基线：页面间距/表面/字体/控件见 [桌面�
 
 | 编号 | 功能 | 当前实现与边界 | 专题 |
 | --- | --- | --- | --- |
-| TC-030 | ChatGPT / Codex 客户端管理 | 显示平台、来源和版本；单击安装或更新，按本机版本确认完成。支持导入官方包、核对和修复国产桌面 DEB 依赖。V1.1.2 新增 Windows 桌面版历史版本选择和原位回退。 | [操作与实现](client-management.md) · [V1.1.1 交付记录](../releases/v1.1.1.md) |
+| TC-031 | ChatGPT / Codex 显示预测消息 | 增强启动后按需采样当前会话。模型、渠道与强度默认跟随，可独立指定。按 Tab 填入草稿。V1.1.22 由原生查询和编辑器管理建议，切回同轮可恢复有效结果。 | [使用与数据范围](codex-predictions.md) · [测试交付](../releases/v1.1.22.md) |
+| TC-030 | ChatGPT / Codex 客户端管理 | 显示平台、来源和版本；单击安装或更新，按本机版本确认完成。支持导入官方包、核对和修复国产桌面 DEB 依赖、Windows 桌面版原位回退。V1.1.6 起，Hub 直接下载的包可在重试时续传。 | [操作与实现](client-management.md) · [V1.1.6 交付记录](../releases/v1.1.6.md) |
 | TC-029 | 银河麒麟与统信 UOS 桌面 | V1.1.0 已提供 V10 / V20 的 amd64、arm64 四个试用 DEB。V1.1.1 可手动检查 Hub 更新，安装或升级客户端，并通过 APT 预检和补装 ChatGPT 依赖，实机安装待验。 | [平台和配置](kylin-uos.md) · [首批发布](../releases/v1.1.0.md) |
 | TC-028 | AI 协作工作台（V1.0.88 已移除） | 旧项目不再加载或派发，保留数据库、工作目录、成果与原生会话。V1.0.74 至 V1.0.82 的操作说明仅适用于旧版。 | [移除与回退](ai-collaboration.md#移除后的数据与回退) · [旧版资料与成果](collaboration-library.md) · [现有远程会话](remote-sessions.md) |
 | TC-026 | XshellB-MCP | Windows 侧栏「聊天接入」上方；为 ChatGPT / Codex、WorkBuddy、ZCode 接入所选 Xshell 8 标签页，可用 Agent 列出标签页验证接入。支持逐条登记自定义巡检及客户端内确认，默认不写入客户端、不预先自动同意 | [XshellB-MCP](xshellb-mcp.md) |
@@ -211,7 +248,7 @@ TC-016 视觉呈现共用基线：页面间距/表面/字体/控件见 [桌面�
 | TC-016 | 桌面导航、状态与用量 | V1.0.17 协助 MCP 按真实请求连接实际模型/渠道；日志详情、来源筛选及用量统一显示“协助处理 MCP”，响应结束/取消退流。V1.0.7通用/Dumpling MCP仅在观测到实际调用后出现，配置不触发节点；运行图自适应、结束延迟暗淡、重进清理；统一近7天默认值，日期选中用强调边框、焦点用独立标识；短选择器收窄，滚动虚拟尺寸允许随内容缩小。保留普通窗口、二级返回、展开冻结侧栏、统计短窗切换、筛选/悬浮/下钻及真实活动 V1.0.11 统一模型底部操作和按端字段。V1.0.16 Windows 一体化顶部，移除旧菜单条；设置保留主题/网络，帮助保留诊断，日期改主题日历。原生命中/窗口命令及浅深主题保持，底部不重复状态条。 | [整体](desktop-ui-redesign.md)、[主题](../gui-theme.zh-CN.md)、[盘点](desktop-ui-inventory.md) |
 | TC-017 | Skill/MCP 后台与独立 Dumpling | 本轮隐藏通用管理、Skill广场、客户端相关页签/卡片/跳转及恢复入口；既有配置、writer、使用记录和后台协议保留。Dumpling-MCP 改为独立一级入口，天工协助仅在接入设置管理。旧版管理功能留作维护实现，隐藏不视为删除配置 | [管理规格](desktop-capability-management.md)、[Dumpling](nvwa-mcp.md)、[天才搭档](genius-buddy.md) |
 | TC-018 | 七端与独立模型复用 | V1.0.10 在已有列表末尾加入唯一“新建模型”草稿，旧两端直接原完整参数表单，Codex 已有可见模型与新建项同列，新四端保留参数编辑；保存才写，切换保留原始输入与原 revision。显式重读才更新基线，放弃不回填；最小窗完整字段检查。统一接入设置、Codex 只保存模型 ID，由网关自动选路；其他端的显式复制/同步及条目隔离保持。Cursor 暂缓，无 Gemini 入站承诺 | [客户端适配](desktop-client-adapters.md)、[Codex模型](../dynamic-codex-models.zh-CN.md) |
-| TC-019 | 天才小分队原生账户 | V26 移除可用渠道导航，修使用记录首次留白，菜单请求异步执行，取消短请求等待窗口；表单关闭／切号／切页后丢弃旧后续动作。金额只换人民币标识、数字原样，取消显示汇率请求；财务分转元与付款报价合同保留。成员查看和编辑同窗，批量选择可搜索，组织 10 分区，移除部门预算/设置预算/预算方式/提醒/可用分组/分组授权/用量报告。分配区分配置与本期，挂账区分已出账待清和未出账累计，预存独立；缺数据不伪零。原权限/财务/订单、页内购买/兜底、个人资料页内退出、连接复用、菜单精简与导入修复保持；浏览器接续仍需站点接口，未修改或部署站点，真实业务待验收 V1.0.16 移除模型广场，可用渠道归入账户；主题日历默认今天；密钥读取今日/近30天实际扣费及独立限额，缺失不伪零；恢复会话和失败重试保持。 | [账户](tiancai-squad-account.md)、[站点补丁](../../integrations/tiancai-squad-browser/README.md) |
+| TC-019 | 天才小分队原生账户 | V1.1.18 账户和密钥分阶段显示，组织分页列表按条件复用 15 秒。V26 移除可用渠道导航，修使用记录首次留白，菜单请求异步执行，取消短请求等待窗口；表单关闭／切号／切页后丢弃旧后续动作。金额只换人民币标识、数字原样，取消显示汇率请求；财务分转元与付款报价合同保留。成员查看和编辑同窗，批量选择可搜索，组织 10 分区，移除部门预算/设置预算/预算方式/提醒/可用分组/分组授权/用量报告。分配区分配置与本期，挂账区分已出账待清和未出账累计，预存独立；缺数据不伪零。原权限/财务/订单、页内购买/兜底、个人资料页内退出、连接复用、菜单精简与导入修复保持；浏览器接续仍需站点接口，未修改或部署站点，真实业务待验收 V1.0.16 移除模型广场，可用渠道归入账户；主题日历默认今天；密钥读取今日/近30天实际扣费及独立限额，缺失不伪零；恢复会话和失败重试保持。 | [账户](tiancai-squad-account.md)、[站点补丁](../../integrations/tiancai-squad-browser/README.md) |
 | TC-020 | WebStorm 双模式 | AI Assistant Java 辅助插件通过 IDE API/PasswordSafe 读写；Air/ACP 显式安装固定 OpenCode 1.2.21，哈希核验及原生配置。Java 合同测试不等于真实 IDE 加载通过，SDK 兼容限定262系列 | [客户端适配](desktop-client-adapters.md)、[实施](../development/v1-implementation.md) |
 
 ## 原型评审及既有版本沿革（历史）
@@ -361,7 +398,7 @@ GUI 常见登录/检测提示、身份/有效期、确认主内容和帮助有�
 | TC-008 | [账号登录](../../src/ai_gateway/chatgpt_auth.rs)、[WorkBuddy 配置](../../src/workbuddy_config.rs)、[浏览器启动](../../src/gui/browser.rs) | 保留账号引用和刷新，不把账号令牌变成普通 API Key；不能因移除更新入口破坏 OAuth |
 | TC-009 | [导入模块](../../src/external_import.rs)、[网络](../../src/external_import/client.rs)、[IPC](../../src/external_import/ipc.rs)、[关联注册](../../src/external_import/registration.rs)、[导入 UI](../../src/gui/external_import.rs)、[macOS 事件](../../src/gui/external_import/macos.rs)、[macOS IPC](../../src/external_import/ipc/macos.rs)、[CLI](../../src/cli.rs) | `tiancaispacehub://import/v1`；`importSource` 持久保存来源；ticket 和待保存 Key 仅在内存；macOS 关联由 App 与 Launch Services 管理 |
 | TC-010 | [配置读写](../../src/config.rs)、[本地 API](../../src/web.rs) | `_revision` 仅用于 API，不写 TOML；导入更新保留用户权重、超时、缓存及默认原有映射 |
-| TC-011 | [模型配置](../../src/gmclaw_config.rs)、[页签](../../src/gui/gmclaw.rs)、[参数](../../src/ai_gateway/gmclaw.rs)、[推理状态](../../src/ai_gateway/gmclaw_replay.rs)、[流式聚合](../../src/ai_gateway/gmclaw_stream.rs)、[模型连接证据](../../src/client_overview.rs)、[请求日志](../../src/ai_gateway/request_log.rs)、[日志界面](../../src/gui/request_logs.rs)、[API](../../src/web.rs)、[路由](../../src/ai_gateway/router.rs) | `GMCLAW_CONFIG_PATH`；只管理既有数据库的旧 `tiancaispacehub` 与新 `tiancaispacehub-<entryId>`；`gmclawParameters` 仅存 Hub；makeActive 省略默认 false，GUI 不激活；流式/非流式严格历史回放均有界且只存内存；`gmclaw`/`gmclaw:<entryId>` 全部排除普通路由与导入；备份元数据 v2 兼容 v1。模型活动只存内存，旧日志不能证明当前连接；`upstreamStream` 省略/空表示上游模式未知，SQLite 兼容新增可空列 |
+| TC-011 | [模型配置](../../src/gmclaw_config.rs)、[页签](../../src/gui/gmclaw.rs)、[参数](../../src/ai_gateway/gmclaw.rs)、[推理状态](../../src/ai_gateway/gmclaw_replay.rs)、[流式聚合](../../src/ai_gateway/gmclaw_stream.rs)、[模型连接证据](../../src/client_overview.rs)、[请求日志](../../src/ai_gateway/request_log.rs)、[日志界面](../../src/gui/request_browser.rs)、[API](../../src/web.rs)、[路由](../../src/ai_gateway/router.rs) | `GMCLAW_CONFIG_PATH`；只管理既有数据库的旧 `tiancaispacehub` 与新 `tiancaispacehub-<entryId>`；`gmclawParameters` 仅存 Hub；makeActive 省略默认 false，GUI 不激活；流式/非流式严格历史回放均有界且只存内存；`gmclaw`/`gmclaw:<entryId>` 全部排除普通路由与导入；备份元数据 v2 兼容 v1。模型活动只存内存，旧日志不能证明当前连接；`upstreamStream` 省略/空表示上游模式未知，SQLite 兼容新增可空列 |
 | TC-012 | [临时回合与终态](../../src/im/core/executor_turn.rs)、[天工审批展示结构](../../src/im/core/executor_approval.rs)、[独立审批投递载荷](../../src/im/core/outbound.rs)、[共用会话后端](../../src/im/core/session_backend.rs)、[天工会话数据与操作](../../src/gmclaw_im/sessions.rs)、[桌面关联与恢复](../../src/gmclaw_im/desktop.rs)、[官方桌面数据接口](../../src/gmclaw_desktop.rs)、[共用表单与能力](../../src/im/core/thread.rs)、[飞书表单](../../src/im/feishu/renderer/threads/create.rs)、[微信流程](../../src/im/wechat/flow.rs)、[企微卡片](../../src/im/wecom/adapter.rs)、[只读模型列表](../../src/gmclaw_config.rs)、[自动授权、来源缓存与诊断](../../src/gmclaw_runtime.rs)、[已有实例授权识别](../../src/gmclaw_runtime/credentials.rs)、[局部消息同步](../../src/gmclaw_runtime/display.rs)、[renderer 定位](../../src/gmclaw_runtime/display-target.js)、[setup 能力核对](../../src/gmclaw_runtime/display-setup-schema.js)、[能力字段核对](../../src/gmclaw_runtime/display-schema.js)、[renderer 适配](../../src/gmclaw_runtime/display-sync.js)、[IM 分派与审批](../../src/gmclaw_im.rs)、[Harness 客户端](../../src/gmclaw_executor.rs)、[配置](../../src/config.rs) | `gmclawBridge` 默认未启用；v8 新运行审批保存原 run/chat/cursor 仅在内存，任务 model_id 为可选 API 能力，不迁移关联文件；启用后每 5 秒检查，状态 worker 同配置共享且最多 18 秒、发现失败 5 秒限流，概览缓存不超过 15 秒；运行授权只留内存，后台不启动。显式接入最多等待 30 秒。桌面数据固定 `127.0.0.1:18768`、同运行授权；默认原生场景项目 ID 为 `0`，其他用真实场景 ID。`<config stem>.gmclaw-sessions.json` 版本 `1` 原子保存精确模型/任务/会话/记忆身份及未知/待审批标志，可选 `context.owned_reply_ids` 缺失默认空、每关联最多 128 个互不重复的正安全整数行 ID，仅登记本 Hub 官方 `append_message(system)` 成功返回行；整文件最多 20000 关联/8 MiB，不存口令或正文。旧版重写关联会丢新增字段，旧无来源占位需一次正常重开加载。独立内存来源缓存最多 128 键×128 行，展示队列出队不丢来源；App/Panel 均有界检查 Closure/Block，每组件最多 8 个同作用域完整候选、只读 setup schema 通过且有效候选唯一，不绑定组件 __name，忽略 Module/Global/Script；前阶段本机只读结构/schema 核对仅属于当时实现，不替代本轮实际能力或消息更新验证。完整 Runtime/schema 能力通过后才显示准备。恢复列表最多 20000 任务/8 MiB。Hub 重启不恢复发送者当前选择或审批控件，真实桌面历史仍可读；旧默认目录配置兼容，新建/恢复均固定目录与模型；`GmClawApproval` 展示与 `GmClawApprovalDecision` 动作独立，callback/pending 不交给 Codex，审批交互不新增 TOML 或持久字段 |
 | TC-013 | [渠道身份](../../src/ai_gateway/config.rs)、[列表用途](../../src/gui/ai_gateway.rs)、[路由](../../src/ai_gateway/router.rs)、[WebSocket](../../src/ai_gateway/websocket/mod.rs)、[共用错误](../../src/ai_gateway/error.rs)、[Codex 帮助](../../src/gui/text.rs) | 用途由保留名称派生，原始名称与展示标签分开；权重和粘性不能突破入口隔离；模型无候选正文固定中文，HTTP422/type/code保持；旧版不理解新 WorkBuddy 命名空间 |
 

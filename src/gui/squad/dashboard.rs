@@ -1,11 +1,42 @@
 //! Production account overview. Pure presentation; no requests or configuration.
 use super::*;
+use crate::desktop::squad_money::Money;
 use wxdragon::dc::GraphicsDC;
+
+#[derive(Default)]
+struct Snapshot {
+    balance: Value,
+    stats: Value,
+    trend: Value,
+    money: Money,
+    reading: bool,
+}
+
+impl Snapshot {
+    fn values(&self) -> [String; 4] {
+        [
+            self.money.usd(&self.balance),
+            self.money.usd(&self.stats["today_actual_cost"]),
+            data::compact(&self.stats["today_requests"]),
+            data::compact(&self.stats["active_api_keys"]),
+        ]
+    }
+
+    fn trend_note(&self) -> &'static str {
+        if self.trend.as_array().is_some_and(Vec::is_empty) {
+            "暂无用量记录"
+        } else if self.reading {
+            "正在读取趋势…"
+        } else {
+            "—"
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Dashboard {
     pub panel: Panel,
-    snapshot: Rc<RefCell<(Value, Value, crate::desktop::squad_money::Money)>>,
+    snapshot: Rc<RefCell<Snapshot>>,
     hover: Rc<Cell<Option<usize>>>,
 }
 impl Dashboard {
@@ -30,7 +61,7 @@ impl Dashboard {
                 let s = visual::scale(&panel);
                 let w = panel.get_client_size().width as f64 / s;
                 let snapshot = u.snapshot.borrow();
-                let rows = snapshot.1["trend"]["trend"].as_array();
+                let rows = snapshot.trend.as_array();
                 let next = rows.filter(|r| !r.is_empty()).and_then(|r| {
                     let x = pos.x as f64 / s;
                     let y = pos.y as f64 / s;
@@ -51,11 +82,37 @@ impl Dashboard {
         });
         ui
     }
-    pub fn render(&self, account: &Value, data: &Value, money: crate::desktop::squad_money::Money) {
-        self.snapshot
-            .replace((account.clone(), data.clone(), money));
+    pub fn clear(&self) {
+        self.snapshot.replace(Snapshot::default());
         self.hover.set(None);
+    }
+    pub fn render(&self, state: &Value, data: &Value, reading: bool) {
+        // A preview may carry just one of the two independent responses.
+        // Only a final response can replace a missing value with "unknown".
+        let mut current = self.snapshot.borrow_mut();
+        current.money = Money::state(state);
+        current.reading = reading;
+        if !reading || state["user"]["balance"].is_number() {
+            current.balance = state["user"]["balance"].clone();
+        }
+        if !reading || data["stats"].is_object() {
+            current.stats = data["stats"].clone();
+        }
+        if !reading || data["trend"]["trend"].is_array() {
+            current.trend = data["trend"]["trend"].clone();
+            self.hover.set(None);
+        }
+        drop(current);
         self.panel.refresh(false, None);
+    }
+    pub fn end_read(&self) {
+        self.snapshot.borrow_mut().reading = false;
+        self.panel.refresh(false, None);
+    }
+    #[cfg(all(test, windows))]
+    pub fn review(&self) -> ([String; 4], &'static str) {
+        let snapshot = self.snapshot.borrow();
+        (snapshot.values(), snapshot.trend_note())
     }
     fn paint(&self) {
         let base = AutoBufferedPaintDC::new(&self.panel);
@@ -68,15 +125,9 @@ impl Dashboard {
         let w = (size.width as f64 / scale).round() as i32;
         let h = (size.height as f64 / scale).round() as i32;
         let snapshot = self.snapshot.borrow();
-        let (user, data, money) = &*snapshot;
-        let stats = &data["stats"];
+        let money = snapshot.money;
         let labels = ["账户余额", "今日扣费", "今日请求", "可用 API 密钥"];
-        let values = [
-            money.usd(&user["balance"]),
-            money.usd(&stats["today_actual_cost"]),
-            data::compact(&stats["today_requests"]),
-            data::compact(&stats["active_api_keys"]),
-        ];
+        let values = snapshot.values();
         let gap = 10;
         let cw = (w - gap * 3) / 4;
         for i in 0..4 {
@@ -124,9 +175,9 @@ impl Dashboard {
             t.ink_secondary,
             true,
         );
-        let Some(rows) = data["trend"]["trend"].as_array().filter(|r| !r.is_empty()) else {
+        let Some(rows) = snapshot.trend.as_array().filter(|r| !r.is_empty()) else {
             c.label(
-                "暂无用量记录",
+                snapshot.trend_note(),
                 Rect::new(20, 153, w - 40, (h - 170).max(24)),
                 14,
                 false,

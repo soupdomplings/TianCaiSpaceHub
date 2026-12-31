@@ -15,13 +15,24 @@ pub(crate) struct Filters {
     pub reset: Button,
     preset: Choice,
     search_group: Panel,
-    search_label: StaticText,
+    captions: [StaticText; 3],
+    searched: Rc<Cell<bool>>,
     date_groups: Vec<Panel>,
+    actual_group: Panel,
+    actual: StaticText,
     error: StaticText,
+    // Only the account usage list commits manual calendar changes on Apply.
+    applied: Option<Rc<RefCell<(String, String)>>>,
     callback: Apply,
 }
 impl Filters {
     pub fn new(parent: &dyn WxWidget) -> Self {
+        Self::build(parent, false)
+    }
+    pub fn for_usage(parent: &dyn WxWidget) -> Self {
+        Self::build(parent, true)
+    }
+    fn build(parent: &dyn WxWidget, track_dates: bool) -> Self {
         let panel = Panel::builder(parent).build();
         panel.set_background_color(theme::theme().bg_app);
         let col = BoxSizer::builder(Orientation::Vertical).build();
@@ -36,29 +47,44 @@ impl Filters {
         search_col.add(&search, 0, SizerFlag::Expand, 0);
         search_group.set_sizer(search_col, false);
         let (range, _, range_col) = group(&panel, "日期范围");
+        let options = ["不限日期", "今天", "近 7 天", "本月", "自定日期"];
         let preset = Choice::builder(&range)
-            .with_choices(
-                ["不限日期", "今天", "近 7 天", "本月", "自定日期"]
-                    .map(str::to_string)
-                    .to_vec(),
-            )
-            .with_size(Size::new(120, 36))
+            .with_choices(options.map(str::to_string).to_vec())
+            .with_size(Size::new(102, 36))
             .build();
+        let height = search.get_min_size().height.max(panel.from_dip(36));
+        let width = options
+            .iter()
+            .map(|s| preset.get_text_extent(s).width)
+            .max()
+            .unwrap_or(0);
+        preset.set_min_size(Size::new(width + panel.from_dip(46), height));
         preset.set_selection(1);
         range_col.add(&preset, 0, SizerFlag::Expand, 0);
         range.set_sizer(range_col, false);
+        let (actual_group, _, actual_col) = group(&panel, "实际日期");
+        let actual = StaticText::builder(&actual_group).build();
+        actual.set_font(&theme::font(theme::TextRole::Body));
+        actual.set_foreground_color(theme::theme().ink_secondary);
+        let padding = ((height - actual.get_text_extent("日期").height) / 2).max(0);
+        actual_col.add(&actual, 0, SizerFlag::Top | SizerFlag::Bottom, padding);
+        actual_group.set_sizer(actual_col, false);
         let mut date_groups = vec![range];
         let mut dates = Vec::new();
         for label in ["开始日期", "结束日期"] {
             let (host, _, c) = group(&panel, label);
             let input = DateField::new(&host, label);
+            input.set_min_size(Size::new(input.get_min_size().width, height));
             input.set_tooltip(&format!("选择{label}"));
             c.add(&input, 0, SizerFlag::Expand, 0);
             host.set_sizer(c, false);
             date_groups.push(host);
             dates.push(input);
         }
-        for host in std::iter::once(&search_group).chain(date_groups.iter()) {
+        for host in std::iter::once(&search_group)
+            .chain(date_groups.iter())
+            .chain([&actual_group])
+        {
             row.add(
                 host,
                 0,
@@ -67,16 +93,16 @@ impl Filters {
             );
         }
         let mut buttons = Vec::new();
-        for (label, kind, width) in [
-            ("筛选", ButtonKind::Secondary, 72),
-            ("重置", ButtonKind::Ghost, 64),
-        ] {
-            let (host, _, c) = group(&panel, " ");
+        for (label, kind) in [("筛选", ButtonKind::Secondary), ("重置", ButtonKind::Ghost)] {
+            let (host, caption, c) = group(&panel, " ");
             let b = Button::builder(&host)
                 .with_label(label)
                 .with_kind(kind)
-                .with_size(Size::new(width, 36))
                 .build();
+            b.set_min_size(Size::new(
+                (b.get_text_extent(label).width + b.from_dip(32)).max(b.from_dip(64)),
+                height,
+            ));
             c.add(&b, 0, SizerFlag::default(), 0);
             host.set_sizer(c, false);
             row.add(
@@ -85,9 +111,9 @@ impl Filters {
                 SizerFlag::Right | SizerFlag::Bottom,
                 panel.from_dip(8),
             );
-            buttons.push(b);
+            buttons.push((b, caption));
         }
-        let (apply, reset) = (buttons[0], buttons[1]);
+        let ((apply, apply_caption), (reset, reset_caption)) = (buttons[0], buttons[1]);
         col.add_sizer(&row, 0, SizerFlag::Expand, 0);
         let error = StaticText::builder(&panel).build();
         error.set_foreground_color(theme::theme().error);
@@ -108,53 +134,120 @@ impl Filters {
             reset,
             preset,
             search_group,
-            search_label,
+            captions: [search_label, apply_caption, reset_caption],
+            searched: Default::default(),
             date_groups,
+            actual_group,
+            actual,
             error,
+            applied: track_dates.then(Default::default),
             callback: Default::default(),
         };
         let u = ui.clone();
         apply.on_click(move |_| u.submit());
         let u = ui.clone();
         reset.on_click(move |_| {
-            u.search.change_value("");
+            u.clear_search();
             if let Ok((start, end)) = current_period(1) {
                 u.start.change_value(&start);
                 u.end.change_value(&end);
             }
             u.preset.set_selection(1);
+            u.refresh_dates();
             u.submit();
         });
         let u = ui.clone();
+        search.on_text_changed(move |_| u.update_reset());
+        let u = ui.clone();
         search.on_text_enter(move |_| u.submit());
         for input in [ui.start, ui.end] {
-            input.on_date_changed(move |_| preset.set_selection(4));
+            let u = ui.clone();
+            input.on_date_changed(move |_| {
+                preset.set_selection(4);
+                u.refresh_dates();
+                if u.applied.is_some() {
+                    u.show_date_note(None);
+                }
+            });
         }
         let u = ui.clone();
         preset.on_selection_changed(move |_| {
             let i = preset.get_selection().unwrap_or(0);
             if i == 4 {
-                u.start.set_focus();
+                u.custom_dates();
                 return;
             }
             match current_period(i) {
                 Ok((start, end)) => {
                     u.start.change_value(&start);
                     u.end.change_value(&end);
+                    u.refresh_dates();
                     u.submit();
                 }
-                Err(error) => {
-                    u.error.set_label(&error);
-                    u.error.show(true);
-                    u.panel.layout();
-                }
+                Err(error) => u.show_date_note(Some(&error)),
             }
         });
         if let Ok((start, end)) = current_period(1) {
             ui.start.change_value(&start);
             ui.end.change_value(&end);
+            if let Some(applied) = &ui.applied {
+                applied.replace((start, end));
+            }
         }
+        ui.mode(None, true);
         ui
+    }
+    pub fn clear_search(&self) {
+        self.search.change_value("");
+        self.searched.set(false);
+        self.update_reset();
+    }
+    fn update_reset(&self) {
+        self.reset.enable(
+            self.date_groups[0].is_shown()
+                || self.searched.get()
+                || !self.search.get_value().is_empty(),
+        );
+    }
+    pub fn custom_dates(&self) {
+        self.preset.set_selection(4);
+        self.refresh_dates();
+        self.start.set_focus();
+    }
+    fn refresh_dates(&self) {
+        let enabled = self.date_groups[0].is_shown();
+        let manual = enabled && self.preset.get_selection() == Some(4);
+        for group in &self.date_groups[1..] {
+            group.show(manual);
+        }
+        self.start.show(manual);
+        self.end.show(manual);
+        self.actual_group
+            .show(enabled && !manual && self.preset.get_selection() != Some(0));
+        let (start, end) = (self.start.get_value(), self.end.get_value());
+        let range = if start == end {
+            start
+        } else {
+            format!("{start} 至 {end}")
+        };
+        self.actual.set_label(&range);
+        self.actual.set_min_size(Size::new(
+            self.actual.get_text_extent(&range).width + self.panel.from_dip(6),
+            -1,
+        ));
+        self.actual_group.set_min_size(Size::new(-1, -1));
+        self.update_reset();
+        self.panel.set_min_size(Size::new(-1, -1));
+        self.panel.layout();
+        if let Some(parent) = self.panel.get_parent() {
+            parent.layout();
+        }
+    }
+    pub fn applied_dates(&self) -> (String, String) {
+        self.applied
+            .as_ref()
+            .map(|range| range.borrow().clone())
+            .unwrap_or_else(|| (self.start.get_value(), self.end.get_value()))
     }
     pub fn on_apply(&self, f: impl Fn() + 'static) {
         self.callback.replace(Some(Rc::new(f)));
@@ -162,19 +255,21 @@ impl Filters {
     pub fn mode(&self, search: Option<(&str, &str)>, dates: bool) {
         self.search_group.show(search.is_some());
         self.search.show(search.is_some());
+        for caption in self.captions {
+            caption.show(dates);
+        }
         if let Some((label, hint)) = search {
-            self.search_label.set_label(label);
+            self.captions[0].set_label(label);
+            self.search.set_name(label);
             self.search.set_hint(hint);
             self.search.set_tooltip(hint);
         }
-        for host in &self.date_groups {
-            host.show(dates);
-        }
-        self.start.show(dates);
-        self.end.show(dates);
+        self.date_groups[0].show(dates);
         self.panel.show(search.is_some() || dates);
-        self.error.hide();
-        self.panel.layout();
+        if self.applied.is_none() || (!dates && search.is_some()) {
+            self.error.hide();
+        }
+        self.refresh_dates();
     }
     /// Give the wrapping row its actual width before the page asks for its
     /// height; a hidden book page may still carry the narrow creation width.
@@ -184,22 +279,45 @@ impl Filters {
         self.panel.layout();
         self.panel.set_min_size(Size::new(-1, -1));
     }
-    fn submit(&self) {
-        let error = if self.start.is_shown() {
-            validate(&self.start.get_value(), &self.end.get_value()).err()
+    fn show_date_note(&self, error: Option<&str>) {
+        let changed = self.date_groups[0].is_shown()
+            && self.applied.as_ref().is_some_and(|range| {
+                *range.borrow() != (self.start.get_value(), self.end.get_value())
+            });
+        self.error
+            .set_label(error.unwrap_or("日期有修改，点「筛选」后生效。"));
+        let t = theme::theme();
+        self.error.set_foreground_color(if error.is_some() {
+            t.error
         } else {
-            None
-        };
-        self.error.show(error.is_some());
-        self.error.set_label(error.unwrap_or(""));
+            t.ink_secondary
+        });
+        self.error.show(error.is_some() || changed);
+        self.panel.set_min_size(Size::new(-1, -1));
         self.panel.layout();
         if let Some(parent) = self.panel.get_parent() {
             parent.layout();
         }
-        if error.is_none() {
-            if let Some(f) = self.callback.borrow().clone() {
-                f();
+    }
+    fn submit(&self) {
+        if self.date_groups[0].is_shown() {
+            let range = (self.start.get_value(), self.end.get_value());
+            if let Err(error) = validate(&range.0, &range.1) {
+                self.show_date_note(Some(error));
+                return;
             }
+            if let Some(applied) = &self.applied {
+                applied.replace(range);
+            }
+        }
+        if self.search_group.is_shown() {
+            self.searched
+                .set(!self.search.get_value().trim().is_empty());
+            self.update_reset();
+        }
+        self.show_date_note(None);
+        if let Some(f) = self.callback.borrow().clone() {
+            f();
         }
     }
 }
@@ -287,7 +405,7 @@ pub(super) fn review(suffix: &str) {
         .with_title("hidden production filters")
         .build();
     frame.set_size(visual::dip_size(&frame, 700, 240));
-    let ui = Filters::new(&frame);
+    let ui = Filters::for_usage(&frame);
     ui.mode(None, true);
     let count = Rc::new(Cell::new(0));
     let calls = count.clone();
@@ -304,16 +422,40 @@ pub(super) fn review(suffix: &str) {
     let today = current_period(1).unwrap();
     assert_eq!((ui.start.get_value(), ui.end.get_value()), today);
     assert_eq!(ui.preset.get_selection(), Some(1));
+    assert!(!ui.start.is_shown() && !ui.end.is_shown());
+    assert_eq!(ui.actual.get_label(), today.0);
+    ui.custom_dates();
+    assert!(ui.start.is_shown() && ui.end.is_shown());
+    assert!(!ui.actual_group.is_shown());
+    assert_eq!(
+        ui.start.get_min_size().height,
+        ui.apply.get_min_size().height
+    );
+    assert_eq!(
+        ui.end.get_min_size().height,
+        ui.preset.get_min_size().height
+    );
     super::calendar::review(suffix, ui.start);
     assert_eq!(ui.preset.get_selection(), Some(4));
     assert_eq!(count.get(), 0);
+    assert_eq!(ui.applied_dates(), today);
     ui.start.change_value("2026-11-10");
     ui.end.change_value("2026-11-09");
     super::super::native_model_review::click(&ui.apply);
     assert_eq!(count.get(), 0);
     assert!(ui.error.is_shown());
-    super::super::native_model_review::click(&ui.reset);
+    assert_eq!(ui.applied_dates(), today);
+    ui.end.change_value("2026-11-12");
+    super::super::native_model_review::click(&ui.apply);
+    assert_eq!(
+        ui.applied_dates(),
+        ("2026-11-10".into(), "2026-11-12".into())
+    );
     assert_eq!(count.get(), 1);
+    super::super::native_model_review::click(&ui.reset);
+    assert_eq!(count.get(), 2);
+    assert!(!ui.start.is_shown() && ui.actual_group.is_shown());
+    assert_eq!(ui.applied_dates(), today);
     assert!(!ui.error.is_shown());
     assert_eq!(
         (ui.start.get_value(), ui.end.get_value()),
@@ -325,8 +467,15 @@ pub(super) fn review(suffix: &str) {
     );
     ui.start.change_value("bad-date");
     ui.mode(Some(("成员", "搜索姓名、邮箱或用户名")), false);
+    assert!(!ui.reset.is_enabled());
+    ui.search.set_value("示例成员");
+    assert!(ui.reset.is_enabled());
     super::super::native_model_review::click(&ui.apply);
-    assert_eq!(count.get(), 2);
+    assert_eq!(count.get(), 3);
+    ui.search.set_value("");
+    assert!(ui.reset.is_enabled());
+    ui.clear_search();
+    assert!(!ui.reset.is_enabled());
     assert!(ui.search.is_shown() && !ui.start.is_shown());
     super::super::native_model_review::capture(&ui.panel, &format!("squad-filter-search-{suffix}"));
     frame.destroy();

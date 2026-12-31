@@ -6,6 +6,7 @@ use super::{
     assistant_questions::QuestionCard,
     controls::{Button, ButtonKind, Choice, TextCtrl},
     dialog_job,
+    setting_groups::{divider, entry, settings_group, settings_host},
     shell::{PageId, Shell},
     theme, visual,
 };
@@ -26,7 +27,8 @@ use wxdragon::widgets::textctrl::TextCtrl as MessageText;
 use wxdragon::{dc::GraphicsDC, prelude::*, timer::Timer};
 
 fn show_usage_help(parent: Frame) {
-    let topics = crate::assistant::tools::offline_help_topics();
+    let mut topics = crate::assistant::tools::offline_help_topics();
+    topics.insert(0, ("使用天才搭档", "搭档可读取及调整模型、渠道和客户端配置，也可解答 Hub 与小分队的使用问题。默认删除前确认；开启完全访问后可直接删除指定配置。密钥通过本机表单输入。\n\n收起可继续当前对话；停止会中断执行。真正退出 Hub 后清理本次临时内容，已保存的模型配置和主动另存的成果保留。".into()));
     let dialog = Dialog::builder(&parent, "天才搭档 · 使用帮助")
         .with_size(parent.from_dip(540), parent.from_dip(390))
         .build();
@@ -106,11 +108,16 @@ impl InstallationOffer {
         state["enabled"] == true && !runtime_ready(state)
     }
 }
-fn runtime_ready(state: &Value) -> bool {
+fn runtime_status(state: &Value) -> Option<bool> {
     state["runtimeReady"]
         .as_bool()
-        .unwrap_or_else(|| state["runtime"]["ready"] == true)
+        .or_else(|| state["runtime"]["ready"].as_bool())
 }
+fn runtime_ready(state: &Value) -> bool {
+    runtime_status(state) == Some(true)
+}
+
+const CLEAR_CHAT_LABEL: &str = "清空本次对话…";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ChatMessage {
@@ -396,7 +403,7 @@ struct PersonalityChoices {
 impl PersonalityChoices {
     fn new(parent: &impl WxWidget) -> Self {
         let panel = Panel::builder(parent).build();
-        panel.set_background_color(theme::theme().bg_app);
+        panel.set_background_color(theme::theme().bg_card);
         panel.set_min_size(Size::new(0, -1));
         panel.set_name("对话性格");
         let row = BoxSizer::builder(Orientation::Horizontal).build();
@@ -412,7 +419,7 @@ impl PersonalityChoices {
                 .build();
             radio.set_name(style.label());
             radio.set_font(&theme::font(theme::TextRole::Body));
-            radio.set_background_color(theme::theme().bg_app);
+            radio.set_background_color(theme::theme().bg_card);
             radio.set_foreground_color(theme::theme().ink_primary);
             radio.set_min_size(Size::new(0, panel.from_dip(44)));
             radio.set_tooltip(style.description());
@@ -501,9 +508,11 @@ pub(super) struct AssistantUi {
     parent: Frame,
     shell: Shell,
     api: ApiClient,
-    enabled: CheckBox,
+    readiness: StaticText,
+    enabled: Button,
     personality: PersonalityChoices,
-    full_access: CheckBox,
+    full_access: Button,
+    manage_account: Button,
     builtin_share: Button,
     runtime: StaticText,
     account: StaticText,
@@ -512,6 +521,7 @@ pub(super) struct AssistantUi {
     references: StaticText,
     prepare: Button,
     uninstall: Button,
+    login: Button,
     open: Button,
     clean: Button,
     chat: Panel,
@@ -566,136 +576,167 @@ impl AssistantUi {
         let scroll = ScrolledWindow::builder(&page)
             .with_style(ScrolledWindowStyle::VScroll)
             .build();
-        scroll.set_scroll_rate(0, scroll.from_dip(10));
-        scroll.set_background_color(t.bg_app);
-        let column = BoxSizer::builder(Orientation::Vertical).build();
-        let title = label(&scroll, "让天才搭档帮你配置 Hub", theme::TextRole::Title);
-        column.add(&title, 0, SizerFlag::Bottom, page.from_dip(16));
-        let enabled = CheckBox::builder(&scroll)
-            .with_label("启用天才搭档")
-            .build();
-        enabled.set_foreground_color(t.ink_primary);
-        enabled.set_background_color(t.bg_app);
-        enabled.enable(false);
-        column.add(&enabled, 0, SizerFlag::Bottom, page.from_dip(20));
-        let full_access = CheckBox::builder(&scroll).with_label("完全访问").build();
-        full_access.set_background_color(t.bg_app);
-        full_access.set_foreground_color(t.ink_primary);
-        full_access.enable(false);
-        column.add(&full_access, 0, SizerFlag::Bottom, page.from_dip(6));
-        let access_hint = label(
-            &scroll,
-            "允许搭档直接执行删除等配置操作",
-            theme::TextRole::Caption,
-        );
-        access_hint.set_foreground_color(t.ink_secondary);
-        column.add(&access_hint, 0, SizerFlag::Bottom, page.from_dip(20));
-        let personality_label = label(&scroll, "对话性格", theme::TextRole::Body);
-        column.add(&personality_label, 0, SizerFlag::Bottom, page.from_dip(8));
-        let personality = PersonalityChoices::new(&scroll);
-        personality.enable(false);
-        personality
-            .panel
-            .set_tooltip("选择会保存并用于下一轮回复，当前对话和执行权限保留");
-        column.add(
-            &personality.panel,
-            0,
-            SizerFlag::Expand | SizerFlag::Bottom,
-            page.from_dip(20),
-        );
-        let runtime = label(&scroll, "天才搭档 Server · 正在检查", theme::TextRole::Body);
-        let account = label(&scroll, "小分队账户 · 正在读取", theme::TextRole::Body);
-        let model = label(&scroll, "模型服务 · 正在读取", theme::TextRole::Body);
-        for item in [runtime, account, model] {
-            column.add(
-                &item,
-                0,
-                SizerFlag::Expand | SizerFlag::Bottom,
-                page.from_dip(12),
-            );
-        }
-        let actions = WrapSizer::builder(Orientation::Horizontal)
-            .with_flags(WrapSizerFlag::RemoveLeadingSpaces)
-            .build();
-        let prepare = Button::builder(&scroll)
-            .with_label("准备天才搭档 Server")
-            .with_kind(ButtonKind::Secondary)
+        let host = settings_host(&scroll);
+        let conversation = Panel::builder(&host).build();
+        let group = settings_group(&host, conversation, "天才搭档");
+        let row = entry(&conversation, &group, 64);
+        let readiness = label(&conversation, "正在读取状态…", theme::TextRole::Body);
+        row.add(&readiness, 1, SizerFlag::AlignCenterVertical, 0);
+        let prepare = Button::builder(&conversation)
+            .with_label("准备运行端")
             .build();
         prepare.set_tooltip("启用后检查现有运行端；由你确认后才准备或从官方下载安装");
-        let uninstall = Button::builder(&scroll)
-            .with_label("移除天才搭档 Server")
-            .with_kind(ButtonKind::Ghost)
-            .build();
-        uninstall
-            .set_tooltip("天才搭档和天工协助都停用后，可手动移除 Hub 自管运行包；系统原安装保留");
-        let login = Button::builder(&scroll)
-            .with_label("前往小分队账户")
-            .with_kind(ButtonKind::Ghost)
-            .build();
-        let open = Button::builder(&scroll)
+        let open = Button::builder(&conversation)
             .with_label("打开对话")
             .with_icon(visual::Icon::Chat)
             .build();
-        let clean = Button::builder(&scroll)
-            .with_label("清理搭档临时内容")
+        let login = Button::builder(&conversation)
+            .with_label("前往小分队账户")
+            .build();
+        for action in [prepare, open, login] {
+            action.hide();
+            row.add(
+                &action,
+                0,
+                SizerFlag::AlignCenterVertical | SizerFlag::Left,
+                page.from_dip(8),
+            );
+        }
+        let detail = label(&conversation, "", theme::TextRole::Caption);
+        detail.hide();
+        group.add(
+            &detail,
+            0,
+            SizerFlag::Expand | SizerFlag::Bottom,
+            page.from_dip(12),
+        );
+        divider(&conversation, &group);
+        let row = entry(&conversation, &group, 58);
+        row.add(
+            &label(&conversation, "对话操作", theme::TextRole::Body),
+            0,
+            SizerFlag::AlignCenterVertical,
+            0,
+        );
+        row.add_stretch_spacer(1);
+        let clean = Button::builder(&conversation)
+            .with_label(CLEAR_CHAT_LABEL)
             .with_kind(ButtonKind::Ghost)
             .build();
-        let help = Button::builder(&scroll)
+        clean.enable(false);
+        let help = Button::builder(&conversation)
             .with_label("使用帮助")
             .with_icon(visual::Icon::Help)
             .with_kind(ButtonKind::Ghost)
             .build();
         let help_parent = *parent;
         help.on_click(move |_| show_usage_help(help_parent));
-        for button in [prepare, uninstall, login, open, help, clean] {
-            actions.add(
-                &button,
-                0,
-                SizerFlag::Right | SizerFlag::Bottom,
-                page.from_dip(8),
-            );
-        }
-        column.add_sizer(
-            &actions,
+        row.add(
+            &help,
             0,
-            SizerFlag::Expand | SizerFlag::Top,
-            page.from_dip(6),
+            SizerFlag::AlignCenterVertical | SizerFlag::Right,
+            page.from_dip(8),
         );
-        let builtin_share = Button::builder(&scroll)
+        row.add(&clean, 0, SizerFlag::AlignCenterVertical, 0);
+        let references = label(&conversation, "", theme::TextRole::Caption);
+        references.set_foreground_color(t.ink_secondary);
+        references.hide();
+        group.add(
+            &references,
+            0,
+            SizerFlag::Expand | SizerFlag::Bottom,
+            page.from_dip(12),
+        );
+
+        let permission = Panel::builder(&host).build();
+        let group = settings_group(&host, permission, "启用与权限");
+        let toggle = |name: &str| {
+            let row = entry(&permission, &group, 58);
+            row.add(
+                &label(&permission, name, theme::TextRole::Body),
+                0,
+                SizerFlag::AlignCenterVertical,
+                0,
+            );
+            row.add_stretch_spacer(1);
+            let control = Button::switch(&permission, name, "", Size::new(46, 34));
+            control.enable(false);
+            row.add(&control, 0, SizerFlag::AlignCenterVertical, 0);
+            control
+        };
+        let enabled = toggle("启用天才搭档");
+        divider(&permission, &group);
+        let full_access = toggle("完全访问");
+        let access_hint = label(
+            &permission,
+            "允许直接删除指定配置。文件读写、命令和联网由天工本机协助单独授权。",
+            theme::TextRole::Caption,
+        );
+        access_hint.set_foreground_color(t.ink_secondary);
+        group.add(
+            &access_hint,
+            0,
+            SizerFlag::Expand | SizerFlag::Bottom,
+            page.from_dip(14),
+        );
+
+        let style = Panel::builder(&host).build();
+        let group = settings_group(&host, style, "对话性格");
+        let personality = PersonalityChoices::new(&style);
+        personality.enable(false);
+        personality
+            .panel
+            .set_tooltip("选择会保存并用于下一轮回复，当前对话和执行权限保留");
+        group.add(
+            &personality.panel,
+            0,
+            SizerFlag::Expand | SizerFlag::Bottom,
+            page.from_dip(16),
+        );
+
+        let service = Panel::builder(&host).build();
+        let group = settings_group(&host, service, "运行端与账户");
+        let row = entry(&service, &group, 58);
+        let runtime = label(&service, "共享运行端 · 正在检查", theme::TextRole::Body);
+        row.add(&runtime, 1, SizerFlag::AlignCenterVertical, 0);
+        let uninstall = Button::builder(&service)
+            .with_label("移除天才搭档 Server")
+            .with_kind(ButtonKind::Ghost)
+            .build();
+        uninstall
+            .set_tooltip("天才搭档和天工协助都停用后，可手动移除 Hub 自管运行包；系统原安装保留");
+        row.add(&uninstall, 0, SizerFlag::AlignCenterVertical, 0);
+        let sharing = label(
+            &service,
+            "天才搭档和天工本机协助共用运行端，两者都停用后才能移除。",
+            theme::TextRole::Caption,
+        );
+        sharing.set_foreground_color(t.ink_secondary);
+        group.add(
+            &sharing,
+            0,
+            SizerFlag::Expand | SizerFlag::Bottom,
+            page.from_dip(12),
+        );
+        divider(&service, &group);
+        let row = entry(&service, &group, 58);
+        let account = label(&service, "小分队账户 · 正在读取", theme::TextRole::Body);
+        row.add(&account, 1, SizerFlag::AlignCenterVertical, 0);
+        let manage_account = Button::builder(&service)
+            .with_label("前往小分队账户")
+            .with_kind(ButtonKind::Ghost)
+            .build();
+        row.add(&manage_account, 0, SizerFlag::AlignCenterVertical, 0);
+        divider(&service, &group);
+        let row = entry(&service, &group, 58);
+        let model = label(&service, "模型服务 · 正在读取", theme::TextRole::Body);
+        row.add(&model, 1, SizerFlag::AlignCenterVertical, 0);
+        let builtin_share = Button::builder(&service)
             .with_label("天工内置模型分享")
             .with_kind(ButtonKind::Secondary)
             .build();
         builtin_share.hide();
-        column.add(&builtin_share, 0, SizerFlag::Top, page.from_dip(12));
-        let detail = label(&scroll, "正在读取状态…", theme::TextRole::Body);
-        detail.set_foreground_color(t.ink_secondary);
-        column.add(
-            &detail,
-            0,
-            SizerFlag::Expand | SizerFlag::Top,
-            page.from_dip(16),
-        );
-        let note = label(
-            &scroll,
-            "可读取及调整模型、渠道和客户端配置，也可询问 Hub 与小分队的使用方法。默认删除前确认；开启完全访问后可直接处理。密钥通过本机表单输入。\n\n收起可继续当前对话；停止会中断执行。真正退出 Hub 后清理本次临时内容，已保存的模型配置和主动另存的成果保留。",
-            theme::TextRole::Body,
-        );
-        note.set_foreground_color(t.ink_secondary);
-        column.add(
-            &note,
-            0,
-            SizerFlag::Expand | SizerFlag::Top,
-            page.from_dip(20),
-        );
-        let references = label(&scroll, "", theme::TextRole::Caption);
-        references.set_foreground_color(t.ink_secondary);
-        column.add(
-            &references,
-            0,
-            SizerFlag::Expand | SizerFlag::Top,
-            page.from_dip(16),
-        );
-        super::shell::inset_page_content(&scroll, column);
+        row.add(&builtin_share, 0, SizerFlag::AlignCenterVertical, 0);
         outer.add(&scroll, 1, SizerFlag::Expand, 0);
         page.set_sizer(outer, true);
         shell.register_viewport(PageId::Assistant, &page);
@@ -718,8 +759,9 @@ impl AssistantUi {
             .with_kind(ButtonKind::Ghost)
             .with_size(Size::new(32, 32))
             .build();
-        clear.set_name("清空本次对话");
-        clear.set_tooltip("清空本次对话；正在执行的任务会先停止");
+        clear.set_name(CLEAR_CHAT_LABEL);
+        clear.set_tooltip(CLEAR_CHAT_LABEL);
+        clear.enable(false);
         let maximize = Button::builder(&root)
             .with_icon(visual::Icon::WindowMaximize)
             .with_kind(ButtonKind::Ghost)
@@ -848,6 +890,7 @@ impl AssistantUi {
         );
         let pending_row = BoxSizer::builder(Orientation::Horizontal).build();
         let approve = Button::builder(&pending).with_label("确认删除").build();
+        approve.mark_removal();
         let reject = Button::builder(&pending)
             .with_label("取消删除")
             .with_kind(ButtonKind::Ghost)
@@ -871,8 +914,9 @@ impl AssistantUi {
             .build();
         input.set_name("assistant-message-input");
         input.set_background_color(t.bg_card_alt);
+        // wxMSW emulates multiline hints by writing them into the native buffer.
+        // Keep the prompt in the accessible tooltip so length counts only drafts.
         input.set_tooltip("输入消息，Ctrl+Enter 发送；Esc 收起对话");
-        input.set_hint("输入消息…");
         col.add(
             &input,
             0,
@@ -886,10 +930,7 @@ impl AssistantUi {
             .with_label("停止")
             .with_kind(ButtonKind::Ghost)
             .build();
-        let send = Button::builder(&root)
-            .with_label("发送")
-            .with_kind(ButtonKind::Primary)
-            .build();
+        let send = Button::builder(&root).with_label("发送").build();
         row.add(&shortcut, 0, SizerFlag::AlignCenterVertical, 0);
         let busy_text = label(&root, "......", theme::TextRole::Caption);
         busy_text.set_foreground_color(t.ink_secondary);
@@ -921,6 +962,8 @@ impl AssistantUi {
             parent: *parent,
             shell: shell.clone(),
             api,
+            readiness,
+            manage_account,
             enabled,
             personality,
             full_access,
@@ -932,6 +975,7 @@ impl AssistantUi {
             references,
             prepare,
             uninstall,
+            login,
             open,
             clean,
             chat,
@@ -973,11 +1017,11 @@ impl AssistantUi {
             installation_prompt_open: Default::default(),
         };
         let u = ui.clone();
-        enabled.on_toggled(move |_| {
+        enabled.on_click(move |_| {
             u.post(
                 "settings",
-                json!({"enabled":enabled.is_checked()}),
-                Action::Settings(enabled.is_checked()),
+                json!({"enabled":enabled.selected()}),
+                Action::Settings(enabled.selected()),
             )
         });
         let u = ui.clone();
@@ -999,16 +1043,18 @@ impl AssistantUi {
                 super::tiangong_models::show_builtin_share(&u.parent, &u.api);
             }
         });
-        let nav = shell.clone();
         let u = ui.clone();
-        full_access.on_toggled(move |_| {
+        full_access.on_click(move |_| {
             u.post(
                 "settings",
-                json!({"fullAccess":full_access.is_checked()}),
+                json!({"fullAccess":full_access.selected()}),
                 Action::FullAccess,
             )
         });
-        login.on_click(move |_| nav.navigate(PageId::Squad));
+        for action in [login, manage_account] {
+            let nav = shell.clone();
+            action.on_click(move |_| nav.navigate(PageId::Squad));
+        }
         let u = ui.clone();
         shell.assistant_launcher.on_click(move |_| {
             if u.chat.is_shown() && u.motion.get().target == 0.0 {
@@ -1072,12 +1118,11 @@ impl AssistantUi {
         });
         let u = ui.clone();
         stop.on_click(move |_| u.post("stop", json!({}), Action::Stop));
+        let u = ui.clone();
+        input.on_text_changed(move |_| u.update_draft_buttons());
         for button in [clear, clean] {
             let u = ui.clone();
-            button.on_click(move |_| {
-                u.finish_chat_motion();
-                u.post("clear", json!({}), Action::Clear);
-            });
+            button.on_click(move |_| u.confirm_clear());
         }
         for (button, approved) in [(approve, true), (reject, false)] {
             let u = ui.clone();
@@ -1121,15 +1166,7 @@ impl AssistantUi {
         ui.bind_collapse_key(&transcript);
         let u = ui.clone();
         page.on_size(move |event| {
-            let width = (u.page.get_client_size().width
-                - u.page.from_dip(30 + 2 * theme::PAGE_GUTTER))
-            .max(u.page.from_dip(240));
-            for item in [u.runtime, u.account, u.model, u.detail, u.references, note] {
-                item.wrap(width);
-            }
-            u.personality.layout(width);
-            scroll.layout();
-            scroll.fit_inside();
+            u.layout_settings();
             event.skip(true);
         });
         let u = ui.clone();
@@ -1167,6 +1204,7 @@ impl AssistantUi {
             }
             event.skip(true);
         });
+        ui.update_buttons();
         if monitor {
             let timer = Timer::new(&page);
             let u = ui.clone();
@@ -1561,6 +1599,35 @@ impl AssistantUi {
         *self.configuration_changed.borrow_mut() = Some(Rc::new(callback));
     }
 
+    fn layout_settings(&self) {
+        let width = (self.page.get_client_size().width
+            - self.page.from_dip(20 + 2 * theme::PAGE_GUTTER))
+        .min(self.page.from_dip(925))
+            - self.page.from_dip(40);
+        let width = width.max(self.page.from_dip(240));
+        for item in [self.detail, self.references] {
+            item.wrap(width);
+        }
+        self.model.wrap(if self.builtin_share.is_shown() {
+            width - self.builtin_share.get_min_size().width
+        } else {
+            width
+        });
+        self.personality.layout(width);
+        self.page_scroll.layout();
+        self.page_scroll.fit_inside();
+    }
+
+    fn status_detail(&self, text: &str, error: bool) {
+        self.detail.set_label(text);
+        self.detail.show(!text.is_empty());
+        self.detail.set_foreground_color(if error {
+            theme::theme().error
+        } else {
+            theme::theme().ink_secondary
+        });
+    }
+
     fn confirm_install(&self) {
         if self.state.borrow()["enabled"] != true
             || runtime_ready(&self.state.borrow())
@@ -1578,22 +1645,16 @@ impl AssistantUi {
         );
         self.installation_prompt_open.set(false);
         if accepted {
-            self.detail.set_label("正在准备天才搭档 Server…");
-            self.detail
-                .set_foreground_color(theme::theme().ink_secondary);
+            self.status_detail("正在准备天才搭档 Server…", false);
+            self.layout_settings();
             self.post_path(
                 "/api/desktop/assistance/prepare",
                 json!({"confirmed":true}),
                 Action::Prepare,
             );
         } else {
-            self.detail.set_label(
-                "已取消准备；天才搭档 Server 尚未就绪。需要时点击“准备天才搭档 Server”。",
-            );
-            self.detail
-                .set_foreground_color(theme::theme().ink_secondary);
-            self.page_scroll.layout();
-            self.page_scroll.fit_inside();
+            self.status_detail("已取消准备，运行端尚未就绪。", false);
+            self.layout_settings();
         }
     }
 
@@ -1603,11 +1664,12 @@ impl AssistantUi {
             return;
         }
         drop(state);
-        let accepted = super::feedback::confirm(
+        let accepted = super::feedback::confirm_removal(
             &self.parent,
             "移除天才搭档 Server",
             "移除 Hub 自管的天才搭档 Server？\n\n系统中原有的运行程序、已保存模型配置和用户文件都会保留。以后再次启用时，需要由你确认重新准备。",
             "移除",
+            "取消",
         );
         if accepted {
             self.post_path(
@@ -1615,6 +1677,48 @@ impl AssistantUi {
                 json!({"confirmed":true}),
                 Action::Uninstall,
             );
+        }
+    }
+
+    fn can_clear(&self) -> bool {
+        let state = self.state.borrow();
+        !self.acting.load(Ordering::SeqCst)
+            && (state["running"] == true
+                || state["cleanupPending"] == true
+                || state["messages"].as_array().is_some_and(|m| !m.is_empty())
+                || state["credentialReferences"]
+                    .as_array()
+                    .is_some_and(|r| !r.is_empty())
+                || !self.input.is_empty())
+    }
+
+    fn update_draft_buttons(&self) {
+        self.send
+            .set_primary(self.send.is_enabled() && !self.input.is_empty());
+        let enabled = self.can_clear();
+        if self.clear.is_enabled() != enabled {
+            self.clean.enable(enabled);
+            self.clear.enable(enabled);
+        }
+    }
+
+    fn confirm_clear(&self) {
+        if !self.can_clear() {
+            return;
+        }
+        let conversation = self.state.borrow()["conversationId"].clone();
+        let accepted = super::feedback::confirm_removal(
+            &self.parent,
+            "清空本次对话？",
+            "将停止当前任务，清空消息、未发送的草稿和本次临时内容。已保存的模型配置不受影响。",
+            "清空对话",
+            "取消",
+        );
+        // Status updates can arrive while the confirmation dialog is open.
+        if accepted && self.state.borrow()["conversationId"] == conversation && self.can_clear() {
+            self.finish_chat_motion();
+            self.input.set_editable(false);
+            self.post("clear", json!({}), Action::Clear);
         }
     }
 
@@ -1632,6 +1736,9 @@ impl AssistantUi {
             }
             if matches!(action, Action::Settings(true)) {
                 self.installation_offer.borrow_mut().request();
+            }
+            if matches!(action, Action::Clear) {
+                self.input.set_editable(true);
             }
             match result {
                 Ok(value) => {
@@ -1654,10 +1761,12 @@ impl AssistantUi {
                     if value.get("enabled").is_some() {
                         self.apply(value);
                     } else {
+                        // A bare ACK releases the controls before the next status read.
+                        self.update_buttons();
                         self.last_poll.set(Instant::now() - Duration::from_secs(30));
                     }
                     let notice = match action {
-                        Action::Clear => Some("搭档临时内容已清理"),
+                        Action::Clear => Some("本次对话已清空"),
                         Action::Prepare => Some("天才搭档 Server 已准备就绪"),
                         Action::Uninstall => Some("天才搭档 Server 已移除"),
                         Action::Personality => Some("对话性格已保存，将用于下一轮回复"),
@@ -1682,18 +1791,19 @@ impl AssistantUi {
                 }
                 Err(error) => {
                     if !matches!(action, Action::Status) {
+                        self.update_buttons();
                         super::feedback::error(&self.parent, &error);
                     }
-                    self.detail.set_label(&error);
-                    self.detail.set_foreground_color(theme::theme().error);
+                    self.status_detail(&error, true);
+                    self.layout_settings();
                     self.chat_status.set_label("暂时无法完成，请重试");
                     self.chat_status.set_tooltip(&error);
                     self.chat_status.set_foreground_color(theme::theme().error);
                     // Restore the saved switch after a failed settings request.
                     self.enabled
-                        .set_value(self.state.borrow()["enabled"] == true);
+                        .set_selected(self.state.borrow()["enabled"] == true);
                     self.full_access
-                        .set_value(self.state.borrow()["fullAccess"] == true);
+                        .set_selected(self.state.borrow()["fullAccess"] == true);
                     let style =
                         serde_json::from_value::<crate::assistant::personality::Personality>(
                             self.state.borrow()["personality"].clone(),
@@ -1708,11 +1818,22 @@ impl AssistantUi {
                 }
             }
         }
-        self.update_buttons();
-        let seconds = if self.active.get()
-            || self.chat.is_shown()
-            || self.state.borrow()["running"] == true
+        let running = self.state.borrow()["running"] == true;
+        // The activity timer stops while minimized or with reduced motion.
+        // Restore only that animation, without resetting the rest of the UI.
+        if running
+            && theme::motion_enabled()
+            && self.parent.is_shown()
+            && !self.parent.is_iconized()
+            && self
+                .activity_timer
+                .borrow()
+                .as_ref()
+                .is_some_and(|timer| !timer.is_running())
         {
+            self.update_activity();
+        }
+        let seconds = if self.active.get() || self.chat.is_shown() || running {
             1
         } else {
             5
@@ -1739,6 +1860,9 @@ impl AssistantUi {
         let ready = runtime_ready(&value);
         let logged_in = value["loggedIn"] == true;
         let old = self.state.borrow();
+        // A response to a user action may be identical to the last snapshot.
+        // It must still release controls locked by post_path.
+        let refresh_buttons = !self.enabled.is_enabled() || *old != value;
         if (old["loggedIn"] == true && !logged_in)
             || (old["conversationId"].is_string()
                 && old["conversationId"] != value["conversationId"])
@@ -1747,8 +1871,8 @@ impl AssistantUi {
             self.input.clear();
         }
         drop(old);
-        self.enabled.set_value(enabled);
-        self.full_access.set_value(value["fullAccess"] == true);
+        self.enabled.set_selected(enabled);
+        self.full_access.set_selected(value["fullAccess"] == true);
         let style = serde_json::from_value::<crate::assistant::personality::Personality>(
             value["personality"].clone(),
         )
@@ -1756,23 +1880,20 @@ impl AssistantUi {
         self.personality.set_selected(style);
         self.builtin_share
             .show(value["tiangongBuiltinShareVisible"] == true);
-        self.enabled.enable(true);
-        self.runtime.set_label(if ready {
-            "天才搭档 Server · 已就绪"
-        } else if enabled {
-            "天才搭档 Server · 尚未就绪"
-        } else {
-            "天才搭档 Server · 未启用"
+        self.runtime.set_label(match runtime_status(&value) {
+            Some(true) => "共享运行端 · 已就绪",
+            Some(false) => "共享运行端 · 尚未就绪",
+            None => "共享运行端 · 正在检查",
         });
-        self.account.set_label(if logged_in {
-            "小分队账户 · 已登录"
-        } else {
-            "小分队账户 · 请先登录"
+        self.account.set_label(match value["loggedIn"].as_bool() {
+            Some(true) => "小分队账户 · 已登录",
+            Some(false) => "小分队账户 · 未登录",
+            None => "小分队账户 · 正在读取",
         });
         self.model
             .set_label(&if value["modelServiceReady"] == true {
                 format!(
-                    "模型服务 · {}\n费用由管理员承担",
+                    "模型服务 · {}　费用由管理员承担",
                     value["model"]["label"]
                         .as_str()
                         .or(value["model"]["id"].as_str())
@@ -1781,33 +1902,39 @@ impl AssistantUi {
             } else if !logged_in {
                 "模型服务 · 登录后读取".into()
             } else {
-                "模型服务 · 尚未配置或管理员未启用".into()
+                "模型服务 · 尚未就绪".into()
             });
         let detail = if enabled && !ready {
-            value["runtime"]["detail"]
-                .as_str()
-                .unwrap_or("天才搭档 Server 尚未就绪，请确认准备运行端；取消不会下载或安装。")
+            value["runtime"]["detail"].as_str()
         } else {
-            value["detail"]
-                .as_str()
-                .unwrap_or("请启用天才搭档后准备运行端")
-        };
-        self.detail.set_label(detail);
-        self.detail
-            .set_foreground_color(theme::theme().ink_secondary);
-        self.chat_status.set_label(if value["running"] == true {
-            "正在处理…"
+            value["detail"].as_str()
+        }
+        .unwrap_or_default();
+        let attention = value["cleanupPending"] == true
+            || enabled && (!ready || logged_in && value["modelServiceReady"] != true);
+        self.status_detail(if attention { detail } else { "" }, false);
+        self.readiness.set_tooltip(detail);
+        let readiness = if value["enabled"] == false {
+            "未启用"
+        } else if runtime_status(&value).is_none() {
+            "正在检查运行端…"
         } else if !ready {
             "运行端尚未就绪"
-        } else if !logged_in {
+        } else if value["loggedIn"] == false {
             "请先登录小分队账户"
-        } else if value["modelServiceReady"] != true {
-            "模型服务尚未就绪"
+        } else if !logged_in {
+            "正在读取账户…"
         } else if value["cleanupPending"] == true {
             "正在清理临时内容…"
-        } else {
+        } else if value["running"] == true {
+            "正在处理…"
+        } else if value["modelServiceReady"] == true {
             "可以开始对话"
-        });
+        } else {
+            "模型服务尚未就绪"
+        };
+        self.readiness.set_label(readiness);
+        self.chat_status.set_label(readiness);
         self.chat_status.set_tooltip(detail);
         self.chat_status
             .set_foreground_color(theme::theme().ink_secondary);
@@ -1863,31 +1990,24 @@ impl AssistantUi {
                 })
                 .unwrap_or_default(),
         );
+        self.references.show(
+            value["credentialReferences"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty()),
+        );
         self.shell.set_assistant_ready(enabled && ready);
         if !enabled {
             self.finish_chat_motion();
             self.chat.show(false);
         }
         *self.state.borrow_mut() = value;
-        let page_width = (self.page.get_client_size().width
-            - self.page.from_dip(30 + 2 * theme::PAGE_GUTTER))
-        .max(self.page.from_dip(240));
-        for text in [
-            self.runtime,
-            self.account,
-            self.model,
-            self.detail,
-            self.references,
-        ] {
-            text.wrap(page_width);
+        if refresh_buttons {
+            self.update_buttons();
         }
-        self.personality.layout(page_width);
-        self.page_scroll.layout();
-        self.page_scroll.fit_inside();
         self.page.layout();
+        self.layout_settings();
         self.position_chat();
         self.layout_chat();
-        self.update_buttons();
         self.apply_navigation();
         if let Some(revision) = configuration_revision {
             let changed = self.configuration_revision.borrow().as_ref() != Some(&revision);
@@ -1905,34 +2025,40 @@ impl AssistantUi {
         let value = self.state.borrow();
         let busy = self.acting.load(Ordering::SeqCst);
         let running = value["running"] == true;
-        let installed_ready = runtime_ready(&value);
-        let ready = value["enabled"] == true && installed_ready;
+        let runtime = runtime_status(&value);
+        let enabled = value["enabled"] == true;
+        let ready = enabled && runtime == Some(true);
+        let idle = !busy && !running && value["cleanupPending"] != true;
+        let can_send =
+            ready && idle && value["loggedIn"] == true && value["modelServiceReady"] == true;
         self.prepare
-            .enable(value["enabled"] == true && !busy && !installed_ready);
-        self.prepare.show(!installed_ready);
+            .enable(enabled && !busy && runtime != Some(true));
+        self.prepare.show(enabled && runtime != Some(true));
+        self.open.show(ready);
+        let needs_login = ready && value["loggedIn"] == false;
+        self.login.show(needs_login);
+        self.manage_account.show(!needs_login);
+        self.prepare
+            .set_primary(enabled && idle && runtime == Some(false));
+        self.login.set_primary(needs_login && idle);
         self.uninstall
             .show(value["runtime"]["installed"] == true || value["installed"] == true);
         self.uninstall.enable(
             !busy && (value["runtime"]["canUninstall"] == true || value["canUninstall"] == true),
         );
         self.open.enable(ready);
-        self.clean.enable(!busy);
-        self.send.enable(
-            ready
-                && value["loggedIn"] == true
-                && value["modelServiceReady"] == true
-                && value["cleanupPending"] != true
-                && !running
-                && !busy,
-        );
+        self.open.set_primary(can_send);
+        self.send.enable(can_send);
+        self.update_draft_buttons();
         self.stop.enable(running && !busy);
         let actions_changed = self.stop.is_shown() != running;
         self.stop.show(running);
         self.send.show(!running);
-        self.clear.enable(!busy);
         self.approve.enable(!busy);
         self.reject.enable(!busy);
         self.credential.enable(!busy);
+        self.credential
+            .set_primary(!busy && value["pendingCredential"]["nonce"].is_string());
         self.enabled.enable(value.get("enabled").is_some() && !busy);
         self.personality
             .enable(value.get("enabled").is_some() && !busy);
@@ -2061,6 +2187,7 @@ impl AssistantUi {
             .with_kind(ButtonKind::Ghost)
             .build();
         let save = Button::builder(&dialog).with_label("使用此凭据").build();
+        secret.on_text_changed(move |_| save.set_primary(!secret.is_empty()));
         row.add(&cancel, 0, SizerFlag::Right, dialog.from_dip(8));
         row.add(&save, 0, SizerFlag::default(), 0);
         col.add_sizer(
@@ -2367,7 +2494,7 @@ fn assistant_styles_waiting_labels_and_width_keep_one_conversation_and_native_se
         ui.apply(state.clone());
         assert_eq!(ui.input.get_value(),"当前未发送草稿");
         assert_eq!(ui.personality.selected(),Personality::Girlfriend);
-        assert!(ui.full_access.is_checked());
+        assert!(ui.full_access.selected());
         ui.maximized.set(true); ui.position_chat(); ui.layout_chat();
         let area=ui.chat_area();
         assert_eq!(ui.chat.get_size().width,(parent.get_client_size().width/2).min(area.width));
@@ -2452,6 +2579,8 @@ fn assistant_composer_acknowledgement_preserves_drafts_and_refreshes_configurati
             super::text::GuiText::new(super::text::GuiLocale::ZhCn),
         );
         let ui = AssistantUi::build(&parent, &shell, api, false);
+        ui.page
+            .set_size(super::visual::dip_size(&ui.page, 790, 850));
         let refreshes = Rc::new(Cell::new(0));
         let observed = refreshes.clone();
         ui.on_configuration_changed(move || observed.set(observed.get() + 1));
@@ -2460,20 +2589,53 @@ fn assistant_composer_acknowledgement_preserves_drafts_and_refreshes_configurati
             "modelServiceReady":true,"running":false,"conversationId":"composer",
             "messages":[],"configurationRevision":"revision-a"
         });
+        ui.apply(json!({"enabled":true,"running":false}));
+        assert!(!ui.prepare.is_primary() && !ui.login.is_primary() && !ui.open.is_primary());
+        ui.apply(json!({"enabled":true,"runtimeReady":false,"loggedIn":false}));
+        assert!(ui.prepare.is_primary() && !ui.login.is_primary());
+        assert!(ui.prepare.is_shown() && !ui.open.is_shown());
+        ui.apply(json!({"enabled":true,"runtime":{"ready":true},"loggedIn":false}));
+        assert!(ui.login.is_primary() && !ui.open.is_primary());
+        assert!(ui.login.is_shown() && !ui.manage_account.is_shown());
         ui.apply(state.clone());
         assert_eq!(refreshes.get(), 1);
+        assert!(ui.open.is_primary() && !ui.login.is_primary());
+        assert!(ui.open.is_shown() && !ui.login.is_shown() && ui.manage_account.is_shown());
+        assert!(ui.enabled.selected() && !ui.full_access.selected());
+        assert!(!ui.detail.is_shown());
+        super::native_model_review::capture(&ui.page, "assistant-settings");
+        assert!(ui.input.is_empty());
+        assert!(ui.send.is_enabled() && !ui.send.is_primary());
+        assert!(!ui.clean.is_enabled() && !ui.clear.is_enabled());
+        ui.input.set_value("输入消息…");
+        assert!(ui.clean.is_enabled() && ui.clear.is_enabled());
+        ui.input.clear();
+        assert!(!ui.clean.is_enabled() && !ui.clear.is_enabled());
+        ui.input.set_value(&"长草稿".repeat(1024));
+        assert!(ui.clean.is_enabled() && ui.clear.is_enabled());
+        assert!(ui.send.is_primary());
+        ui.input.clear();
+        assert!(!ui.send.is_primary());
+        assert!(!ui.clean.is_enabled() && !ui.clear.is_enabled());
+        state["cleanupPending"] = true.into();
+        ui.apply(state.clone());
+        assert!(ui.clean.is_enabled() && ui.clear.is_enabled());
+        state["cleanupPending"] = false.into();
         ui.apply(state.clone());
         assert_eq!(refreshes.get(), 1);
 
         let sent = "帮我检查模型配置";
         ui.input.set_value(sent);
         ui.last_poll.set(Instant::now());
+        ui.acting.store(true, Ordering::SeqCst);
+        ui.update_buttons();
         ui.inbox
             .lock()
             .unwrap()
             .push((Action::Send(sent.into()), Ok(state.clone())));
         ui.poll();
         assert!(ui.input.get_value().is_empty());
+        assert!(ui.send.is_enabled() && !ui.clear.is_enabled());
         ui.input.set_value("下一条新草稿");
         ui.inbox
             .lock()
@@ -2481,11 +2643,17 @@ fn assistant_composer_acknowledgement_preserves_drafts_and_refreshes_configurati
             .push((Action::Send(sent.into()), Ok(state.clone())));
         ui.poll();
         assert_eq!(ui.input.get_value(), "下一条新草稿");
+        ui.acting.store(true, Ordering::SeqCst);
+        ui.update_buttons();
+        assert!(!ui.send.is_enabled() && !ui.clear.is_enabled());
+        assert!(!ui.send.is_primary() && !ui.open.is_primary());
         ui.inbox
             .lock()
             .unwrap()
             .push((Action::Send(sent.into()), Err("合成发送失败".into())));
         ui.poll();
+        assert!(ui.send.is_enabled() && ui.clean.is_enabled() && ui.clear.is_enabled());
+        assert!(ui.send.is_primary());
         assert_eq!(
             ui.input.get_value(),
             "下一条新草稿",
@@ -2502,6 +2670,10 @@ fn assistant_composer_acknowledgement_preserves_drafts_and_refreshes_configurati
             Ok(json!({"accepted":true})),
         ));
         ui.poll();
+        assert!(
+            !ui.question.panel.is_shown(),
+            "bare ACK should close the question immediately"
+        );
         ui.apply(state.clone());
         assert!(
             !ui.question.panel.is_shown(),
@@ -2519,7 +2691,10 @@ fn assistant_composer_acknowledgement_preserves_drafts_and_refreshes_configurati
         assert_eq!(refreshes.get(), 1);
         state["configurationRevision"] = "revision-b".into();
         state["running"] = true.into();
+        state["pendingCredential"] = json!({"nonce":"fixture-credential"});
         ui.apply(state);
+        assert!(ui.credential.is_primary() && ui.stop.is_enabled());
+        assert!(!ui.open.is_primary() && !ui.send.is_primary());
         assert_eq!(
             refreshes.get(),
             2,

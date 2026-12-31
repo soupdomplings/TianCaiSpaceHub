@@ -90,7 +90,6 @@ pub(super) fn show(parent: &Frame, text: GuiText, detail: &RequestLogDetail) {
     );
 
     let notebook = Notebook::builder(&panel).build();
-    super::motion::install_notebook(notebook);
     apply_notebook_theme(&notebook);
     let codex_request_detail = request_detail_json(
         detail.request_headers_json.as_deref(),

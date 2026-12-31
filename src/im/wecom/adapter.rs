@@ -408,9 +408,9 @@ fn thread_routing_list_card(page: &ThreadRoutingPage, text: ImText) -> serde_jso
         "key": format!("thread-choice:{}:back", page.request_id)
     }));
     let body = if page.entries.is_empty() {
-        text.no_restorable_history_workspace()
+        text.no_restorable_history_workspace().to_string()
     } else {
-        text.create_choice_tip_feishu()
+        format!("{}\n{}", text.session_binding_limit(), text.create_choice_tip_feishu())
     };
     serde_json::json!({
         "card_type": "button_interaction",

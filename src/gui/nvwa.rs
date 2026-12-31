@@ -1,5 +1,4 @@
-use crate::gui::controls::Button;
-use crate::gui::controls::{Choice, TextCtrl};
+use crate::gui::controls::{Button, ButtonKind, Choice, TextCtrl};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -22,8 +21,10 @@ use super::{
     GuiMessage,
     browser::open_url_in_browser,
     daemon::{app_support_config_path, daemon_config_path},
+    setting_groups::{divider, entry, settings_group, settings_host},
     text::{GuiLocale, GuiText},
     theme,
+    visual::Icon,
     widgets::{
         apply_textctrl_theme, connection_field_theme, connection_text_field_row as text_field_row,
     },
@@ -43,9 +44,19 @@ struct Selection {
     initial_refreshes: u8,
     last_refresh: Option<Instant>,
     snapshot_loaded: bool,
+    editing: bool,
     active_login: bool,
     login_attempt: Option<String>,
     saved_profile_snapshot: Option<Value>,
+}
+
+impl Selection {
+    fn runtime_profile(&self) -> Option<&Value> {
+        let id = self.selected_id.as_deref()?;
+        self.runtime_profiles
+            .iter()
+            .find(|p| p["profileId"].as_str() == Some(id))
+    }
 }
 
 #[derive(Clone)]
@@ -62,6 +73,9 @@ pub(super) struct NvwaTab {
     pub(super) page: ScrolledWindow,
     text: GuiText,
     profile: Choice,
+    editor: Panel,
+    edit: Button,
+    tool_toggle: Button,
     name: TextCtrl,
     product: TextCtrl,
     certification: TextCtrl,
@@ -318,8 +332,8 @@ fn display_message(text: GuiText, message: &str) -> String {
             "Sign-in was cancelled or changed. Check the environment and sign in again.",
         ),
         "NVWA operation failed; check configuration or login again" => (
-            "操作未完成。请检查环境地址和登录资料，保存后重新登录。配置方法可查看右上角“?”。",
-            "The operation failed. Check the environment URL and credentials, save, and sign in again. See '?' for setup help.",
+            "操作未完成。请检查环境地址和登录资料，保存后重新登录。配置方法见「当前环境」旁的说明。",
+            "The operation failed. Check the environment URL and credentials, save, and sign in again. See the information button beside Environment.",
         ),
         _ => return message.to_string(),
     };
@@ -357,10 +371,7 @@ fn runtime_client_access(profile: &Value, kind: &str) -> (bool, bool) {
 
 fn default_client_feedback(tab: &NvwaTab, kind: &str) -> String {
     let state = tab.state.borrow();
-    let runtime = state
-        .runtime_profiles
-        .iter()
-        .find(|profile| profile["profileId"].as_str() == state.selected_id.as_deref());
+    let runtime = state.runtime_profile();
     let (has_access, suspended_access) = runtime
         .map(|profile| runtime_client_access(profile, kind))
         .unwrap_or_default();
@@ -467,7 +478,7 @@ fn sync_runtime_profile(tab: &NvwaTab, response: &Value) {
     };
     // Keep form inputs and per-client paths intact. A full status refresh
     // reloads the environment and would overwrite unsaved edits.
-    render_runtime_status(tab, false);
+    render_runtime_status(tab, selected_changed);
     if selected_changed {
         let status = tab.state.borrow().clients.get(selected_kind).cloned();
         if let Some(status) = status {
@@ -489,8 +500,43 @@ fn set_client_feedback(tab: &NvwaTab, kind: &str, message: &str) {
         .insert(kind.to_string(), message.to_string());
     if selected_client_kind(tab) == kind {
         tab.client.status.set_label(message);
-        tab.client.status.wrap(920);
     }
+}
+
+fn show_tools(tab: &NvwaTab, open: bool) {
+    tab.tools.show(open);
+    tab.tool_toggle.set_icon(if open {
+        Icon::ChevronDown
+    } else {
+        Icon::Chevron
+    });
+    tab.tool_toggle.set_label(if open {
+        tr(tab.text, "收起工具", "Hide tools")
+    } else {
+        tr(tab.text, "查看工具", "View tools")
+    });
+}
+
+fn set_tool_list(tab: &NvwaTab, content: &str) {
+    tab.tools.change_value(content);
+    tab.tool_toggle.show(!content.is_empty());
+    show_tools(tab, false);
+}
+
+fn layout(tab: &NvwaTab) {
+    let view_width = tab.page.get_client_size().width - tab.page.from_dip(theme::PAGE_GUTTER * 2);
+    let content = (view_width.min(tab.page.from_dip(925)) - tab.page.from_dip(40))
+        .max(tab.page.from_dip(300));
+    let toggle = if tab.tool_toggle.is_shown() {
+        tab.tool_toggle.get_min_size().width + tab.page.from_dip(10)
+    } else {
+        0
+    };
+    tab.status.wrap(content);
+    tab.identity.wrap(content);
+    tab.client.status.wrap(content - toggle);
+    tab.page.layout();
+    tab.page.fit_inside();
 }
 
 fn clear_client_results(tab: &NvwaTab) {
@@ -502,10 +548,14 @@ fn clear_client_results(tab: &NvwaTab) {
     drop(state);
     tab.client.path.set_value("");
     tab.client.status.set_label("");
+    set_tool_list(tab, "");
 }
 
 fn select_client(tab: &NvwaTab) {
     let kind = selected_client_kind(tab);
+    // The tool list belongs to a single detection, not to the environment
+    // or to the cached path/status of another client.
+    set_tool_list(tab, "");
     let (path, feedback, status) = {
         let mut state = tab.state.borrow_mut();
         let previous = state.selected_client.clone();
@@ -524,7 +574,6 @@ fn select_client(tab: &NvwaTab) {
     tab.client.path.set_value(&path);
     if let Some(feedback) = feedback {
         tab.client.status.set_label(&feedback);
-        tab.client.status.wrap(920);
     } else if let Some(status) = status {
         render_client_status(tab, kind, status, false);
     } else {
@@ -654,11 +703,11 @@ fn catalog_connection_text(text: GuiText, detection: &Value, local: bool) -> Str
             .map(|tools| tools.len() as u64)
     });
     match (text.locale, local, count) {
-        (GuiLocale::ZhCn, false, Some(count)) => format!("MCP 连接成功，共 {count} 个可用工具。"),
-        (GuiLocale::ZhCn, true, Some(count)) => format!("本机桥连接成功，共 {count} 个可用工具。"),
-        (GuiLocale::EnUs, false, Some(count)) => format!("MCP connected; {count} tools available."),
+        (GuiLocale::ZhCn, false, Some(count)) => format!("MCP 已连通，读取到 {count} 个工具。"),
+        (GuiLocale::ZhCn, true, Some(count)) => format!("本机桥已连通，读取到 {count} 个工具。"),
+        (GuiLocale::EnUs, false, Some(count)) => format!("MCP connected; {count} tools listed."),
         (GuiLocale::EnUs, true, Some(count)) => {
-            format!("Local bridge connected; {count} tools available.")
+            format!("Local bridge connected; {count} tools listed.")
         }
         _ => tr(
             text,
@@ -672,6 +721,90 @@ fn catalog_connection_text(text: GuiText, detection: &Value, local: bool) -> Str
 #[cfg(test)]
 mod detection_summary_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn dumpling_switch_and_failure_discard_other_client_catalogs() {
+        wxdragon::app::render_offscreen(|| {
+            theme::init(theme::ThemeMode::Light);
+            let frame = Frame::builder().build();
+            let text = GuiText::new(GuiLocale::ZhCn);
+            let tab = create(&frame, text);
+            tab.page.set_size(super::super::visual::dip_size(&frame, 1020, 940));
+            tab.state.borrow_mut().selected_id = Some("fixture".into());
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            apply_snapshot(&tab, text, json!({
+                "config":{"profiles":[{"id":"fixture","name":"Demo","authMode":"password",
+                    "username":"示例成员","productBaseUrl":"https://example.invalid"}]},
+                "profiles":[{"profileId":"fixture","state":"signed_out"}]
+            }), &tx);
+            assert!(tab.login.is_primary() && !tab.client.check.is_primary());
+            assert!(tab.editor.is_shown() && !tab.edit.is_shown());
+            assert!(!tab.tool_toggle.is_shown() && !tab.tools.is_shown());
+            super::super::native_model_review::capture(&tab.page, "dumpling-login");
+            let apply = |kind: &str, profile: &str, outcome| {
+                apply_result(&tab, &frame, text, &tx, NvwaActionResult {
+                    operation: 0,
+                    profile_id: Some(profile.into()),
+                    action: Action::DetectClient(kind.into()),
+                    outcome,
+                });
+            };
+            let response = json!({
+                "runtimeProfile":{"profileId":"fixture","state":"authenticated",
+                    "identity":{"username":"示例成员","tenantId":"示例组织"},"detail":"已登录",
+                    "clientAccess":["codex", "workbuddy"]},
+                "toolCount":2,"catalogComplete":true,"tools":[{"name":"demo.one"},{"name":"demo.two"}]
+            });
+            sync_runtime_profile(&tab, &response);
+            show_runtime_status(&tab);
+            update_controls(&tab);
+            assert!(tab.client.check.is_primary() && !tab.login.is_primary());
+            assert!(!tab.editor.is_shown() && tab.edit.is_shown());
+            assert!(tab.status.get_label().contains("已登录 · 示例成员"));
+            super::super::native_model_review::click(&tab.edit);
+            assert!(tab.editor.is_shown() && tab.username.get_value() == "示例成员");
+            super::super::native_model_review::click(&tab.edit);
+            assert!(!tab.editor.is_shown());
+            apply("codex", "fixture", Ok(response.clone()));
+            assert!(tab.tools.get_value().contains("ChatGPT(Codex)"));
+            assert!(tab.tools.get_value().contains("2 个工具"));
+            assert!(!tab.login.is_primary() && !tab.client.check.is_primary());
+            assert!(tab.tool_toggle.is_shown() && !tab.tools.is_shown());
+            super::super::native_model_review::click(&tab.tool_toggle);
+            assert!(tab.tools.is_shown());
+            super::super::native_model_review::capture(&tab.page, "dumpling-tools");
+            let mut empty = response.clone();
+            empty["tools"] = json!([]);
+            empty["toolCount"] = json!(0);
+            apply("codex", "fixture", Ok(empty));
+            assert!(!tab.tools.is_shown() && !tab.tool_toggle.is_shown());
+            assert!(tab.client.status.get_label().contains("0 个工具"));
+            apply("codex", "fixture", Ok(response.clone()));
+            super::super::native_model_review::click(&tab.tool_toggle);
+            assert!(tab.tools.is_shown());
+            tab.name.change_value("示例修改");
+            update_secret_status(&tab);
+            assert!(tab.save.is_primary() && !tab.login.is_primary());
+            tab.name.change_value("Demo");
+            tab.client.selector.set_selection(1);
+            select_client(&tab);
+            assert!(tab.tools.get_value().is_empty());
+            assert!(!tab.tool_toggle.is_shown() && !tab.tools.is_shown());
+            assert!(!tab.save.is_primary() && tab.client.check.is_primary());
+            super::super::native_model_review::capture(&tab.page, "dumpling-check");
+            apply("workbuddy", "fixture", Err("示例失败".into()));
+            assert!(tab.client.check.is_primary());
+            let failed = tab.tools.get_value();
+            assert!(failed.is_empty() && !tab.tool_toggle.is_shown());
+            assert!(tab.client.status.get_label().contains("示例失败"));
+            apply("codex", "fixture", Ok(response.clone()));
+            apply("workbuddy", "other", Ok(response));
+            assert_eq!(tab.tools.get_value(), failed);
+            assert!(tab.client.status.get_label().contains("WorkBuddy · 连接未完成"));
+            frame.destroy();
+        }).unwrap();
+    }
 
     #[test]
     fn cancellation_stays_available_during_browser_wait_but_hides_after_current_profile_signs_in() {
@@ -727,7 +860,7 @@ mod detection_summary_tests {
             },
             &detection,
         );
-        assert!(rendered.contains("156 个可用工具"));
+        assert!(rendered.contains("读取到 156 个工具"));
         assert!(rendered.contains("共 1 个模块"));
         assert!(rendered.contains("153 个工具未展开"));
         assert!(rendered.contains("只读用途"));
@@ -771,12 +904,6 @@ fn show_error(parent: &dyn WxWidget, message: &str) {
     super::feedback::error(parent, message);
 }
 
-fn label<W: WxWidget>(parent: &W, root: &BoxSizer, title: &str) {
-    let item = StaticText::builder(parent).with_label(title).build();
-    item.set_foreground_color(theme::theme().ink_secondary);
-    root.add(&item, 0, SizerFlag::Expand | SizerFlag::All, 10);
-}
-
 fn choice_row<W: WxWidget>(
     parent: &W,
     grid: &FlexGridSizer,
@@ -796,7 +923,10 @@ fn choice_row<W: WxWidget>(
 }
 
 fn button<W: WxWidget>(parent: &W, row: &BoxSizer, title: &str) -> Button {
-    let control = Button::builder(parent).with_label(title).build();
+    let control = Button::builder(parent)
+        .with_label(title)
+        .with_kind(ButtonKind::Secondary)
+        .build();
     row.add(
         &control,
         0,
@@ -808,7 +938,7 @@ fn button<W: WxWidget>(parent: &W, row: &BoxSizer, title: &str) -> Button {
 
 fn section<W: WxWidget>(parent: &W, root: &BoxSizer) -> (Panel, FlexGridSizer) {
     let panel = Panel::builder(parent).build();
-    panel.set_background_color(theme::theme().bg_card_alt);
+    panel.set_background_color(theme::theme().bg_card);
     let grid = FlexGridSizer::builder(0, 2)
         .with_vgap(8)
         .with_hgap(14)
@@ -832,51 +962,87 @@ pub(super) fn create(parent: &dyn WxWidget, text: GuiText) -> NvwaTab {
     let page = ScrolledWindow::builder(parent)
         .with_style(ScrolledWindowStyle::VScroll)
         .build();
-    page.set_background_color(theme::theme().bg_card_alt);
-    let root = BoxSizer::builder(Orientation::Vertical).build();
-    let heading = BoxSizer::builder(Orientation::Horizontal).build();
-    let title = StaticText::builder(&page)
-        .with_label("Dumpling-MCP")
+    let host = settings_host(&page);
+    let environment = Panel::builder(&host).build();
+    let section_body = settings_group(
+        &host,
+        environment,
+        tr(text, "环境与登录", "Environment and sign-in"),
+    );
+    let heading = entry(&environment, &section_body, 64);
+    let title = StaticText::builder(&environment)
+        .with_label(tr(text, "当前环境", "Environment"))
         .build();
-    title.set_foreground_color(theme::theme().ink_secondary);
+    title.set_foreground_color(theme::theme().ink_primary);
     heading.add(&title, 0, SizerFlag::AlignCenterVertical, 0);
-    heading.add_stretch_spacer(1);
-    let help = Button::builder(&page)
-        .with_label("?")
-        .with_size(Size::new(32, 30))
+    let help = Button::builder(&environment)
+        .with_label(tr(text, "配置说明", "Setup help"))
+        .with_kind(ButtonKind::Info)
+        .with_size(Size::new(30, 30))
         .build();
-    help.set_tooltip(tr(
+    let help_text = tr(
         text,
         "如何配置 Dumpling-MCP",
         "How to configure Dumpling-MCP",
-    ));
-    heading.add(&help, 0, SizerFlag::AlignCenterVertical, 0);
-    root.add_sizer(&heading, 0, SizerFlag::Expand | SizerFlag::All, 16);
+    );
+    help.set_name(help_text);
+    help.set_tooltip(help_text);
+    heading.add(
+        &help,
+        0,
+        SizerFlag::AlignCenterVertical | SizerFlag::Right,
+        environment.from_dip(10),
+    );
+    let profile = Choice::builder(&environment).build();
+    profile.append(tr(text, "新增环境", "New environment"));
+    profile.set_name(tr(text, "当前环境", "Environment"));
+    profile.set_selection(0);
+    heading.add(&profile, 1, SizerFlag::AlignCenterVertical, 0);
+    let edit = Button::builder(&environment)
+        .with_label(tr(text, "编辑环境", "Edit environment"))
+        .with_icon(Icon::Chevron)
+        .build();
+    heading.add(
+        &edit,
+        0,
+        SizerFlag::AlignCenterVertical | SizerFlag::Left,
+        environment.from_dip(10),
+    );
+    let status = StaticText::builder(&environment)
+        .with_label(tr(text, "后台状态未读取", "Backend status unavailable"))
+        .build();
+    status.set_foreground_color(theme::theme().ink_secondary);
+    section_body.add(
+        &status,
+        0,
+        SizerFlag::Expand | SizerFlag::Bottom,
+        environment.from_dip(12),
+    );
+
+    let editor = Panel::builder(&environment).build();
+    editor.set_background_color(theme::theme().bg_card);
+    let root = BoxSizer::builder(Orientation::Vertical).build();
+    divider(&editor, &root);
+    root.add_spacer(editor.from_dip(12));
     let grid = FlexGridSizer::builder(0, 2)
         .with_vgap(8)
         .with_hgap(14)
         .build();
     grid.add_growable_col(1, 1);
-    let profile = choice_row(
-        &page,
-        &grid,
-        tr(text, "环境", "Environment"),
-        &[tr(text, "新增环境", "New environment")],
-    );
-    let name = text_field_row(&page, &grid, tr(text, "环境名称", "Environment name"), "");
+    let name = text_field_row(&editor, &grid, tr(text, "环境名称", "Environment name"), "");
     name.set_tooltip(tr(
         text,
         "Codex、WorkBuddy、天工接入的 MCP 都使用此名称；请使用 1～64 位英文字母、数字、- 或 _，例如 MCP196。",
         "Codex, WorkBuddy and TianGong use this name for MCP: 1–64 letters, numbers, - or _, for example MCP196.",
     ));
     let product = text_field_row(
-        &page,
+        &editor,
         &grid,
         tr(text, "NVWA 服务地址", "NVWA service URL"),
         "",
     );
     let mode = choice_row(
-        &page,
+        &editor,
         &grid,
         tr(text, "认证方式", "Authentication"),
         &[
@@ -887,11 +1053,10 @@ pub(super) fn create(parent: &dyn WxWidget, text: GuiText) -> NvwaTab {
     root.add_sizer(
         &grid,
         0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right,
-        16,
+        SizerFlag::Expand | SizerFlag::Bottom,
+        editor.from_dip(12),
     );
-    let account_root = BoxSizer::builder(Orientation::Vertical).build();
-    let (account_row, account_grid) = section(&page, &account_root);
+    let (account_row, account_grid) = section(&editor, &root);
     let username = text_field_row(
         &account_row,
         &account_grid,
@@ -899,7 +1064,7 @@ pub(super) fn create(parent: &dyn WxWidget, text: GuiText) -> NvwaTab {
         "",
     );
     account_row.set_sizer(account_grid, true);
-    let (password_row, password_grid) = section(&page, &account_root);
+    let (password_row, password_grid) = section(&editor, &root);
     let password = text_field_row(
         &password_row,
         &password_grid,
@@ -912,18 +1077,12 @@ pub(super) fn create(parent: &dyn WxWidget, text: GuiText) -> NvwaTab {
     password_grid.add_spacer(1);
     password_grid.add(&remember_password, 0, SizerFlag::Top, 4);
     password_row.set_sizer(password_grid, true);
-    root.add_sizer(
-        &account_root,
-        0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right,
-        16,
-    );
-    let connection_hint = StaticText::builder(&page)
+    let connection_hint = StaticText::builder(&editor)
         .with_label(tr(text, "在认证服务管理添加应用服务，获取ClientID和ClientSecret", "Add an application service in authentication service management to obtain ClientID and ClientSecret."))
         .build();
     connection_hint.wrap(920);
     root.add(&connection_hint, 0, SizerFlag::Expand | SizerFlag::All, 16);
-    let application = CheckBox::builder(&page)
+    let application = CheckBox::builder(&editor)
         .with_label(tr(
             text,
             "使用共享应用代表指定用户",
@@ -937,8 +1096,7 @@ pub(super) fn create(parent: &dyn WxWidget, text: GuiText) -> NvwaTab {
         SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
         16,
     );
-    let application_root = BoxSizer::builder(Orientation::Vertical).build();
-    let (application_settings, application_grid) = section(&page, &application_root);
+    let (application_settings, application_grid) = section(&editor, &root);
     let client_id = text_field_row(&application_settings, &application_grid, "ClientID", "");
     let client_secret =
         text_field_row(&application_settings, &application_grid, "ClientSecret", "");
@@ -953,14 +1111,8 @@ pub(super) fn create(parent: &dyn WxWidget, text: GuiText) -> NvwaTab {
     application_grid.add_spacer(1);
     application_grid.add(&secret_status, 0, SizerFlag::Expand | SizerFlag::Top, 4);
     application_settings.set_sizer(application_grid, true);
-    root.add_sizer(
-        &application_root,
-        0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
-        16,
-    );
 
-    let advanced = CollapsiblePane::builder(&page)
+    let advanced = CollapsiblePane::builder(&editor)
         .with_label(tr(
             text,
             "高级设置（特殊部署 / 管理员）",
@@ -1058,14 +1210,18 @@ pub(super) fn create(parent: &dyn WxWidget, text: GuiText) -> NvwaTab {
     signature_row.set_sizer(signature_grid, true);
     content.set_sizer(advanced_root, true);
     advanced.collapse(true);
-    root.add(&advanced, 0, SizerFlag::Expand | SizerFlag::All, 16);
+    root.add(
+        &advanced,
+        0,
+        SizerFlag::Expand | SizerFlag::Top | SizerFlag::Bottom,
+        editor.from_dip(12),
+    );
     advanced.on_changed(move |_| {
         page.layout();
         page.fit_inside();
     });
 
-    let factor_root = BoxSizer::builder(Orientation::Vertical).build();
-    let (factor_row, factor_grid) = section(&page, &factor_root);
+    let (factor_row, factor_grid) = section(&editor, &root);
     let factor_code = text_field_row(
         &factor_row,
         &factor_grid,
@@ -1081,16 +1237,11 @@ pub(super) fn create(parent: &dyn WxWidget, text: GuiText) -> NvwaTab {
     factor_grid.add_spacer(1);
     factor_grid.add_sizer(&options, 0, SizerFlag::Top, 4);
     factor_row.set_sizer(factor_grid, true);
-    root.add_sizer(
-        &factor_root,
-        0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
-        16,
-    );
     let commands = BoxSizer::builder(Orientation::Horizontal).build();
-    let save = button(&page, &commands, tr(text, "保存环境", "Save environment"));
-    let login = button(&page, &commands, tr(text, "登录 / 授权", "Sign in"));
-    let cancel = button(&page, &commands, tr(text, "取消登录", "Cancel sign-in"));
+    commands.add_stretch_spacer(1);
+    let save = button(&editor, &commands, tr(text, "保存环境", "Save environment"));
+    let login = button(&editor, &commands, tr(text, "登录 / 授权", "Sign in"));
+    let cancel = button(&editor, &commands, tr(text, "取消登录", "Cancel sign-in"));
     cancel.set_tooltip(tr(
         text,
         "取消本次登录并暂时停用已有接入；原账号和租户重新登录成功后恢复连接。",
@@ -1099,129 +1250,127 @@ pub(super) fn create(parent: &dyn WxWidget, text: GuiText) -> NvwaTab {
     root.add_sizer(
         &commands,
         0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
-        16,
+        SizerFlag::Expand | SizerFlag::Bottom,
+        editor.from_dip(12),
     );
-    let status = StaticText::builder(&page)
-        .with_label(tr(text, "后台状态未读取", "Backend status unavailable"))
-        .build();
-    status.wrap(920);
-    root.add(&status, 0, SizerFlag::Expand | SizerFlag::All, 16);
-    let identity = StaticText::builder(&page)
-        .with_label(tr(text, "未登录", "Signed out"))
-        .build();
-    identity.wrap(920);
+    let identity = StaticText::builder(&editor).build();
+    identity.set_foreground_color(theme::theme().ink_secondary);
     root.add(
         &identity,
         0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
-        16,
+        SizerFlag::Expand | SizerFlag::Bottom,
+        editor.from_dip(12),
     );
-    label(&page, &root, tr(text, "客户端接入", "Client connections"));
-    let client = {
-        let selector_row = BoxSizer::builder(Orientation::Horizontal).build();
-        let selector_label = StaticText::builder(&page)
-            .with_label(tr(text, "客户端", "Client"))
-            .build();
-        selector_row.add(
-            &selector_label,
-            0,
-            SizerFlag::AlignCenterVertical | SizerFlag::Right,
-            14,
-        );
-        let selector = Choice::builder(&page).with_size(Size::new(210, -1)).build();
-        for title in ["ChatGPT(Codex)", "WorkBuddy", "天工 Work"] {
-            selector.append(title);
-        }
-        selector.set_selection(0);
-        selector.set_tooltip(tr(
-            text,
-            "选择要连接的客户端，然后点击右侧“连接并检测”。",
-            "Choose a client, then select Connect and check.",
-        ));
-        selector_row.add(
-            &selector,
-            0,
-            SizerFlag::AlignCenterVertical | SizerFlag::Right,
-            8,
-        );
-        let check = button(
-            &page,
-            &selector_row,
-            tr(text, "连接并检测", "Connect and check"),
-        );
-        check.set_tooltip(tr(
-            text,
-            "自动核对接入，必要时确认保存或修复，然后检测连接并显示工具概览。",
-            "Check settings automatically, confirm setup or repair when needed, then verify the connection and show the tool overview.",
-        ));
-        let manage = Button::builder(&page)
-            .with_label("⋯")
-            .with_style(ButtonStyle::ExactFit)
-            .with_size(Size::new(34, 30))
-            .build();
-        manage.set_tooltip(tr(
-            text,
-            "连接管理：断开当前客户端、撤销上次连接更改或删除当前环境。",
-            "Manage connections: disconnect this client, undo the last connection change, or delete this environment.",
-        ));
-        selector_row.add(&manage, 0, SizerFlag::AlignCenterVertical, 0);
-        root.add_sizer(
-            &selector_row,
-            0,
-            SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
-            16,
-        );
-        let status = StaticText::builder(&page)
-            .with_label(tr(
-                text,
-                "选择客户端后，点击“连接并检测”即可。",
-                "Choose a client, then select Connect and check.",
-            ))
-            .build();
-        status.wrap(920);
-        root.add(&status, 0, SizerFlag::Expand | SizerFlag::All, 16);
-        ClientControls {
-            selector,
-            path: client_path,
-            status,
-            check,
-            manage,
-        }
-    };
-    label(
-        &page,
-        &root,
-        tr(text, "连接内容概览", "Connection overview"),
+    editor.set_sizer(root, true);
+    section_body.add(&editor, 0, SizerFlag::Expand, 0);
+
+    let connection = Panel::builder(&host).build();
+    let group = settings_group(
+        &host,
+        connection,
+        tr(text, "客户端连接", "Client connection"),
     );
-    label(
-        &page,
-        &root,
-        tr(
-            text,
-            "显示可用工具数量、模块或分组及少量用途示例；较多内容会省略展示。",
-            "Shows the available tool count, modules or groups, and a few purpose examples; larger displays are abbreviated.",
-        ),
-    );
-    let tools = TextCtrl::builder(&page)
-        .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
-        .with_size(Size::new(-1, 220))
+    let selector_row = entry(&connection, &group, 58);
+    let selector_label = StaticText::builder(&connection)
+        .with_label(tr(text, "客户端", "Client"))
         .build();
+    selector_label.set_foreground_color(theme::theme().ink_primary);
+    selector_row.add(
+        &selector_label,
+        0,
+        SizerFlag::AlignCenterVertical | SizerFlag::Right,
+        connection.from_dip(16),
+    );
+    let selector = Choice::builder(&connection).build();
+    for title in ["ChatGPT(Codex)", "WorkBuddy", "天工 Work"] {
+        selector.append(title);
+    }
+    selector.set_selection(0);
+    selector.set_name(tr(text, "客户端", "Client"));
+    selector_row.add(
+        &selector,
+        1,
+        SizerFlag::AlignCenterVertical | SizerFlag::Right,
+        connection.from_dip(10),
+    );
+    let check = Button::builder(&connection)
+        .with_label(tr(text, "连接并检测", "Connect and check"))
+        .build();
+    check.set_tooltip(tr(text, "自动核对接入，必要时确认保存或修复，然后检测连接并显示工具概览。", "Check settings automatically, confirm setup or repair when needed, then verify the connection and show the tool overview."));
+    selector_row.add(&check, 0, SizerFlag::AlignCenterVertical, 0);
+    divider(&connection, &group);
+    let result = entry(&connection, &group, 58);
+    let client_status = StaticText::builder(&connection)
+        .with_label(tr(text, "尚未检测", "Not checked"))
+        .build();
+    client_status.set_foreground_color(theme::theme().ink_secondary);
+    result.add(
+        &client_status,
+        1,
+        SizerFlag::AlignCenterVertical | SizerFlag::Top | SizerFlag::Bottom,
+        connection.from_dip(10),
+    );
+    let tool_toggle = Button::builder(&connection)
+        .with_label(tr(text, "查看工具", "View tools"))
+        .with_icon(Icon::Chevron)
+        .with_kind(ButtonKind::Ghost)
+        .build();
+    tool_toggle.hide();
+    result.add(
+        &tool_toggle,
+        0,
+        SizerFlag::AlignCenterVertical | SizerFlag::Left,
+        connection.from_dip(10),
+    );
+    let tools = TextCtrl::builder(&connection)
+        .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
+        .with_size(Size::new(-1, 210))
+        .build();
+    tools.hide();
     apply_textctrl_theme(&tools);
-    root.add(
+    group.add(
         &tools,
         0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
-        16,
+        SizerFlag::Expand | SizerFlag::Bottom,
+        connection.from_dip(14),
     );
-    super::shell::inset_page_content(&page, root);
-    page.set_scroll_rate(0, 12);
-    page.layout();
-    page.fit_inside();
+
+    let maintenance = Panel::builder(&host).build();
+    let group = settings_group(&host, maintenance, tr(text, "维护", "Maintenance"));
+    let row = entry(&maintenance, &group, 58);
+    let title = StaticText::builder(&maintenance)
+        .with_label(tr(
+            text,
+            "环境与连接管理",
+            "Manage environments and connections",
+        ))
+        .build();
+    title.set_foreground_color(theme::theme().ink_primary);
+    row.add(&title, 1, SizerFlag::AlignCenterVertical, 0);
+    let manage = Button::builder(&maintenance)
+        .with_label(tr(text, "更多", "More"))
+        .with_icon(Icon::ChevronDown)
+        .build();
+    manage.set_tooltip(tr(
+        text,
+        "断开当前客户端、撤销上次连接更改或删除当前环境。",
+        "Disconnect this client, undo the last connection change, or delete this environment.",
+    ));
+    row.add(&manage, 0, SizerFlag::AlignCenterVertical, 0);
+    let client = ClientControls {
+        selector,
+        path: client_path,
+        status: client_status,
+        check,
+        manage,
+    };
     let tab = NvwaTab {
         page,
         text,
         profile,
+        editor,
+        edit,
+        tool_toggle,
         name,
         product,
         certification,
@@ -1267,6 +1416,16 @@ pub(super) fn create(parent: &dyn WxWidget, text: GuiText) -> NvwaTab {
         busy: Arc::new(AtomicBool::new(false)),
         operation: Arc::new(AtomicU64::new(0)),
     };
+    let t = tab.clone();
+    edit.on_click(move |_| {
+        t.state.borrow_mut().editing = !t.editor.is_shown();
+        update_controls(&t);
+    });
+    let t = tab.clone();
+    tool_toggle.on_click(move |_| {
+        show_tools(&t, !t.tools.is_shown());
+        layout(&t);
+    });
     update_controls(&tab);
     tab
 }
@@ -1397,7 +1556,7 @@ fn start(
             "登录尚未完成。成功后这里会显示服务返回的账号和租户。",
             "Sign-in is pending. The returned account and tenant will appear here after success.",
         ));
-        tab.tools.set_value("");
+        set_tool_list(tab, "");
         set_client_feedback(
             tab,
             selected_client_kind(tab),
@@ -1409,12 +1568,12 @@ fn start(
         );
     } else if matches!(action, Action::Cancel) {
         clear_client_results(tab);
-        tab.tools.set_value("");
         tab.identity.set_label("");
     }
     let operation = tab.operation.fetch_add(1, Ordering::SeqCst) + 1;
     let profile_id = tab.state.borrow().selected_id.clone();
     if let Some(kind) = action.client_kind() {
+        set_tool_list(tab, "");
         set_client_feedback(tab, kind, tr(tab.text, "处理中…", "Working…"));
     }
     update_controls(tab);
@@ -1560,8 +1719,8 @@ pub(super) fn bind_actions(
                 &f,
                 tr(
                     text,
-                    "请填写 ClientID 和 ClientSecret。获取方法见页面右上角“?”。",
-                    "Enter ClientID and ClientSecret. See the '?' button for setup instructions.",
+                    "请填写 ClientID 和 ClientSecret。获取方法见「当前环境」旁的说明。",
+                    "Enter ClientID and ClientSecret. See the information button beside Environment.",
                 ),
             );
             return;
@@ -1700,7 +1859,6 @@ fn reset_authentication(
     } else {
         "authorization-ticket-token"
     });
-    tab.tools.set_value("");
     tab.identity.set_label("");
     tab.status.set_label("");
     {
@@ -1777,6 +1935,10 @@ fn require_saved_form(tab: &NvwaTab, frame: &Frame, text: GuiText) -> bool {
     let matches = saved.is_some_and(|profile| form_matches_profile(&form_fields(tab), profile));
     drop(state);
     if !matches {
+        if !tab.editor.is_shown() {
+            tab.state.borrow_mut().editing = true;
+            update_controls(tab);
+        }
         show_error(
             frame,
             tr(
@@ -1915,13 +2077,16 @@ fn show_connection_menu(
                 drop(state);
                 let message = match text.locale {
                     GuiLocale::ZhCn => format!(
-                        "删除环境“{name}”？\n\n这会清理 Hub 中该环境的地址、已保存登录资料和全部接入授权。\n\n请先切换到各已接入客户端，通过“⋯ → 断开当前客户端”移除受管连接。"
+                        "删除环境“{name}”？\n\n这会清理 Hub 中该环境的地址、已保存登录资料和全部接入授权。\n\n请先切换到各已接入客户端，通过“维护 → 更多 → 断开当前客户端”移除受管连接。"
                     ),
                     GuiLocale::EnUs => format!(
-                        "Delete environment “{name}”?\n\nThis removes its URLs, saved credentials and all local access grants from Hub.\n\nFirst select each connected client and use ⋯ → Disconnect this client to remove its managed entry."
+                        "Delete environment “{name}”?\n\nThis removes its URLs, saved credentials and all local access grants from Hub.\n\nFirst select each connected client and use Maintenance → More → Disconnect this client to remove its managed entry."
                     ),
                 };
-                if confirm(&f, &message) {
+                if super::feedback::confirm_removal(
+                    &f, "Dumpling-MCP", &message,
+                    tr(text, "删除环境", "Delete environment"), text.cancel(),
+                ) {
                     let state = t.state.borrow();
                     let body = json!({
                         "profileId": state.selected_id,
@@ -1969,10 +2134,6 @@ fn show_connection_menu(
     tab.client.manage.popup_menu(&mut menu, Some(position));
 }
 
-fn confirm(frame: &Frame, message: &str) -> bool {
-    super::feedback::confirm(frame, "Dumpling-MCP", message, "继续")
-}
-
 fn configuration_help(text: GuiText) -> &'static str {
     tr(
         text,
@@ -1982,7 +2143,7 @@ fn configuration_help(text: GuiText) -> &'static str {
             "认证服务连接：在认证服务管理添加应用服务，获取ClientID和ClientSecret。填写这两个值，ClientSecret 在页面直接显示。默认勾选共享应用，填写要代表的账号；应用为该账号申请连接，不验证个人密码。没有应用管理权限时，请向管理员获取应用资料。\n\n",
             "3. 浏览器授权（可选）\n取消共享应用勾选后，用同一组 ClientID/ClientSecret，在打开的产品页面完成个人登录和授权。应用还须允许 Hub 的本机回调地址。高级“限定授权账号”可留空，填写时须与实际授权账号一致。旧浏览器环境保持此方式。\n\n",
             "4. 登录后确认账号与租户\n先保存环境，再点击“登录 / 授权”。成功后显示服务实际返回的账号和租户；__default_tenant__ 表示默认租户。高级指定租户通常可留空。登录未成功时，先处理登录提示，再检测 MCP。\n\n",
-            "5. 连接客户端\n选择 ChatGPT(Codex)、WorkBuddy 或天工 Work，点击“连接并检测”。Hub 自动查找并核对配置，需要接入或修复时显示一次确认，保存后继续检测并显示工具数量与用途概览。已有连接正常时直接检测。右侧“⋯”仅保留连接管理：断开当前客户端只移除该端连接，保留环境及其他客户端；撤销上次连接更改按备份恢复；删除当前环境会清理 Hub 保存的整套环境资料，须先断开各客户端。自定义配置位置在高级设置中，通常无需填写。保存后刷新客户端或重开会话，并按客户端提示确认使用；天工从下一轮对话使用。工具是否能执行，在客户端中确认。\n\n",
+            "5. 连接客户端\n选择 ChatGPT(Codex)、WorkBuddy 或天工 Work，点击“连接并检测”。Hub 自动查找并核对配置，需要接入或修复时显示一次确认，保存后继续检测并显示工具数量；点击“查看工具”可展开用途概览。已有连接正常时直接检测。“维护 → 更多”提供连接管理：断开当前客户端只移除该端连接，保留环境及其他客户端；撤销上次连接更改按备份恢复；删除当前环境会清理 Hub 保存的整套环境资料，须先断开各客户端。自定义配置位置在高级设置中，通常无需填写。保存后刷新客户端或重开会话，并按客户端提示确认使用；天工从下一轮对话使用。工具是否能执行，在客户端中确认。\n\n",
             "共享应用勾选切换会保留 ClientID、ClientSecret 和保存密钥选项，取消当前登录并暂时停用旧连接；保存后重新登录，认证目标和真实身份一致时恢复原连接。主认证下拉切换会清空旧方式的输入。\n",
             "“保存应用密钥”在新环境默认关闭；勾选后点击“保存环境”就保存 ClientSecret，无需先登录成功。已保存环境会恢复勾选，并在选择、刷新或重新打开时将 ClientSecret 明文显示在输入框中；填写新值并保存可替换。环境设置改变时需要重新填写。取消勾选并保存环境会删除保存的应用密钥。密钥仍由系统保护存储，不写入普通配置。\n",
             "“记住密码”仍只在登录成功后保存密码，之后选择、刷新或重新打开环境会明文回显。登录成功后保留本次输入的密码或 ClientSecret；未勾选保存的值只保留在本次页面中。HTTP 401 表示服务拒绝了该步请求；请按提示中的失败步骤核对，保存密钥不代表登录成功。\n\n",
@@ -1997,7 +2158,7 @@ fn configuration_help(text: GuiText) -> &'static str {
             "Authentication service connection: add an application service in authentication service management to obtain ClientID and ClientSecret. Enter both; ClientSecret input is visible. Shared application delegation is checked by default; enter the account to represent. This requests access for that account without validating its password. Obtain application settings from your administrator if needed.\n\n",
             "3. Browser authorization (optional)\nUncheck shared delegation and use the same ClientID/ClientSecret to sign in and authorize on the product page. The application must allow Hub's local callback. A restricted username in advanced settings is optional and must match the authorized account if set. Existing browser profiles keep this method.\n\n",
             "4. Check account and tenant\nSave, then select Sign in. After success, Hub shows the returned account and tenant. __default_tenant__ is the default tenant. Specific tenant can usually be left blank. Resolve sign-in errors before checking MCP.\n\n",
-            "5. Connect a client\nChoose ChatGPT(Codex), WorkBuddy or TianGong Work, then select Connect and check. Hub locates and checks settings automatically and opens one confirmation if setup or repair is needed. After saving it checks the connection and shows tool counts and purposes. Working connections are checked directly. The ⋯ menu contains maintenance only: disconnect this client keeps the environment and other clients; undo restores the last connection backup; delete this environment removes its saved details from Hub after its clients are disconnected. Custom settings paths are in advanced settings and can usually be left blank. Refresh or reopen the client session and follow its confirmation prompts; TianGong uses the connection from the next turn. Verify actual tool use in the client.\n\n",
+            "5. Connect a client\nChoose ChatGPT(Codex), WorkBuddy or TianGong Work, then select Connect and check. Hub locates and checks settings automatically and opens one confirmation if setup or repair is needed. After saving it checks the connection and shows tool counts. Select View tools to expand the summary. Working connections are checked directly. Maintenance → More contains connection options: disconnect this client keeps the environment and other clients; undo restores the last connection backup; delete this environment removes its saved details from Hub after its clients are disconnected. Custom settings paths are in advanced settings and can usually be left blank. Refresh or reopen the client session and follow its confirmation prompts; TianGong uses the connection from the next turn. Verify actual tool use in the client.\n\n",
             "Toggling shared delegation keeps ClientID, ClientSecret and Save application secret, and cancels sign-in while suspending existing access. Save and sign in again; the same authentication target and verified identity restore the connection. Switching the main sign-in dropdown clears the previous inputs.\n",
             "Save application secret defaults to off for new environments. Check it and select Save environment to store ClientSecret immediately, even before successful sign-in. Selecting, refreshing or reopening a saved environment restores the checkbox and shows its saved ClientSecret as plain text in the input. Enter a new value and save to replace it. Changed environment settings require entering it again. Uncheck and save to remove the stored application secret. System-protected storage is still used; the secret is not written to ordinary configuration.\n",
             "Remember password still stores the password only after successful sign-in. Selecting, refreshing or reopening the environment then shows the saved password as plain text. Successful sign-in keeps the current password or ClientSecret in the input; unsaved values remain only in the current form. HTTP 401 means the service rejected that request step; check the named step. Saving a secret does not sign you in.\n\n",
@@ -2062,7 +2223,6 @@ pub(super) fn apply_result(
                     message.clone()
                 };
                 tab.status.set_label(&status);
-                tab.status.wrap(920);
             }
             match &result.action {
                 Action::DetectClient(kind) | Action::PrepareClient { client: kind, .. } => {
@@ -2071,7 +2231,7 @@ pub(super) fn apply_result(
                         kind,
                         tr(text, "连接未完成", "Connection incomplete"),
                         &message,
-                    )
+                    );
                 }
                 Action::Preview { client, .. } => show_client_failure(
                     tab,
@@ -2243,7 +2403,7 @@ pub(super) fn apply_result(
         }
         Action::Cancel => {
             clear_login_material(tab);
-            tab.tools.set_value("");
+            set_tool_list(tab, "");
             tab.state.borrow_mut().twofactor_session = None;
             tab.state.borrow_mut().login_attempt = None;
             start(tab, tx, Action::Refresh, "/manage/status", None);
@@ -2252,7 +2412,7 @@ pub(super) fn apply_result(
             tab.status.set_label("");
         }
         Action::DetectClient(kind) => {
-            tab.tools.set_value(&tool_catalog_text(text, &value));
+            let client = client_title(&kind);
             let next_step = if kind == "tiangong" {
                 if value["catalogComplete"] == false {
                     tr(
@@ -2280,14 +2440,6 @@ pub(super) fn apply_result(
                     "Refresh or reopen a client session and follow its prompts to enable these tools.",
                 )
             };
-            set_client_feedback(
-                tab,
-                &kind,
-                &format!(
-                    "{} {next_step}",
-                    catalog_connection_text(text, &value, true)
-                ),
-            );
             let mut status = tab
                 .state
                 .borrow()
@@ -2303,6 +2455,8 @@ pub(super) fn apply_result(
             status["bridgeState"] = json!(if has_access && !suspended {
                 if value["catalogComplete"] == false {
                     "connected_catalog_limited"
+                } else if kind == "tiangong" && value["tiangongDirectoryUpdated"] != true {
+                    "unknown"
                 } else {
                     "checked"
                 }
@@ -2310,7 +2464,23 @@ pub(super) fn apply_result(
                 "unknown"
             });
             if !has_access || suspended {
+                set_tool_list(tab, "");
                 set_client_feedback(tab, &kind, &default_client_feedback(tab, &kind));
+            } else {
+                let has_tools = [value.pointer("/catalogSummary/groups"), value.get("tools")]
+                    .into_iter()
+                    .flatten()
+                    .any(|items| items.as_array().is_some_and(|rows| !rows.is_empty()));
+                if has_tools {
+                    set_tool_list(
+                        tab,
+                        &format!("{client} · {}", tool_catalog_text(text, &value)),
+                    );
+                } else {
+                    set_tool_list(tab, "");
+                }
+                let summary = catalog_connection_text(text, &value, true);
+                set_client_feedback(tab, &kind, &format!("{client} · {summary} {next_step}"));
             }
             tab.state.borrow_mut().clients.insert(kind, status);
         }
@@ -2393,10 +2563,6 @@ pub(super) fn apply_result(
         }
     }
     update_controls(tab);
-    tab.status.wrap(920);
-    tab.identity.wrap(920);
-    tab.page.layout();
-    tab.page.fit_inside();
 }
 
 fn preview_operation_allowed(requested: &str, returned: &str) -> bool {
@@ -2529,7 +2695,7 @@ fn show_client_preview(
         } else {
             String::new()
         };
-        let (introduction, decision) = match operation.as_str() {
+        let (introduction, action) = match operation.as_str() {
             "repair" => (
                 match text.locale {
                     GuiLocale::ZhCn => {
@@ -2539,11 +2705,7 @@ fn show_client_preview(
                         "Back up and repair the tool connection for '{environment}' in {client_name}."
                     ),
                 },
-                tr(
-                    text,
-                    "点击“是”修复并自动检测；点击“否”取消。",
-                    "Select Yes to repair and check automatically, or No to cancel.",
-                ),
+                tr(text, "修复并检测", "Repair and check"),
             ),
             "apply" => (
                 match text.locale {
@@ -2554,11 +2716,7 @@ fn show_client_preview(
                         format!("Add the NVWA tools for '{environment}' to {client_name}.")
                     }
                 },
-                tr(
-                    text,
-                    "点击“是”保存并自动检测；点击“否”取消。",
-                    "Select Yes to save and check automatically, or No to cancel.",
-                ),
+                tr(text, "连接并检测", "Connect and check"),
             ),
             "remove" => (
                 match text.locale {
@@ -2569,11 +2727,7 @@ fn show_client_preview(
                         "Disconnect the NVWA connection for '{environment}' in {client_name} and revoke that client's access.\nKeep the environment and other client connections."
                     ),
                 },
-                tr(
-                    text,
-                    "点击“是”断开连接；点击“否”取消。",
-                    "Select Yes to disconnect, or No to cancel.",
-                ),
+                tr(text, "断开连接", "Disconnect"),
             ),
             "restore" => (
                 match text.locale {
@@ -2584,11 +2738,7 @@ fn show_client_preview(
                         "Restore the backed-up settings from before Hub changed the NVWA connection for '{environment}' in {client_name}. Reconnect afterwards."
                     ),
                 },
-                tr(
-                    text,
-                    "点击“是”恢复备份；点击“否”取消。",
-                    "Select Yes to restore the backup, or No to cancel.",
-                ),
+                tr(text, "恢复备份", "Restore backup"),
             ),
             _ => return,
         };
@@ -2607,10 +2757,21 @@ fn show_client_preview(
         };
         let detail = display_message(text, detail);
         let message = format!(
-            "{introduction}\n\n{}{mcp_name}{name_change}\n{target}\n\n{detail}\n{warnings}\n\n{decision}",
+            "{introduction}\n\n{}{mcp_name}{name_change}\n{target}\n\n{detail}\n{warnings}",
             tr(text, "MCP 名称：", "MCP name: "),
         );
-        if confirm(frame, &message) {
+        let confirm = if operation == "remove" {
+            super::feedback::confirm_removal
+        } else {
+            super::feedback::confirm_with_cancel
+        };
+        if confirm(
+            frame,
+            "Dumpling-MCP",
+            message.trim_end(),
+            action,
+            text.cancel(),
+        ) {
             body["expectedFingerprint"] = json!(fingerprint);
             if let Some(backup) = value
                 .pointer("/status/backupRef")
@@ -2639,7 +2800,11 @@ fn show_client_preview(
 }
 
 fn show_client_failure(tab: &NvwaTab, kind: &str, title: &str, message: &str) {
-    set_client_feedback(tab, kind, &format!("{title}\n{message}"));
+    let client = client_title(kind);
+    if selected_client_kind(tab) == kind {
+        set_tool_list(tab, "");
+    }
+    set_client_feedback(tab, kind, &format!("{client} · {title}\n{message}"));
     let mut state = tab.state.borrow_mut();
     if let Some(status) = state.clients.get_mut(kind) {
         status["bridgeState"] = json!("unknown");
@@ -2955,11 +3120,7 @@ fn show_runtime_status(tab: &NvwaTab) {
 
 fn render_runtime_status(tab: &NvwaTab, update_detail: bool) {
     let selection = tab.state.borrow();
-    let Some(state) = selection
-        .runtime_profiles
-        .iter()
-        .find(|p| p["profileId"].as_str() == selection.selected_id.as_deref())
-    else {
+    let Some(state) = selection.runtime_profile() else {
         return;
     };
     let person = state
@@ -3048,11 +3209,7 @@ fn render_runtime_status(tab: &NvwaTab, update_detail: bool) {
                 "Saved client access could not be safely restored. Sign in and confirm the connection once; this is not normal authentication expiry.",
             )
         } else {
-            tr(
-                tab.text,
-                "未登录。成功后这里会显示服务返回的账号和租户。",
-                "Not signed in. The returned account and tenant will appear here after success.",
-            )
+            ""
         });
     } else {
         let account_label = tr(tab.text, "当前账号", "Account");
@@ -3081,12 +3238,21 @@ fn render_runtime_status(tab: &NvwaTab, update_detail: bool) {
         tab.identity.set_label(&format!(
             "{state_label}\n{account_label}：{person}    {tenant_label}：{tenant}\n{validity}"
         ));
-        tab.identity.wrap(920);
     }
-    if update_detail {
+    if state["state"] == "authenticated" {
+        let summary = [state_label, person, tenant]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        tab.status.set_label(&summary);
+    } else if update_detail {
         tab.status.set_label(&display_message(
             tab.text,
-            state["detail"].as_str().unwrap_or("Login required"),
+            state["detail"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(state_label),
         ));
     }
 }
@@ -3111,6 +3277,7 @@ fn select_profile(tab: &NvwaTab, tx: &tokio::sync::mpsc::UnboundedSender<GuiMess
             .and_then(|p| p["id"].as_str())
             .map(str::to_string);
         state.twofactor_session = None;
+        state.editing = false;
         state.login_attempt = None;
     }
     let profile = profile.unwrap_or(Value::Null);
@@ -3161,8 +3328,8 @@ fn select_profile(tab: &NvwaTab, tx: &tokio::sync::mpsc::UnboundedSender<GuiMess
     tab.remember_password
         .set_value(mode == 0 && credential_saved);
     tab.remember_secret.set_value(mode == 1 && credential_saved);
-    tab.tools.set_value("");
-    tab.identity.set_label("未读取当前授权状态");
+    tab.identity.set_label("");
+    tab.status.set_label(tr(tab.text, "未登录", "Signed out"));
     clear_client_results(tab);
     let kind = selected_client_kind(tab);
     set_client_feedback(tab, kind, &default_client_feedback(tab, kind));
@@ -3194,6 +3361,27 @@ fn update_secret_status(tab: &NvwaTab) {
                 .is_some_and(|s| !s.is_empty())
     });
     let same_environment = saved.is_some_and(|p| form_matches_profile(&form_fields(tab), p));
+    tab.save.set_primary(!same_environment);
+    let auth = state.runtime_profile().and_then(|p| p["state"].as_str());
+    let signed_in = auth == Some("authenticated");
+    let waiting = matches!(
+        auth,
+        Some("login_pending" | "identity_verification_pending")
+    );
+    let checked = state
+        .clients
+        .get(selected_client_kind(tab))
+        .is_some_and(|client| {
+            matches!(
+                client["bridgeState"].as_str(),
+                Some("checked" | "tools_discovered")
+            )
+        });
+    tab.login
+        .set_primary(same_environment && !signed_in && !waiting);
+    tab.client
+        .check
+        .set_primary(same_environment && signed_in && !checked);
     let message = if stored && !tab.remember_secret.is_checked() {
         tr(
             tab.text,
@@ -3232,10 +3420,9 @@ fn update_secret_status(tab: &NvwaTab) {
 fn login_in_progress(state: &Selection) -> bool {
     state.active_login
         || state.login_attempt.is_some()
-            && !state.runtime_profiles.iter().any(|profile| {
-                profile["profileId"].as_str() == state.selected_id.as_deref()
-                    && profile["state"] == "authenticated"
-            })
+            && !state
+                .runtime_profile()
+                .is_some_and(|p| p["state"] == "authenticated")
 }
 
 fn update_controls(tab: &NvwaTab) {
@@ -3246,6 +3433,27 @@ fn update_controls(tab: &NvwaTab) {
     let password = mode == "password";
     let application = mode == "application";
     let twofactor = password && tab.state.borrow().twofactor_session.is_some();
+    let current = tab.state.borrow();
+    let signed_in = current
+        .runtime_profile()
+        .is_some_and(|p| p["state"] == "authenticated");
+    let optional = signed_in && !twofactor && !login_in_progress(&current);
+    let expanded = current.snapshot_loaded && (!optional || current.editing);
+    tab.editor.show(expanded);
+    tab.edit.show(optional);
+    tab.edit.enable(!busy);
+    tab.edit.set_icon(if expanded {
+        Icon::ChevronDown
+    } else {
+        Icon::Chevron
+    });
+    tab.edit.set_label(if expanded {
+        tr(tab.text, "收起编辑", "Close editor")
+    } else {
+        tr(tab.text, "编辑环境", "Edit environment")
+    });
+    tab.identity.show(!tab.identity.get_label().is_empty());
+    drop(current);
     tab.account_row.show(mode != "browser");
     tab.browser_account_row.show(mode == "browser");
     tab.password_row.show(password);
@@ -3319,6 +3527,5 @@ fn update_controls(tab: &NvwaTab) {
         connection_field_theme(input, input.is_editable() && input.is_enabled());
     }
     update_secret_status(tab);
-    tab.page.layout();
-    tab.page.fit_inside();
+    layout(tab);
 }

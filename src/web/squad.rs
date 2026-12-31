@@ -180,6 +180,8 @@ struct Request {
     body: Option<Value>,
     #[serde(default)]
     expected_account: Option<crate::desktop::squad::ExpectedAccount>,
+    #[serde(flatten)]
+    options: crate::desktop::squad::PageOptions,
 }
 async fn request(
     State(state): State<SharedState>,
@@ -189,14 +191,15 @@ async fn request(
     response(
         async {
             trusted(&headers)?;
-            service(&state)
-                .await?
-                .request_checked(
+            let squad = service(&state).await?;
+            squad
+                .request_page(
                     &request.method,
                     &request.path,
                     request.query,
                     request.body,
                     request.expected_account.as_ref(),
+                    request.options,
                 )
                 .await
         }

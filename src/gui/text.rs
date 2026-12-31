@@ -607,8 +607,8 @@ impl GuiText {
 
     pub(super) fn codex_local_config(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "Codex 初始化",
-            GuiLocale::EnUs => "Codex Setup",
+            GuiLocale::ZhCn => "Hub 接入配置",
+            GuiLocale::EnUs => "Hub configuration",
         }
     }
 
@@ -644,10 +644,10 @@ impl GuiText {
     pub(super) fn codex_visible_models_scope_warning(self) -> &'static str {
         match self.locale {
             GuiLocale::ZhCn => {
-                "重要：普通方式启动 Codex App 时，模型列表仍只影响 CLI；请使用上方“增强模式启动 Codex”同步前端模型列表。"
+                "重要：普通方式启动 Codex App 时，模型列表仍只影响 CLI；请使用上方“增强启动”同步前端模型列表。"
             }
             GuiLocale::EnUs => {
-                "Important: With a normally launched Codex App, this list still only affects the CLI. Use Launch Codex in Enhanced Mode above to sync the App model picker."
+                "Important: With a normally launched Codex App, this list still only affects the CLI. Use Enhanced Launch above to sync the App model picker."
             }
         }
     }
@@ -690,8 +690,8 @@ impl GuiText {
 
     pub(super) fn open_codex_session_history(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "会话历史修复管理",
-            GuiLocale::EnUs => "Manage Session History",
+            GuiLocale::ZhCn => "会话历史",
+            GuiLocale::EnUs => "Session history",
         }
     }
 
@@ -932,7 +932,7 @@ impl GuiText {
 
     pub(super) fn codex_enhanced_launch(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "增强模式启动 Codex",
+            GuiLocale::ZhCn => "增强启动",
             GuiLocale::EnUs => "Enhanced Launch",
         }
     }
@@ -957,8 +957,8 @@ impl GuiText {
 
     pub(super) fn codex_enhanced_launching(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "正在增强模式启动 Codex...",
-            GuiLocale::EnUs => "Launching Codex in enhanced mode...",
+            GuiLocale::ZhCn => "启动中…",
+            GuiLocale::EnUs => "Launching…",
         }
     }
 
@@ -973,12 +973,12 @@ impl GuiText {
         }
     }
 
-    pub(super) fn codex_enhanced_launch_ready(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "Codex 已使用增强模式启动，前端模型列表已同步。",
-            GuiLocale::EnUs => {
-                "Codex is running in enhanced mode with the custom model list synchronized."
-            }
+    pub(super) fn codex_enhanced_launch_result(self, success: bool) -> &'static str {
+        match (self.locale, success) {
+            (GuiLocale::ZhCn, true) => "增强启动成功",
+            (GuiLocale::ZhCn, false) => "增强启动失败",
+            (GuiLocale::EnUs, true) => "Enhanced launch succeeded",
+            (GuiLocale::EnUs, false) => "Enhanced launch failed",
         }
     }
 
@@ -1125,8 +1125,8 @@ impl GuiText {
 
     pub(super) fn clear_codex_access(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "恢复 Codex 原有配置",
-            GuiLocale::EnUs => "Restore Codex Config",
+            GuiLocale::ZhCn => "恢复原有配置…",
+            GuiLocale::EnUs => "Restore configuration…",
         }
     }
 
@@ -1167,8 +1167,8 @@ impl GuiText {
 
     pub(super) fn codex_config_up_to_date(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "配置已更新",
-            GuiLocale::EnUs => "Config Up to Date",
+            GuiLocale::ZhCn => "已初始化",
+            GuiLocale::EnUs => "Set up",
         }
     }
 
@@ -1266,13 +1266,6 @@ impl GuiText {
         }
     }
 
-    pub(super) fn request_log_open_hint(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "双击查看请求详情",
-            GuiLocale::EnUs => "Double-click a request to view details",
-        }
-    }
-
     pub(super) fn request_log_detail_title(self, id: i64) -> String {
         match self.locale {
             GuiLocale::ZhCn => format!("请求日志详情 #{id}"),
@@ -1333,105 +1326,6 @@ impl GuiText {
         match self.locale {
             GuiLocale::ZhCn => "没有记录",
             GuiLocale::EnUs => "No data",
-        }
-    }
-
-    pub(super) fn request_log_col_id(self) -> &'static str {
-        "ID"
-    }
-
-    pub(super) fn request_log_col_model(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "MODEL ID",
-            GuiLocale::EnUs => "MODEL ID",
-        }
-    }
-
-    pub(super) fn request_log_col_stream(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "STREAM",
-            GuiLocale::EnUs => "STREAM",
-        }
-    }
-
-    pub(super) fn request_log_col_channel(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "CHANNEL",
-            GuiLocale::EnUs => "CHANNEL",
-        }
-    }
-
-    pub(super) fn request_log_col_status(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "STATUS",
-            GuiLocale::EnUs => "STATUS",
-        }
-    }
-
-    pub(super) fn request_log_col_tokens(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "TOKENS",
-            GuiLocale::EnUs => "TOKENS",
-        }
-    }
-
-    pub(super) fn request_log_col_request_size(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "REQ SIZE",
-            GuiLocale::EnUs => "REQ SIZE",
-        }
-    }
-
-    pub(super) fn request_log_col_read_cache(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "READ CACHE",
-            GuiLocale::EnUs => "READ CACHE",
-        }
-    }
-
-    pub(super) fn request_log_col_write_cache(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "WRITE CACHE",
-            GuiLocale::EnUs => "WRITE CACHE",
-        }
-    }
-
-    pub(super) fn request_log_col_cost(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "COST",
-            GuiLocale::EnUs => "COST",
-        }
-    }
-
-    pub(super) fn request_log_col_latency(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "LATENCY",
-            GuiLocale::EnUs => "LATENCY",
-        }
-    }
-
-    pub(super) fn request_log_col_ttft(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "TTFT",
-            GuiLocale::EnUs => "TTFT",
-        }
-    }
-
-    pub(super) fn request_log_col_created_at(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "CREATED AT",
-            GuiLocale::EnUs => "CREATED AT",
-        }
-    }
-
-    pub(super) fn im_access_hint(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => {
-                "多个机器人/agent 可以分别管理多个 Codex 会话；暂不支持多个机器人管理同一个会话。例如飞书 1 管理会话 1、飞书 2 管理会话 2、Telegram 1 管理会话 3；并行数量取决于本机能同时承载多少 Codex 任务。"
-            }
-            GuiLocale::EnUs => {
-                "Multiple bots/agents can manage separate Codex sessions. Multiple bots managing the same session is not supported yet. Parallel capacity depends on how many Codex tasks this machine can run."
-            }
         }
     }
 
@@ -1499,10 +1393,7 @@ impl GuiText {
     }
 
     pub(super) fn add_feishu_bot(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "添加飞书机器人",
-            GuiLocale::EnUs => "Add Feishu Bot",
-        }
+        self.feishu_label()
     }
 
     pub(super) fn add_feishu_bot_help(self) -> &'static str {
@@ -1513,10 +1404,7 @@ impl GuiText {
     }
 
     pub(super) fn add_telegram_bot(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "添加 Telegram 机器人",
-            GuiLocale::EnUs => "Add Telegram Bot",
-        }
+        "Telegram"
     }
 
     pub(super) fn add_telegram_bot_help(self) -> &'static str {
@@ -1527,10 +1415,7 @@ impl GuiText {
     }
 
     pub(super) fn add_wechat_bot(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "添加微信机器人",
-            GuiLocale::EnUs => "Add WeChat Bot",
-        }
+        self.wechat_label()
     }
 
     pub(super) fn add_wechat_bot_help(self) -> &'static str {
@@ -1541,10 +1426,7 @@ impl GuiText {
     }
 
     pub(super) fn add_wecom_bot(self) -> &'static str {
-        match self.locale {
-            GuiLocale::ZhCn => "添加企业微信机器人",
-            GuiLocale::EnUs => "Add WeCom Bot",
-        }
+        self.wecom_label()
     }
 
     pub(super) fn add_wecom_bot_help(self) -> &'static str {
@@ -1557,10 +1439,10 @@ impl GuiText {
     pub(super) fn wechat_context_token_warning(self) -> &'static str {
         match self.locale {
             GuiLocale::ZhCn => {
-                "微信官方链路不成熟，长任务客户端可能主动断开；需要在手机端发送 ! 或者 ? 激活。长任务推荐使用飞书。"
+                "长任务中若微信停止回复，请在手机上发送 ! 或 ? 恢复连接。长任务也可以使用飞书。"
             }
             GuiLocale::EnUs => {
-                "WeChat's official link is unstable for long tasks; send ! or ? from the phone to reactivate it. Feishu is recommended for long tasks."
+                "If replies stop during a long task, send ! or ? from your phone to reconnect. You can also use Feishu for long tasks."
             }
         }
     }
@@ -1804,10 +1686,10 @@ impl GuiText {
         }
     }
 
-    pub(super) fn scan_or_token(self) -> &'static str {
+    pub(super) fn im_empty_next_step(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "请扫码或填写 Bot Token",
-            GuiLocale::EnUs => "Scan or enter a Bot Token",
+            GuiLocale::ZhCn => "还没有机器人，先选择上方的平台。",
+            GuiLocale::EnUs => "No bots yet. Choose a platform above to add one.",
         }
     }
 
@@ -2274,10 +2156,37 @@ impl GuiText {
         }
     }
 
-    pub(super) fn update_download_progress(self, downloaded: &str, total: &str) -> String {
+    pub(super) fn update_download_progress(
+        self,
+        downloaded: &str,
+        total: &str,
+        resumed: bool,
+    ) -> String {
+        match (self.locale, resumed) {
+            (GuiLocale::ZhCn, true) => format!("正在续传更新  {downloaded} / {total}"),
+            (GuiLocale::EnUs, true) => format!("Resuming update: {downloaded} / {total}"),
+            (GuiLocale::ZhCn, false) => format!("正在后台下载更新  {downloaded} / {total}"),
+            (GuiLocale::EnUs, false) => {
+                format!("Downloading update in background: {downloaded} / {total}")
+            }
+        }
+    }
+
+    pub(super) fn update_interrupted(self, saved: Option<&str>) -> String {
+        match (self.locale, saved) {
+            (GuiLocale::ZhCn, Some(size)) => format!("更新下载中断，已保留 {size}。"),
+            (GuiLocale::EnUs, Some(size)) => format!("Update interrupted. Saved {size} for retry."),
+            (GuiLocale::ZhCn, None) => "更新下载中断，请检查网络后重试。".into(),
+            (GuiLocale::EnUs, None) => {
+                "Update interrupted. Check your connection and retry.".into()
+            }
+        }
+    }
+
+    pub(super) fn update_retry(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => format!("正在后台下载更新  {downloaded} / {total}"),
-            GuiLocale::EnUs => format!("Downloading update in background: {downloaded} / {total}"),
+            GuiLocale::ZhCn => "重试",
+            GuiLocale::EnUs => "Retry",
         }
     }
 
@@ -3177,41 +3086,37 @@ impl GuiText {
         }
     }
 
-    pub(super) fn ai_gw_channel_editor_help(self) -> &'static str {
+    pub(super) fn ai_gw_protocol_help(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => {
-                "选择 OpenAI、Grok、DeepSeek Responses、MiniMax、智谱 Anthropic、Anthropic 或其它兼容厂商，并填写大模型厂商接入信息。"
-            }
-            GuiLocale::EnUs => {
-                "Choose OpenAI, Grok, DeepSeek Responses, MiniMax, Z.AI Anthropic, Anthropic, or another compatible provider and fill in the channel connection details."
-            }
+            GuiLocale::ZhCn => "API 协议由左侧服务商决定。请确认所填 Base URL 与该协议匹配。编辑已有厂商时不能切换协议。",
+            GuiLocale::EnUs => "The provider determines the API protocol. Use a matching base URL. Existing channels keep their protocol.",
         }
     }
 
     pub(super) fn ai_gw_channel_settings(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "大模型厂商配置",
-            GuiLocale::EnUs => "Channel Settings",
+            GuiLocale::ZhCn => "连接信息",
+            GuiLocale::EnUs => "Connection",
         }
     }
 
     pub(super) fn ai_gw_add_channel(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "新增大模型厂商",
+            GuiLocale::ZhCn => "新增厂商",
             GuiLocale::EnUs => "Add Channel",
         }
     }
 
     pub(super) fn ai_gw_edit_channel(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "修改大模型厂商",
+            GuiLocale::ZhCn => "修改",
             GuiLocale::EnUs => "Edit Channel",
         }
     }
 
     pub(super) fn ai_gw_delete_channel(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => "删除大模型厂商",
+            GuiLocale::ZhCn => "删除",
             GuiLocale::EnUs => "Delete Channel",
         }
     }
@@ -3220,6 +3125,13 @@ impl GuiText {
         match self.locale {
             GuiLocale::ZhCn => "保存大模型厂商",
             GuiLocale::EnUs => "Save Channel",
+        }
+    }
+
+    pub(super) fn ai_gw_delete_failed(self, err: &str) -> String {
+        match self.locale {
+            GuiLocale::ZhCn => format!("删除厂商失败：{err}"),
+            GuiLocale::EnUs => format!("Failed to delete channel: {err}"),
         }
     }
 
@@ -3307,12 +3219,8 @@ impl GuiText {
 
     pub(super) fn ai_gw_reserved_provider_name(self) -> &'static str {
         match self.locale {
-            GuiLocale::ZhCn => {
-                "workbuddy、workbuddy:、gmclaw 和 gmclaw: 是专用渠道保留名称或前缀，请在对应接入页创建模型条目。"
-            }
-            GuiLocale::EnUs => {
-                "workbuddy, workbuddy:, gmclaw and gmclaw: are reserved names or prefixes. Create model entries on the corresponding client tab."
-            }
+            GuiLocale::ZhCn => "此名称或前缀为客户端专用，请换一个名称。",
+            GuiLocale::EnUs => "This name or prefix is reserved for a client. Choose another name.",
         }
     }
 

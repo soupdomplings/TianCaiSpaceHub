@@ -1,5 +1,11 @@
 # 天工 Work 模型接入
 
+## V1.1.16 · 接入设置（A01）
+
+页头保留「增强启动」，使用已保存的外部模型。[程序与配置](../../src/gui/client_header.rs)提供下载天工 Work、查看配置文件。[对话与协助](../../src/gui/gmclaw.rs)按本机服务返回显示桌面对话同步状态；首次同步需先退出天工，再从 Hub 启动。点击同步行查看当前状态和 IM 用法；点击「本机协助」打开[独立设置](tiangong-local-assistance.md)。
+
+「维护」并列普通启动与会话历史管理。普通启动进入天工原有工作区。「更多」展开撤销条件，仅有备份时显示「撤销上次操作」，数据未就绪或操作中仍不可执行。未变更启动、模型、同步及备份逻辑，回退仅恢复原界面布局。离屏检查由本批集成记录汇总，实际启动、同步及撤销待用户验收。
+
 ## 2026-11-16：天工 Work 1.1.0 模型兼容
 
 本批只读核对 Windows 已安装 `tiangong-desktop 1.1.0` 的程序资源，未读取用户模型库或运行客户端。新版 `model_configs` 保留既有字段并新增可选展示字段 `display_name`。Hub 会话选模列表优先显示非空展示名，空值或旧表回退 `model_name`；提交值仍为原 `model_id`，会话恢复元数据中的 `model_name` 仍为上游模型身份。保存既有行继续保留用户展示名及未知列，新行使用原生列默认值；Hub 不迁移天工表结构。
@@ -111,7 +117,9 @@ IM 新建会话中的模型选择只读天工既有 `model_configs` 的 ID、名
 4. 选择“大模型接入渠道”和“模型”，接口类型只读显示。首次最大输出为 `8192`、温度为 `0.7`，思考强度默认自动，温度策略默认自动适配。具体参数范围由上游模型决定。
 5. 点击“保存模型”，保留天工原有默认状态。Hub 不提供“保存后设为默认”或“设为默认”，也不显示默认模型 ID、条目默认标记；新增条目不自动设置默认，更新原默认条目也不取消其原状态。实际使用哪个模型，由天工当前会话选择。
 6. 保存后可直接在天工 Work 中选择模型使用，并保持 Hub 运行。用户已确认上一轮模型保存后无需完全退出并重开天工；本轮移除强制重启提示，状态 `restartRequired` 固定为 `false`。
-7. 可删除所选管理条目及对应 Hub 渠道；删除当前默认条目后不擅自选择其他默认模型。“撤销上次操作”撤销最近一次保存或删除；旧 API 显式激活产生的备份仍可按原规则还原，GUI 没有激活入口。
+7. 将指针移到模型行，或用键盘聚焦行末的「×」。已保存的条目核对模型、来源和影响后移除，同时删除对应 Hub 专用渠道；新建行直接放弃草稿。移除默认条目不会自动指定其他默认模型。「撤销上次操作」可撤销最近一次保存或移除；旧 API 显式激活产生的备份仍可按原规则还原，GUI 没有激活入口。
+
+V1.1.12：[模型列表](../../src/gui/model_list.rs)的移除入口不再占用额外一行，[天工 Work 表单](../../src/gui/gmclaw.rs)底部保留「保存模型」主按钮。移除按点击行的 `entryId` 和列表版本校验，不依赖当前选中项。移除其他行时原选中模型、参数输入和新建草稿保留；移除当前行时尽量选中相邻条目。只接续本次操作对应的版本，保留外部变更保护。配置、数据库及撤销格式不变，回退界面无需迁移。隐藏窗口用例覆盖同名条目的目标识别、未完成的参数输入和放弃其他行草稿；执行结果见本批集成记录，实机待用户验收。
 
 新建条目 ID 为小写 UUID，数据库模型 ID 为 `tiancaispacehub-<entryId>`，对应渠道为 `gmclaw:<entryId>`。新条目地址形如 `http://127.0.0.1:3847/ai-gateway/gmclaw/<entryId>/v1`；监听端口随 Hub 配置生成。旧条目的 `entryId=legacy`、模型 ID `tiancaispacehub`、渠道 `gmclaw` 和地址 `/ai-gateway/gmclaw/v1` 保留。
 
@@ -213,7 +221,7 @@ HTTP `502/503` 及已有可恢复连接错误在每轮原样转发中共用最�
 - [模型连通概要与内存活动记录](../../src/client_overview.rs)、[概览显示](../../src/gui/client_overview.rs)：只记录本次 Hub 运行中的本地接入证据，不增加模型验证请求、不写用户模型配置。
 - [专用入口](../../src/ai_gateway.rs)、[请求分发](../../src/ai_gateway/handler.rs)、[路由隔离](../../src/ai_gateway/router.rs)
 - [参数策略](../../src/ai_gateway/gmclaw.rs)、[推理状态](../../src/ai_gateway/gmclaw_replay.rs)、[流式聚合](../../src/ai_gateway/gmclaw_stream.rs)、[重试](../../src/ai_gateway/providers/mod.rs)
-- [上下游请求日志](../../src/ai_gateway/request_log.rs)、[日志列表](../../src/gui/request_logs.rs)、[日志详情](../../src/gui/request_log_detail.rs)
+- [上下游请求日志](../../src/ai_gateway/request_log.rs)、[日志列表](../../src/gui/request_browser.rs)、[日志详情](../../src/gui/request_log_detail.rs)
 - [Hub 不可继承监听](../../src/main.rs)、[Windows 天工进程启动](../../src/gmclaw_runtime/windows_start.rs)、[Hub 后台退出](../../src/gui/daemon.rs)、[只读全部项目目录](../../src/gmclaw_desktop.rs)、[目录合并与校验](../../src/gmclaw_im/sessions.rs)、[独立临时回合](../../src/im/core/executor_turn.rs)
 - [桌面安装发现及展示队列](../../src/gmclaw_runtime.rs)、[本机通道与资源核验](../../src/gmclaw_runtime/display.rs)、[精确视图选择](../../src/gmclaw_runtime/display-target.js)、[局部消息与缓存刷新](../../src/gmclaw_runtime/display-sync.js)
 

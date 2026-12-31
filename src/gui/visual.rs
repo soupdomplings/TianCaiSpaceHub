@@ -43,6 +43,7 @@ pub(super) enum Icon {
     WindowClose,
     Calendar,
     Trash,
+    ChevronDown,
 }
 impl Icon {
     pub fn client(id: ClientId) -> Self {
@@ -89,6 +90,7 @@ impl Icon {
             Icon::WindowClose,
             Icon::Calendar,
             Icon::Trash,
+            Icon::ChevronDown,
         ];
         ALL.get(code as usize).copied().unwrap_or(Self::None)
     }
@@ -436,6 +438,7 @@ impl<'a> Canvas<'a> {
                 path(&[(5, 20), (12, 14), (19, 20)]);
             }
             Icon::Chevron => path(&[(9, 5), (16, 12), (9, 19)]),
+            Icon::ChevronDown => path(&[(5, 9), (12, 16), (19, 9)]),
             Icon::WindowMinimize => path(&[(3, 13), (21, 13)]),
             Icon::WindowMaximize => path(&[(4, 4), (20, 4), (20, 20), (4, 20), (4, 4)]),
             Icon::WindowRestore => {
@@ -918,13 +921,16 @@ pub(super) struct ClientDiagram<'a> {
     pub execution: &'a str,
     pub model: &'a str,
     pub channel: &'a str,
-    pub skill: &'a str,
-    pub mcp: &'a str,
     pub chat: &'a str,
-    pub states: [Option<bool>; 6],
+    pub opened_state: Option<bool>,
+    pub model_state: Option<bool>,
+    pub chat_state: Option<bool>,
     pub hub: Option<bool>,
     pub flowing: bool,
 }
+
+pub(super) const CLIENT_CONTENT_WIDTH: i32 = 1200;
+
 pub(super) fn draw_client(
     c: &Canvas<'_>,
     size: Size,
@@ -933,36 +939,42 @@ pub(super) fn draw_client(
 ) -> Vec<(Rect, usize)> {
     let t = theme::theme();
     c.clear(t.bg_app);
-    let w = size.width.min(1200);
+    let w = size.width.min(CLIENT_CONTENT_WIDTH);
     let ox = (size.width - w) / 2;
     let h = size.height.min(510);
-    c.text("状态概览", ox + 6, 20, 16, true, t.ink_primary);
+    let compact = v.id == ClientId::Codex;
+    if !compact {
+        c.text("状态概览", ox + 6, 20, 16, true, t.ink_primary);
+    }
     let xs = [ox + w * 17 / 100, ox + w / 2, ox + w * 83 / 100];
     let label_width = (w / 3 - 8).min(220);
     let half_label = label_width / 2;
-    let top = 140;
-    let bottom = (h - 105).max(320);
-    let sz = 60;
+    let top = if compact { 36 } else { 140 };
+    let bottom = if compact { h - 38 } else { (h - 105).max(320) };
+    let sz = if compact { 48 } else { 60 };
+    let title_y = top + if compact { 30 } else { 41 };
+    let status_y = top + if compact { 55 } else { 70 };
+    let extra_y = top + if compact { 75 } else { 101 };
     let active = if v.flowing { t.accent } else { t.border };
     c.curve(
-        Point::new(xs[0] + 30, top),
-        Point::new(xs[1] - 30, top),
+        Point::new(xs[0] + sz / 2, top),
+        Point::new(xs[1] - sz / 2, top),
         active,
         phase,
         v.flowing,
         true,
     );
     c.curve(
-        Point::new(xs[1] + 30, top),
-        Point::new(xs[2] - 30, top),
+        Point::new(xs[1] + sz / 2, top),
+        Point::new(xs[2] - sz / 2, top),
         active,
         phase,
         v.flowing,
         true,
     );
     c.curve(
-        Point::new(xs[1], top + 30),
-        Point::new(xs[1], bottom - 30),
+        Point::new(xs[1], if compact { status_y + 25 } else { top + 30 }),
+        Point::new(xs[1], bottom - if compact { 25 } else { 30 }),
         t.border,
         0.,
         false,
@@ -977,16 +989,31 @@ pub(super) fn draw_client(
                     state: Option<bool>,
                     idx: usize,
                     brand: bool| {
-        let r = Rect::new(x - sz / 2, y - sz / 2, sz, sz);
+        let chat = compact && idx == 5;
+        let sz = if chat { 38 } else { sz };
+        let cx = if chat { x - 48 } else { x };
+        let r = Rect::new(cx - sz / 2, y - sz / 2, sz, sz);
         c.rounded(
             r,
-            19,
+            if chat {
+                12
+            } else if compact {
+                16
+            } else {
+                19
+            },
             if brand { t.accent } else { t.bg_card },
             if brand { None } else { Some(t.border) },
         );
         c.icon(
             icon,
-            Rect::new(x - 15, y - 17, 30, 34),
+            if chat {
+                Rect::new(cx - 11, y - 11, 22, 22)
+            } else if compact {
+                Rect::new(cx - 14, y - 14, 28, 28)
+            } else {
+                Rect::new(cx - 15, y - 17, 30, 34)
+            },
             if brand { t.on_accent } else { t.accent },
         );
         let dot = match state {
@@ -994,27 +1021,55 @@ pub(super) fn draw_client(
             Some(false) => t.ink_muted,
             None => t.warn,
         };
-        c.dot(x + 27, y + 27, 5, t.bg_app);
-        c.dot(x + 27, y + 27, 3, dot);
+        let offset = sz / 2 - 3;
+        c.dot(cx + offset, y + offset, 5, t.bg_app);
+        c.dot(cx + offset, y + offset, 3, dot);
+        if chat {
+            c.label(
+                title,
+                Rect::new(x - 17, y - 23, 120, 23),
+                15,
+                true,
+                t.ink_primary,
+                false,
+            );
+            c.label(
+                status,
+                Rect::new(x - 17, y + 1, 120, 21),
+                13,
+                false,
+                t.ink_secondary,
+                false,
+            );
+            hits.push((c.physical(Rect::new(cx - 21, y - 24, 173, 48)), idx));
+            return;
+        }
+        let title_top = if compact { title_y } else { y + 41 };
+        let status_top = if compact { status_y } else { y + 70 };
         c.label(
             title,
-            Rect::new(x - half_label, y + 41, label_width, 24),
-            13,
+            Rect::new(x - half_label, title_top, label_width, 24),
+            if compact { 16 } else { 13 },
             true,
             t.ink_primary,
             true,
         );
         c.label(
             status,
-            Rect::new(x - half_label, y + 70, label_width, 20),
-            11,
+            Rect::new(x - half_label, status_top, label_width, 20),
+            if compact { 14 } else { 11 },
             false,
             t.ink_secondary,
             true,
         );
         if idx != usize::MAX {
             hits.push((
-                c.physical(Rect::new(x - half_label, y - 35, label_width, 130)),
+                c.physical(Rect::new(
+                    x - half_label,
+                    y - sz / 2 - 5,
+                    label_width,
+                    if compact { 104 } else { 130 },
+                )),
                 idx,
             ));
         }
@@ -1023,9 +1078,13 @@ pub(super) fn draw_client(
         xs[0],
         top,
         Icon::client(v.id),
-        client_short(v.id),
+        if compact {
+            "ChatGPT"
+        } else {
+            client_short(v.id)
+        },
         v.opened,
-        v.states[0],
+        v.opened_state,
         0,
         false,
     );
@@ -1049,7 +1108,7 @@ pub(super) fn draw_client(
         Icon::Model,
         "模型",
         v.model,
-        v.states[1],
+        v.model_state,
         1,
         false,
     );
@@ -1059,17 +1118,18 @@ pub(super) fn draw_client(
         Icon::Chat,
         "聊天与执行",
         v.chat,
-        v.states[5],
+        v.chat_state,
         5,
         false,
     );
-    let channel = Rect::new(xs[2] - half_label, top + 101, label_width, 26);
-    c.label(v.channel, channel, 10, false, t.accent, true);
+    let channel = Rect::new(xs[2] - half_label, extra_y, label_width, 26);
+    let caption = if compact { 13 } else { 10 };
+    c.label(v.channel, channel, caption, false, t.accent, true);
     hits.push((c.physical(channel), 2));
     c.label(
         v.execution,
-        Rect::new(xs[0] - half_label, top + 101, label_width, 26),
-        10,
+        Rect::new(xs[0] - half_label, extra_y, label_width, 26),
+        caption,
         false,
         t.ink_secondary,
         true,

@@ -2,11 +2,12 @@
 use super::Session;
 use serde_json::Value;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Key {
     account: Option<(i64, String)>,
     path: String,
@@ -32,11 +33,32 @@ pub(super) struct ReadCache {
     epoch: u64,
     entries: VecDeque<Entry>,
     bytes: usize,
+    in_flight: HashMap<Key, Weak<tokio::sync::Mutex<()>>>,
 }
 impl ReadCache {
+    // Only identical, cacheable reads share a queue. Completed requests
+    // leave no response here; the normal TTL and size limits still apply.
+    pub fn lane(&mut self, key: &Key) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        if lifetime(key).is_zero() {
+            return None;
+        }
+        if let Some(lane) = self.in_flight.get(key).and_then(Weak::upgrade) {
+            return Some(lane);
+        }
+        self.in_flight.retain(|_, lane| lane.strong_count() > 0);
+        let lane = Arc::new(tokio::sync::Mutex::new(()));
+        self.in_flight.insert(key.clone(), Arc::downgrade(&lane));
+        Some(lane)
+    }
+    pub fn forget(&mut self, key: &Key) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.entries.retain(|e| e.key != *key);
+        self.bytes = self.entries.iter().map(|e| e.bytes).sum();
+        self.in_flight.remove(key);
+    }
     pub fn read(&mut self, key: &Key, now: Instant) -> (u64, Option<Value>) {
         self.entries
-            .retain(|entry| now.saturating_duration_since(entry.at) < lifetime(&entry.key.path));
+            .retain(|entry| now.saturating_duration_since(entry.at) < lifetime(&entry.key));
         self.bytes = self.entries.iter().map(|e| e.bytes).sum();
         (
             self.epoch,
@@ -50,7 +72,7 @@ impl ReadCache {
         if epoch != self.epoch {
             return;
         }
-        if lifetime(&key.path).is_zero() {
+        if lifetime(&key).is_zero() {
             return;
         }
         let bytes = serde_json::to_vec(value)
@@ -79,23 +101,51 @@ impl ReadCache {
     pub fn clear(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.entries.clear();
+        self.in_flight.clear();
         self.bytes = 0;
     }
 }
-fn lifetime(path: &str) -> Duration {
-    Duration::from_secs(match path {
+fn lifetime(key: &Key) -> Duration {
+    Duration::from_secs(match key.path.as_str() {
         "/settings/public" => 300,
         "/auth/me" | "/user/organization" => 30,
         "/keys"
+        | "/keys#list"
         | "/usage"
         | "/usage/dashboard/stats"
         | "/usage/dashboard/trend"
         | "/user/profile"
         | "/channels/available"
         | "/organization-admin/business-units" => 15,
+        _ if organization_list(key) => 15,
         // Order verification, balances used for writes and all detail/action reads stay live.
         _ => 0,
     })
+}
+
+pub(super) fn organization_list(key: &Key) -> bool {
+    // Pickers used just before a mutation request unpaged candidates at the
+    // same paths. Only the paginated workbench should reuse recent results.
+    key.query
+        .iter()
+        .any(|(name, value)| name == "page" && super::positive(value))
+        && key
+            .path
+            .strip_prefix("/organization-admin/business-units/")
+            .and_then(|tail| tail.split_once('/'))
+            .is_some_and(|(id, section)| {
+                super::positive(id)
+                    && matches!(
+                        section,
+                        "memberships"
+                            | "departments"
+                            | "department-admins"
+                            | "member-limit-details"
+                            | "usage/summary"
+                            | "usage/members"
+                            | "usage/details"
+                    )
+            })
 }
 
 #[cfg(test)]

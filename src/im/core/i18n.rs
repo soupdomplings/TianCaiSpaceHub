@@ -790,6 +790,13 @@ impl ImText {
         self.choose("选择会话", "Select Session")
     }
 
+    pub(crate) fn session_binding_limit(self) -> &'static str {
+        self.choose(
+            "同一会话只能由一个机器人管理。",
+            "Each session can be managed by only one bot.",
+        )
+    }
+
     pub(crate) fn thread_list_body_telegram(self, provider: Option<&str>) -> String {
         let mut body = self
             .choose(
@@ -797,6 +804,8 @@ impl ImText {
                 "Choose a session to attach future events.",
             )
             .to_string();
+        body.push(' ');
+        body.push_str(self.session_binding_limit());
         if let Some(provider) = provider {
             body.push_str(&match self.locale {
                 ImLocale::ZhCn => format!("\n已按当前 Codex App provider `{provider}` 过滤。"),
@@ -815,6 +824,8 @@ impl ImText {
                 "Choose a session on the current executor to attach future messages.",
             )
             .to_string();
+        body.push(' ');
+        body.push_str(self.session_binding_limit());
         if let Some(provider) = provider {
             body.push_str(&match self.locale {
                 ImLocale::ZhCn => {

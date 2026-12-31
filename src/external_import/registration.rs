@@ -41,6 +41,116 @@ pub fn command_for(executable: &std::path::Path) -> Result<String, String> {
     Ok(format!("\"{path}\" import-url \"%1\""))
 }
 
+/// The MSI owns the machine registration. Only an exact, user-owned entry
+/// can be removed from Settings; a registered scheme is not a browser test.
+#[cfg(all(windows, feature = "gui"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Association {
+    User,
+    Installer,
+    OtherHub,
+    Absent,
+    Unknown,
+}
+
+#[cfg(all(windows, feature = "gui"))]
+fn association_in(
+    user: &winreg::RegKey,
+    machine: &winreg::RegKey,
+    command: &str,
+) -> std::io::Result<Association> {
+    use std::io::ErrorKind::NotFound;
+    let choice =
+        r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\tiancaispacehub\UserChoice";
+    match user.open_subkey(choice) {
+        Ok(key) => {
+            let prog_id: String = key.get_value("ProgId")?;
+            if !prog_id.eq_ignore_ascii_case("tiancaispacehub") {
+                return Ok(Association::Unknown);
+            }
+        }
+        Err(e) if e.kind() == NotFound => {}
+        Err(e) => return Err(e),
+    }
+    for (root, source) in [(user, Association::User), (machine, Association::Installer)] {
+        let key = match root.open_subkey(r"Software\Classes\tiancaispacehub") {
+            Ok(key) => key,
+            Err(e) if e.kind() == NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let _: String = key.get_value("URL Protocol")?;
+        let owner: String = key.get_value("TianCaiSpaceHubOwner")?;
+        let actual: String = key.open_subkey(r"shell\open\command")?.get_value("")?;
+        return Ok(if owner.is_empty() || owner != actual {
+            Association::Unknown
+        } else if owner == command {
+            source
+        } else {
+            Association::OtherHub
+        });
+    }
+    Ok(Association::Absent)
+}
+
+#[cfg(all(windows, feature = "gui"))]
+pub(crate) fn association() -> Association {
+    use winreg::{
+        RegKey,
+        enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+    };
+    let Some(command) = std::env::current_exe()
+        .ok()
+        .and_then(|path| command_for(&path).ok())
+    else {
+        return Association::Unknown;
+    };
+    association_in(
+        &RegKey::predef(HKEY_CURRENT_USER),
+        &RegKey::predef(HKEY_LOCAL_MACHINE),
+        &command,
+    )
+    .unwrap_or(Association::Unknown)
+}
+
+#[cfg(all(test, windows, feature = "gui"))]
+#[test]
+fn web_import_distinguishes_user_registration_from_installer_and_conflicts() {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let parent = RegKey::predef(HKEY_CURRENT_USER);
+    let path = format!(r"Software\TianCaiSpaceHubTests\{}", uuid::Uuid::new_v4());
+    let (tmp, _) = parent.create_subkey(&path).unwrap();
+    let user = tmp.create_subkey("user").unwrap().0;
+    let machine = tmp.create_subkey("machine").unwrap().0;
+    let command = command_for(std::path::Path::new(
+        r"C:\Program Files\Hub\TianCaiSpaceHub.exe",
+    ))
+    .unwrap();
+    let register_in = |root: &RegKey, owner: &str, actual: &str| {
+        let key = root
+            .create_subkey(r"Software\Classes\tiancaispacehub")
+            .unwrap()
+            .0;
+        key.set_value("URL Protocol", &"").unwrap();
+        key.set_value("TianCaiSpaceHubOwner", &owner).unwrap();
+        key.create_subkey(r"shell\open\command")
+            .unwrap()
+            .0
+            .set_value("", &actual)
+            .unwrap();
+    };
+    let read = || association_in(&user, &machine, &command).unwrap();
+    assert_eq!(read(), Association::Absent);
+    register_in(&machine, &command, &command);
+    assert_eq!(read(), Association::Installer);
+    register_in(&user, "old", "old");
+    assert_eq!(read(), Association::OtherHub);
+    register_in(&user, &command, "changed");
+    assert_eq!(read(), Association::Unknown);
+    register_in(&user, &command, &command);
+    assert_eq!(read(), Association::User);
+    parent.delete_subkey_all(&path).unwrap();
+}
+
 pub fn register() -> Result<(), String> {
     #[cfg(windows)]
     {
