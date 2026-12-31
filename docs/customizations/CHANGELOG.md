@@ -2,7 +2,7 @@
 
 ## V1.2.0 · 预测消息、增强启动与桌面操作
 
-- 统一产品版本、更新摘要和发布说明，整合 V1.1.6 至 V1.1.22 的实现。各批次验证及旧包仍按原版本记录。[版本与交付](../releases/v1.2.0.md)
+- [V1.2.0 正式版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.2.0) 已发布，整合 V1.1.6 至 V1.1.22 的实现。Windows、macOS 和麒麟 / 统信试用包均由同一提交构建，三个 Actions 工作流通过。各批次验证及旧包仍按原版本记录。[发布与校验记录](../releases/v1.2.0.md#正式发布)
 - [预测消息](codex-predictions.md)默认关闭，受管模型生成，客户端负责查询、展示和恢复。用户已确认本机切回会话仍可看到建议。升级后完全退出客户端再增强启动。
 - [增强启动](codex-startup-repair.md#增强启动)和[历史会话](codex-history-recovery.md)支持复检；整理接入、模型及工具界面；改进[小分队](tiancai-squad-account.md)切页、[Hub 更新](desktop-and-packaging.md#hub-正式版更新)及[客户端安装包下载](client-management.md#下载中断后重试)。
 

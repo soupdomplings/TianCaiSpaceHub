@@ -1,6 +1,6 @@
 # TianCaiSpaceHub 文档总入口
 
-[V1.2.0 · 版本与交付记录](releases/v1.2.0.md) · [预测消息](customizations/codex-predictions.md) · [增强启动](customizations/codex-startup-repair.md#增强启动) · [交付与更新](customizations/desktop-and-packaging.md)
+[V1.2.0 正式版下载](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.2.0) · [发布与校验记录](releases/v1.2.0.md#正式发布) · [预测消息](customizations/codex-predictions.md) · [增强启动](customizations/codex-startup-repair.md#增强启动) · [交付与更新](customizations/desktop-and-packaging.md)
 
 [V1.1.22 · 切回会话恢复原预测](customizations/codex-predictions.md#切回会话) · [原生查询与 Hub 生成的分工](customizations/codex-predictions.md#哪些逻辑由客户端提供) · [Windows 测试交付](releases/v1.1.22.md)
 
