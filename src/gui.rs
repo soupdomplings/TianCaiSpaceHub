@@ -162,6 +162,8 @@ mod mcp_editor;
 #[cfg(windows)]
 mod xshellb;
 mod model_fields;
+mod model_discovery;
+use model_discovery::fetch_remote_models;
 mod model_list;
 mod motion;
 #[cfg(all(test, windows))]
@@ -3940,8 +3942,7 @@ fn normalize_provider_models_url(mut provider: ProviderConfig) -> ProviderConfig
 }
 
 fn is_default_models_url_for_base(base_url: &str, models_url: &str) -> bool {
-    let normalized = models_url.trim().trim_end_matches('/');
-    normalized == provider_endpoint(base_url, "/models")
+    models_url == provider_endpoint(base_url, "/models")
 }
 
 fn known_models_urls_for_provider(provider: &ProviderConfig) -> Vec<String> {
@@ -3995,7 +3996,14 @@ fn normalize_optional_url(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .filter(|value| is_http_url(value))
-        .map(|value| value.trim_end_matches('/').to_string())
+        .map(|value| {
+            // A trailing slash can be part of a signed query, not the path.
+            if value.contains(['?', '#']) {
+                value.to_string()
+            } else {
+                value.trim_end_matches('/').to_string()
+            }
+        })
 }
 
 fn is_http_url(value: &str) -> bool {
@@ -4263,7 +4271,7 @@ fn model_mapping_rows_from_config(
     aliases: &BTreeMap<String, String>,
     text_only: &BTreeSet<String>,
 ) -> Vec<ModelMappingRow> {
-    let aliases = with_inferred_model_aliases(upstream_models, aliases);
+    let aliases = build_model_aliases_for_save(upstream_models, aliases.clone());
     let mut rows: Vec<ModelMappingRow> = upstream_models
         .iter()
         .map(|upstream_model| ModelMappingRow {
@@ -4347,44 +4355,41 @@ fn build_model_aliases_for_save(
     models: &[String],
     mut explicit_aliases: BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
-    for (codex_model, upstream_model) in inferred_model_aliases(models) {
-        explicit_aliases
-            .entry(codex_model)
-            .or_insert(upstream_model);
+    for (alias, upstream) in inferred_model_aliases(models) {
+        if !explicit_aliases
+            .keys()
+            .any(|id| id.eq_ignore_ascii_case(&alias))
+        {
+            explicit_aliases.insert(alias, upstream);
+        }
     }
     explicit_aliases
 }
 
-fn with_inferred_model_aliases(
-    models: &[String],
-    aliases: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
-    let mut merged = aliases.clone();
-    for (codex_model, upstream_model) in inferred_model_aliases(models) {
-        merged.entry(codex_model).or_insert(upstream_model);
-    }
-    merged
-}
-
 fn inferred_model_aliases(models: &[String]) -> BTreeMap<String, String> {
-    let mut aliases = BTreeMap::new();
+    use crate::ai_gateway::catalog::claude_alias;
+
+    // Two vendor namespaces can expose the same version. Do not guess which
+    // one should own a short name, and never shadow a real channel model.
+    let mut targets = BTreeMap::new();
     for model in models {
-        let Some(canonical) = inferred_model_alias_key(model) else {
-            continue;
-        };
-        if models.iter().all(|item| item != &canonical) {
-            aliases.insert(canonical, model.clone());
+        if let Some(alias) = claude_alias(model) {
+            targets
+                .entry(alias)
+                .and_modify(|target| *target = None)
+                .or_insert(Some(model));
         }
     }
-    aliases
-}
-
-fn inferred_model_alias_key(model: &str) -> Option<String> {
-    match model.trim().to_ascii_lowercase().as_str() {
-        "claude-opus-4-8" => Some("opus-4.8".to_string()),
-        "claude-sonnet-4-6" => Some("sonnet-4.6".to_string()),
-        _ => None,
-    }
+    targets
+        .into_iter()
+        .filter_map(|(alias, model)| {
+            let model = model?;
+            if models.iter().any(|id| id.eq_ignore_ascii_case(alias)) {
+                return None;
+            }
+            Some((alias.to_owned(), model.clone()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -4550,6 +4555,34 @@ mod model_mapping_tests {
         assert_eq!(
             aliases.get("sonnet-4.6").map(String::as_str),
             Some("claude-sonnet-4-6")
+        );
+    }
+
+    #[test]
+    fn claude_aliases_keep_real_models_and_manual_or_ambiguous_routes() {
+        let models = vec![
+            "vendor/Claude-Opus-5-5".into(),
+            "claude-sonnet-5".into(),
+            "claude-opus-4-8".into(),
+            "claude-sonnet-4-6".into(),
+        ];
+        let aliases = inferred_model_aliases(&models);
+        assert_eq!(aliases["opus-5.5"], "vendor/Claude-Opus-5-5");
+        assert_eq!(aliases["sonnet-5"], "claude-sonnet-5");
+        assert_eq!(aliases.len(), 4);
+        let manual = BTreeMap::from([("Opus-5.5".into(), "other".into())]);
+        let saved = build_model_aliases_for_save(&models, manual);
+        assert_eq!(saved["Opus-5.5"], "other");
+        assert!(!saved.contains_key("opus-5.5"));
+        assert!(
+            inferred_model_aliases(&[
+                "claude-opus-5-5".into(),
+                "Opus-5.5".into(),
+                "a/claude-sonnet-5".into(),
+                "b/claude-sonnet-5".into(),
+                "claude-sonnet-4-6-preview".into(),
+            ])
+            .is_empty()
         );
     }
 
@@ -4969,185 +5002,9 @@ mod model_mapping_tests {
     }
 }
 
-fn fetch_remote_models(
-    config: Option<&AppConfig>,
-    base_url: &str,
-    models_url: Option<&str>,
-    fallback_models_urls: &[String],
-    api_key: &str,
-    timeout_secs: u64,
-) -> Result<(Vec<String>, String), String> {
-    let timeout = Duration::from_secs(timeout_secs.max(1));
-    let builder = reqwest::blocking::Client::builder()
-        .timeout(timeout)
-        .connect_timeout(Duration::from_secs(5));
-    let client = match config {
-        Some(config) => crate::outbound_http::apply_blocking_proxy(
-            builder,
-            &config.outbound_proxy,
-            config.local_listen_port(),
-        )
-        .map_err(|err| err.to_string())?,
-        None => apply_outbound_blocking_proxy(builder)?,
-    }
-    .build()
-    .map_err(|err| err.to_string())?;
-    let mut errors = Vec::new();
-    for candidate in model_list_candidates(base_url, models_url, fallback_models_urls) {
-        let mut request = client.get(&candidate.url);
-        if !api_key.trim().is_empty() {
-            request = request.header("authorization", format!("Bearer {}", api_key.trim()));
-        }
-
-        let response = match request.send() {
-            Ok(response) => response,
-            Err(err) => {
-                errors.push(format!("{}: {}", candidate.url, err));
-                continue;
-            }
-        };
-        let status = response.status();
-        let redirected = response.url().as_str() != candidate.url;
-        let body = match response.text() {
-            Ok(body) => body,
-            Err(err) => {
-                errors.push(format!("{}: {}", candidate.url, err));
-                continue;
-            }
-        };
-        if !status.is_success() {
-            errors.push(format!(
-                "{}: HTTP {status}: {}",
-                candidate.url,
-                response_preview(&body)
-            ));
-            continue;
-        }
-
-        match serde_json::from_str::<serde_json::Value>(&body) {
-            Ok(json) => {
-                let models = extract_model_ids(&json);
-                if models.is_empty() {
-                    errors.push(format!("{}: response contains no models", candidate.url));
-                    continue;
-                }
-                let normalized = if redirected
-                    && provider_base_url_with_v1(base_url).as_deref()
-                        == Some(candidate.normalized_base_url.as_str())
-                {
-                    provider_display_base_url(base_url)
-                } else {
-                    candidate.normalized_base_url
-                };
-                return Ok((models, normalized));
-            }
-            Err(err) => errors.push(format!(
-                "{}: response is not JSON ({err}): {}",
-                candidate.url,
-                response_preview(&body)
-            )),
-        }
-    }
-    Err(errors
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| "Invalid model-list URL".to_string()))
-}
-
 struct ModelListCandidate {
     url: String,
     normalized_base_url: String,
-}
-
-#[cfg(test)]
-mod model_url_repair_tests {
-    use super::*;
-    use std::io::{Read, Write};
-
-    fn catalog_server(statuses: Vec<u16>) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let thread = std::thread::spawn(move || {
-            let mut paths = Vec::new();
-            for status in statuses {
-                let (mut connection, _) = listener.accept().unwrap();
-                connection
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
-                let mut request = Vec::new();
-                let mut bytes = [0; 1024];
-                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                    let read = connection.read(&mut bytes).unwrap();
-                    if read == 0 {
-                        break;
-                    }
-                    request.extend_from_slice(&bytes[..read]);
-                }
-                paths.push(
-                    String::from_utf8_lossy(&request)
-                        .lines()
-                        .next()
-                        .unwrap()
-                        .to_string(),
-                );
-                let body = if status == 200 {
-                    r#"{"data":[{"id":"test-model"}]}"#
-                } else {
-                    "original-catalog-error"
-                };
-                write!(connection, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            }
-            paths
-        });
-        (url, thread)
-    }
-
-    #[test]
-    fn discovery_uses_original_then_v1_and_returns_only_verified_base() {
-        let (url, server) = catalog_server(vec![404, 200]);
-        let (models, corrected) = fetch_remote_models(None, &url, None, &[], "synthetic-key", 3).unwrap();
-        assert_eq!(models, ["test-model"]);
-        assert_eq!(corrected, format!("{url}/v1"));
-        assert_eq!(
-            server.join().unwrap(),
-            ["GET /models HTTP/1.1", "GET /v1/models HTTP/1.1"]
-        );
-        let (url, server) = catalog_server(vec![200]);
-        let (_, retained) = fetch_remote_models(None, &url, None, &[], "synthetic-key", 3).unwrap();
-        assert_eq!(retained, url);
-        assert_eq!(server.join().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn discovery_failure_keeps_the_original_error() {
-        let (url, server) = catalog_server(vec![404, 401]);
-        let error = fetch_remote_models(None, &url, None, &[], "synthetic-key", 3).unwrap_err();
-        assert!(error.starts_with(&format!("{url}/models: HTTP 404")));
-        assert!(!error.contains("HTTP 401"));
-        assert_eq!(server.join().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn explicit_catalog_success_does_not_guess_the_conversation_base() {
-        let provider = normalize_provider_models_url(ProviderConfig {
-            base_url: "https://example.invalid/proxy".into(),
-            models_url: Some("https://example.invalid/proxy/v1/models".into()),
-            ..Default::default()
-        });
-        assert!(provider.models_url.is_some());
-        let candidates = model_list_candidates(
-            "https://example.invalid/proxy",
-            Some("https://catalog.invalid/v1/models"),
-            &[],
-        );
-        assert_eq!(
-            candidates[0].normalized_base_url,
-            "https://example.invalid/proxy"
-        );
-        let candidates = model_list_candidates("https://example.invalid/v2", None, &[]);
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].url, "https://example.invalid/v2/models");
-    }
 }
 
 fn model_list_candidates(
@@ -5207,22 +5064,24 @@ fn push_configured_model_list_candidates(
     models_url: &str,
     normalized_base_url: String,
 ) {
-    let configured = models_url.trim().trim_end_matches('/');
-    if !is_http_url(configured) {
+    let Some(configured) = normalize_optional_url(Some(models_url)) else {
+        return;
+    };
+    let mut url = Url::parse(&configured).expect("validated HTTP model list URL");
+    let path = url.path().trim_end_matches('/');
+
+    if path
+        .rsplit('/')
+        .next()
+        .is_some_and(|s| s.eq_ignore_ascii_case("models"))
+    {
+        push_model_list_candidate(candidates, configured, normalized_base_url);
         return;
     }
 
-    if configured.to_ascii_lowercase().ends_with("/models") {
-        push_model_list_candidate(candidates, configured.to_string(), normalized_base_url);
-        return;
-    }
-
-    push_model_list_candidate(
-        candidates,
-        format!("{configured}/models"),
-        normalized_base_url.clone(),
-    );
-    if let Some(corrected) = provider_base_url_with_v1(configured) {
+    url.set_path(&format!("{path}/models"));
+    push_model_list_candidate(candidates, url.to_string(), normalized_base_url.clone());
+    if let Some(corrected) = provider_base_url_with_v1(&configured) {
         push_model_list_candidate(
             candidates,
             provider_endpoint(&corrected, "/models"),
@@ -5246,11 +5105,6 @@ fn push_model_list_candidate(
         url,
         normalized_base_url,
     });
-}
-
-fn response_preview(body: &str) -> String {
-    let preview: String = body.chars().take(240).collect();
-    preview.replace(['\r', '\n', '\t'], " ")
 }
 
 fn extract_model_ids(value: &serde_json::Value) -> Vec<String> {

@@ -52,6 +52,10 @@ WebStorm Air/ACP 使用用户在设置中显式安装的 OpenCode `1.2.21` 官�
 
 Rust 依赖及 vendor wxDragon/wxWidgets 继续遵循各自随源码提供的许可。上游来源、参考研究和本地二开不混记为原创。
 
+## OpenAI Codex 模型协议数据
+
+`src/ai_gateway/catalog/gpt-6.2-sol.json`、`gpt-6.2-astra.json` 和 `gpt-6.3-astra.json` 取自 [openai/codex 的 models.json](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/models-manager/models.json)（Apache-2.0）。TianCaiSpaceHub 去掉了名称、展示、排序、升级和套餐等目录字段，运行时按用户选择及渠道能力生成目录。该快照的 LICENSE、NOTICE 与下节所列仓库内副本相同。
+
 ## 可选天才搭档 Server / OpenAI Codex
 
 天工本机协助与天才搭档在用户启用并亲自确认准备后，共用一份 Hub 自管运行包；不随 MSI 预装、不静默下载。已有兼容 CLI 仅作为本机复制来源，未修改系统原安装；无可用来源时从 [openai/codex 官方 Releases](https://github.com/openai/codex/releases) 获取对应平台的完整 `codex-package-<target>.tar.gz`。上游代码采用 Apache-2.0，产品名及商标归其权利人，本地品牌副本不代表官方产品。

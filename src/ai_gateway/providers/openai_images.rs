@@ -16,6 +16,8 @@ use crate::ai_gateway::{chatgpt_auth, config::ProviderConfig};
 
 use super::{apply_total_request_timeout, ensure_success_response};
 
+pub(crate) mod routing;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageEndpoint {
     Generations,
@@ -98,21 +100,28 @@ struct ImageResponseData<'a> {
     url: Option<Cow<'a, str>>,
 }
 
-/// Preference of the managed local Codex provider. The marker identifies a
-/// client configuration; it never grants access or gets sent upstream.
+/// The marker identifies a client configuration; it never grants access or gets sent upstream.
+pub(crate) fn is_managed(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-openai-actor-authorization")
+        .is_some_and(|marker| marker.as_bytes() == b"codexhub-local")
+}
+
 pub fn codex_default_model<'a>(
     configured: Option<&'a str>,
     headers: &HeaderMap,
 ) -> Option<&'a str> {
-    let marker = headers.get("x-openai-actor-authorization")?;
-    if marker.as_bytes() != b"codexhub-local" {
+    if !is_managed(headers) {
         return None;
     }
     configured.map(str::trim).filter(|value| !value.is_empty())
 }
 
 fn uses_client_default(requested: Option<&str>) -> bool {
-    matches!(requested, None | Some("gpt-image-2" | "image2"))
+    matches!(
+        requested,
+        None | Some(routing::LEGACY | routing::SHORT_LEGACY)
+    )
 }
 
 /// Hosted image tools run on the conversation's upstream. Do not change the
@@ -511,7 +520,8 @@ mod tests {
         uri: Uri,
         headers: HeaderMap,
         Json(body): Json<Value>,
-    ) -> Json<Value> {
+    ) -> (axum::http::StatusCode, Json<Value>) {
+        let reject = body["model"] == "unavailable-art";
         sender
             .send(CapturedRequest {
                 path: uri.path().to_string(),
@@ -519,15 +529,24 @@ mod tests {
                 body,
             })
             .expect("capture receiver should stay open");
-        Json(json!({
-            "created": 1,
-            "data": [{"b64_json": "aW1hZ2U="}],
-            "usage": {
-                "input_tokens": 7,
-                "output_tokens": 11,
-                "total_tokens": 18
-            }
-        }))
+        if reject {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(json!({"error":{"code":"model_not_found","message":"Unknown model"}})),
+            );
+        }
+        (
+            axum::http::StatusCode::OK,
+            Json(json!({
+                "created": 1,
+                "data": [{"b64_json": "aW1hZ2U="}],
+                "usage": {
+                    "input_tokens": 7,
+                    "output_tokens": 11,
+                    "total_tokens": 18
+                }
+            })),
+        )
     }
 
     async fn mock_image_server() -> (
@@ -560,6 +579,99 @@ mod tests {
             models: vec!["gpt-image-2".to_string()],
             ..ProviderConfig::default()
         }
+    }
+
+    #[tokio::test]
+    async fn image_guidance_stays_local_until_selected_and_preserves_upstream_failures() {
+        use super::routing::{LEGACY, SUNBURST};
+        use crate::{ai_gateway::config::AiGatewayConfig, app_state::AppState, config::AppConfig};
+        use axum::{
+            body::{Body, to_bytes},
+            http::Request,
+        };
+        use tower::ServiceExt;
+
+        let (base_url, mut seen, server) = mock_image_server().await;
+        let temp = tempfile::tempdir().unwrap();
+        let config = AppConfig {
+            state_path: temp.path().join("state.json"),
+            ai_gateway: AiGatewayConfig {
+                enabled: true,
+                providers: vec![ProviderConfig {
+                    models: vec![SUNBURST.into(), "unavailable-art".into()],
+                    ..provider(base_url)
+                }],
+                request_logging_enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let state = AppState::new(temp.path().join("hub.toml"), config, None, None);
+        let app = crate::ai_gateway::router().with_state(state.clone());
+        let send = |model: &str, managed: bool| {
+            let mut req =
+                Request::post("/v1/images/edits").header("content-type", "application/json");
+            if managed {
+                req = req.header("x-openai-actor-authorization", "codexhub-local");
+            }
+            let body = json!({"model": model, "prompt":"edit", "images":[{"image_url":"data:image/png;base64,YWJj"}]});
+            app.clone()
+                .oneshot(req.body(Body::from(body.to_string())).unwrap())
+        };
+        let latest_error = || {
+            state.ai_gateway_request_logs.list_recent(1).unwrap()[0]
+                .error_message
+                .clone()
+                .unwrap()
+        };
+        for managed in [false, true] {
+            let response = send(LEGACY, managed).await.unwrap();
+            assert_eq!(response.status(), 422);
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            let error = &body["error"];
+            assert_eq!(error["code"], "invalid_model");
+            assert_eq!(error["message"], latest_error());
+            assert_eq!(latest_error().contains(SUNBURST), managed);
+            assert!(seen.try_recv().is_err());
+        }
+        {
+            let mut cfg = state.config.lock().await;
+            assert!(cfg.ai_gateway.codex_image_model.is_none());
+            cfg.ai_gateway.codex_image_model = Some(SUNBURST.into());
+            cfg.ai_gateway.providers[0]
+                .model_aliases
+                .insert(LEGACY.into(), "unavailable-art".into());
+        }
+        assert_eq!(send(LEGACY, true).await.unwrap().status(), 200);
+        assert_eq!(seen.recv().await.unwrap().body["model"], SUNBURST);
+        for (model, managed) in [("unavailable-art", true), (LEGACY, false), (LEGACY, true)] {
+            if model == LEGACY && managed {
+                state.config.lock().await.ai_gateway.codex_image_model = None;
+            }
+            let response = send(model, managed).await.unwrap();
+            assert_eq!(response.status(), 404);
+            assert_eq!(seen.recv().await.unwrap().body["model"], "unavailable-art");
+            assert!(seen.try_recv().is_err());
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            let error = &body["error"];
+            assert_eq!(error["code"], "model_not_found");
+            assert_eq!(error["upstream_code"], "model_not_found");
+            assert_eq!(error["provider"], "image-provider");
+            assert_eq!(error["upstream_status"], 404);
+            let logged = latest_error();
+            assert_eq!(error["message"], logged);
+            assert!(logged.contains("Unknown model") && !logged.contains(SUNBURST));
+            assert_eq!(logged.contains("别名"), managed);
+        }
+        state.config.lock().await.ai_gateway.providers[0].enabled = false;
+        assert_eq!(send(LEGACY, true).await.unwrap().status(), 422);
+        assert!(latest_error().contains("已停用") && !latest_error().contains(SUNBURST));
+        assert!(seen.try_recv().is_err());
+        server.abort();
     }
 
     #[tokio::test]

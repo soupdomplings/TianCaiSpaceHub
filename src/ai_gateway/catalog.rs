@@ -8,6 +8,18 @@ use crate::codex_app_config::{ContextSettings, catalog_settings};
 
 mod capabilities;
 
+/// Use the same names for suggested aliases and for native upstream IDs.
+/// Never infer a version from a partial match (e.g. "-preview").
+pub(crate) fn claude_alias(id: &str) -> Option<&'static str> {
+    match id.trim().rsplit('/').next()?.to_ascii_lowercase().as_str() {
+        "claude-opus-4-8" => Some("opus-4.8"),
+        "claude-sonnet-4-6" => Some("sonnet-4.6"),
+        "claude-opus-5-5" => Some("opus-5.5"),
+        "claude-sonnet-5" => Some("sonnet-5"),
+        _ => None,
+    }
+}
+
 /// Minimum Codex model protocol understood by this gateway, not a model ID.
 pub(crate) fn codex_compatibility_version() -> String {
     "0.177.0".into()
@@ -672,6 +684,57 @@ mod tests {
     }
 
     #[test]
+    fn claude_models_follow_the_upstream_target_and_desktop_overrides() {
+        let mut cfg = config(&[
+            "opus-5.5",
+            "claude-sonnet-5",
+            "my-writing",
+            "sonnet-5",
+            "claude-opus-4-8",
+            "sonnet-4.6",
+            "claude-opus-5-5-preview",
+        ]);
+        cfg.providers.push(ProviderConfig {
+            provider_type: ProviderType::AnthropicMessages,
+            model_aliases: [
+                ("opus-5.5".into(), "vendor/Claude-Opus-5-5".into()),
+                ("my-writing".into(), "vendor/claude-sonnet-5".into()),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        let response = configured_models_response(&cfg);
+        let models = response["models"].as_array().unwrap();
+        for (i, model) in models.iter().take(6).enumerate() {
+            assert_eq!(model["comp_hash"], "codexhub-anthropic-summary-v1");
+            assert_eq!(model["context_window"], 372_000);
+            let opus = matches!(i, 0 | 4);
+            assert_eq!(
+                model["default_reasoning_level"],
+                if opus { "xhigh" } else { "medium" }
+            );
+            let efforts = model["supported_reasoning_levels"].as_array().unwrap();
+            assert_eq!(efforts.iter().any(|v| v["effort"] == "xhigh"), opus);
+        }
+        assert_eq!(models[6]["comp_hash"], "codexhub-dynamic-v1");
+        let settings = ContextSettings {
+            model_context_window: Some(128000),
+            enabled_reasoning_efforts: vec!["high".into(), "xhigh".into()],
+            ..Default::default()
+        };
+        let (desktop, _) = response_with_etag(&cfg, Some(&settings));
+        assert_eq!(desktop["models"][2]["context_window"], 128000);
+        assert_eq!(desktop["models"][2]["default_reasoning_level"], "high");
+        assert_eq!(
+            desktop["models"][2]["supported_reasoning_levels"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
     fn only_astra_63_exposes_persistent_and_keeps_normal_defaults() {
         let cfg = config(&[
             "openai/gpt-6.3-astra",
@@ -687,6 +750,11 @@ mod tests {
         let rows = response["models"].as_array().unwrap();
         let model = &rows[0];
         assert!(has_persistent(model));
+        assert!(
+            model["model_messages"]["persistent_instructions"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
         assert_eq!(model["default_reasoning_level"], "low");
         assert_eq!(model["minimal_client_version"], "0.177.0");
         assert_eq!(model["input_modalities"], json!(["text", "image", "audio"]));
@@ -704,6 +772,18 @@ mod tests {
             assert!(!has_persistent(m));
             assert!(m["model_messages"]["persistent_turn_budget"].is_null());
         }
+        for m in &rows[1..=2] {
+            assert!(m["model_messages"]["persistent_instructions"].is_null());
+            assert_eq!(m["minimal_client_version"], "0.166.0");
+            assert_eq!(m["comp_hash"], "3000");
+        }
+        let messages = |index: usize| &rows[index]["model_messages"];
+        assert_ne!(
+            messages(0)["instructions_template"],
+            messages(1)["instructions_template"]
+        );
+        assert!(messages(1)["approvals"].is_null());
+        assert!(messages(2)["approvals"].is_object());
         for (i, window) in [272_000, 272_000, 500_000, 500_000].into_iter().enumerate() {
             assert_eq!(rows[i]["context_window"], window);
             assert_eq!(rows[i]["max_context_window"], 872_000);
@@ -724,6 +804,8 @@ mod tests {
         assert!(has_persistent(&first(&cfg)));
         cfg.providers[0].provider_type = ProviderType::ChatCompletions;
         assert!(!has_persistent(&first(&cfg)));
+        assert!(first(&cfg)["model_messages"]["persistent_instructions"].is_null());
+        assert!(first(&cfg)["model_messages"]["persistent_turn_budget"].is_null());
         assert_ne!(before, configured_models_etag(&cfg));
         cfg.providers[0] = route.clone();
         cfg.providers.push(ProviderConfig {

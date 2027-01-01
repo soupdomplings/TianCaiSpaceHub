@@ -657,7 +657,7 @@ fn write_update_check_diagnostics(elapsed: std::time::Duration, error: &str) {
     );
 }
 
-fn update_error_details(error: &(dyn Error + 'static)) -> String {
+pub(super) fn update_error_details(error: &(dyn Error + 'static)) -> String {
     let mut parts = Vec::new();
     let mut source = Some(error);
     while let Some(error) = source {

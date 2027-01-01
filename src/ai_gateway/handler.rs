@@ -219,8 +219,14 @@ async fn handle_image_request(
             routing_now,
         ) {
             Ok(result) => result,
-            Err(error) => {
+            Err(mut error) => {
                 drop(routing);
+                if openai_images::is_managed(&headers) && error.code == "invalid_model" {
+                    error.message = openai_images::routing::missing_model_message(
+                        &gateway_config,
+                        &request_model,
+                    );
+                }
                 let log_context = request_logging_enabled
                     .then(|| {
                         insert_initial_image_log(
@@ -295,7 +301,10 @@ async fn handle_image_request(
     record_routing_outcome(&state, &route_id, outcome).await;
     match result {
         Ok(response) => response,
-        Err(error) => {
+        Err(mut error) => {
+            if openai_images::is_managed(&headers) {
+                openai_images::routing::explain_failure(&mut error, provider, endpoint);
+            }
             update_failed_log(&log_context, &error.message);
             error.into_response()
         }

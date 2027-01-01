@@ -5,6 +5,8 @@
 
 ## 当前行为
 
+V1.2.1 起，普通厂商[获取模型列表](../dynamic-codex-models.zh-CN.md#普通厂商获取模型v121)在候选地址上增加同址有限重试和 30 秒共用网络预算。路径判断只检查 URL 的 path，完整列表地址的查询参数保持不变。该重试仅适用于列表 GET，不改变下文对话和图像请求的补版本条件，也不会因独立列表请求成功而改写对话地址。
+
 V1.0.83 起，收到 HTTP 413 或在保留的错误体中识别到明确的请求过大提示时，[地址修正](../../src/ai_gateway/endpoint_repair.rs)直接返回原错误，不补 `/v1` 重发同一份请求。普通 Codex Responses 请求另附[上游超限处理建议](../ai-gateway-request-log-detail-patch.zh-CN.md#大请求与上游超限v1083)。其他可重放错误沿用以下规则。
 
 普通 API 渠道保存时只清理首尾空白和末尾 `/`，不再凭地址外形直接补 `/v1`。请求先使用用户填写的 Base URL，加上协议对应的 `/responses`、`/chat/completions` 或 `/messages`。例如填写 `https://example.invalid/proxy`，先请求 `/proxy/responses`；明确返回 HTTP 失败后，再尝试一次同源的 `/proxy/v1/responses`。

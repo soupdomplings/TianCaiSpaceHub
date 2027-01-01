@@ -990,7 +990,7 @@ fn config_update_enabled(service_enabled: bool, up_to_date: bool, saving: bool) 
 pub(super) enum CodexActionResult {
     LargeRequestCompaction(Result<bool, String>),
     ContextSettings(Result<crate::codex_app_config::ContextSettings, String>),
-    ImageModel(Result<Option<String>, String>),
+    ImageModel(Result<image_model::Saved, String>),
     Predictions(Result<predictions::Selection, String>),
     WebSocket(Result<bool, String>),
     Inject(Result<serde_json::Value, String>),

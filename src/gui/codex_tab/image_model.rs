@@ -1,6 +1,12 @@
 use super::*;
+use crate::ai_gateway::providers::openai_images::routing::SUNBURST;
 
-const PRESETS: [&str; 2] = ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"];
+const PRESETS: [&str; 2] = [SUNBURST, "gpt-image-2.6-flare"];
+
+pub(in crate::gui) struct Saved {
+    model: Option<String>,
+    missing_channel: bool,
+}
 
 #[derive(Default, PartialEq)]
 struct Candidates {
@@ -178,15 +184,10 @@ impl Picker {
         result.map(Some)
     }
 
-    pub(super) fn finish(
-        &self,
-        result: Result<Option<String>, String>,
-        frame: &Frame,
-        enabled: bool,
-    ) {
+    pub(super) fn finish(&self, result: Result<Saved, String>, frame: &Frame, enabled: bool) {
         match result {
-            Ok(model) => {
-                if let Some(id) = &model
+            Ok(saved) => {
+                if let Some(id) = &saved.model
                     && !self
                         .candidates
                         .borrow()
@@ -200,11 +201,17 @@ impl Picker {
                     drop(options);
                     self.rebuild();
                 }
-                self.saved.replace(model);
-                show_info(
-                    frame,
-                    tr(self.text, "已保存默认生图设置", "Image preference saved"),
-                );
+                self.saved.replace(saved.model);
+                let notice = if saved.missing_channel {
+                    tr(
+                        self.text,
+                        "已保存。暂无匹配的独立生图渠道。",
+                        "Saved. No active channel matches this Images model.",
+                    )
+                } else {
+                    tr(self.text, "已保存默认生图设置", "Image preference saved")
+                };
+                show_info(frame, notice);
             }
             Err(err) => show_error(frame, &err),
         }
@@ -254,32 +261,10 @@ pub(super) fn bind(
         thread::spawn(move || {
             let result = (|| {
                 let mut config = api.get_app_config()?;
-                let gw = &mut config.ai_gateway;
-                if gw.codex_image_model != expected {
-                    return Err(tr(
-                        text,
-                        "默认生图模型已在其他位置更改，请重新选择。",
-                        "The image preference changed elsewhere. Select the model again.",
-                    )
-                    .into());
-                }
-                if let Some(id) = model.as_deref()
-                    && !PRESETS.contains(&id)
-                    && !gw
-                        .providers
-                        .iter()
-                        .any(|p| p.enabled && p.is_client_model_source() && p.matches_model(id))
-                {
-                    return Err(tr(
-                        text,
-                        "已启用的渠道不再提供这个模型，请重新选择。",
-                        "Enabled channels no longer list this model. Select another model.",
-                    )
-                    .into());
-                }
-                gw.codex_image_model = model.clone();
+                let saved = prepare_save(&config.ai_gateway, expected, model, text)?;
+                config.ai_gateway.codex_image_model = saved.model.clone();
                 api.save_app_config(&config)?;
-                Ok(model)
+                Ok(saved)
             })();
             in_flight.store(false, Ordering::SeqCst);
             let _ = tx.send(crate::gui::GuiMessage::CodexAction(
@@ -290,10 +275,83 @@ pub(super) fn bind(
     });
 }
 
+fn prepare_save(
+    config: &AiGatewayConfig,
+    expected: Option<String>,
+    model: Option<String>,
+    text: GuiText,
+) -> Result<Saved, String> {
+    if config.codex_image_model != expected {
+        return Err(tr(
+            text,
+            "默认生图模型已在其他位置更改，请重新选择。",
+            "The image preference changed elsewhere. Select the model again.",
+        )
+        .into());
+    }
+    // Presets can still be used by a hosted tool on the chat channel.
+    let mut missing_channel = false;
+    if let Some(id) = model.as_deref() {
+        if PRESETS.contains(&id) {
+            missing_channel = !config
+                .providers
+                .iter()
+                .any(|p| p.enabled && !p.is_client_reserved() && p.matches_model(id));
+        } else if !config
+            .providers
+            .iter()
+            .any(|p| p.enabled && p.is_client_model_source() && p.matches_model(id))
+        {
+            return Err(tr(
+                text,
+                "已启用的渠道不再提供这个模型，请重新选择。",
+                "Enabled channels no longer list this model. Select another model.",
+            )
+            .into());
+        }
+    }
+    Ok(Saved {
+        model,
+        missing_channel,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ai_gateway::config::ProviderConfig;
+
+    #[test]
+    fn presets_remain_selectable_but_removed_aliases_and_stale_edits_do_not() {
+        let text = GuiText::new(Default::default());
+        let mut config = AiGatewayConfig {
+            codex_image_model: Some("  studio ".into()),
+            providers: vec![ProviderConfig {
+                enabled: false,
+                model_aliases: [
+                    ("studio".into(), "wire-image".into()),
+                    (SUNBURST.into(), "wire-image".into()),
+                ]
+                .into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let save = |cfg: &AiGatewayConfig, id: Option<&str>| {
+            prepare_save(cfg, Some("  studio ".into()), id.map(str::to_owned), text)
+        };
+        assert!(save(&config, Some(SUNBURST)).unwrap().missing_channel);
+        assert!(save(&config, Some("studio")).is_err());
+        assert!(!save(&config, None).unwrap().missing_channel);
+        config.providers[0].enabled = true;
+        assert!(!save(&config, Some(SUNBURST)).unwrap().missing_channel);
+        assert_eq!(
+            save(&config, Some("studio")).unwrap().model.as_deref(),
+            Some("studio")
+        );
+        config.codex_image_model = Some("studio".into());
+        assert!(save(&config, None).is_err());
+    }
 
     #[test]
     fn image_candidates_keep_public_ids_and_an_unavailable_saved_choice() {

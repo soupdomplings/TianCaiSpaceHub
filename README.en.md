@@ -2,9 +2,11 @@
 
 [中文说明](README.md)
 
-**V1.2.0** · [Downloads and release notes](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.2.0) · [Version record](docs/releases/v1.2.0.md)
+**V1.2.2** · [Downloads and release notes](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.2.2) · [Version record](docs/releases/v1.2.2.md)
 
-This release adds optional composer predictions for local ChatGPT / Codex conversations, including restoring a suggestion when you return. It also improves launch diagnostics, desktop settings, account loading and interrupted downloads.
+V1.2.2 improves model discovery, recognizes new Claude models, uses separate GPT model profiles and explains failures in image generation and editing.
+
+It also includes the optional ChatGPT / Codex predictions introduced in V1.2.0. Suggestions can return when you reopen a conversation. V1.2.0 also improved launch diagnostics, desktop settings, account loading and download recovery.
 
 ## Earlier versions
 

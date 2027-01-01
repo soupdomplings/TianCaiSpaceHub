@@ -11,6 +11,11 @@ fn parse(data: &str) -> Value {
 }
 
 static CODING: LazyLock<Value> = LazyLock::new(|| parse(include_str!("coding.json")));
+// Generated from the pinned OpenAI Codex catalog by scripts/check-codex-models.py.
+// Keep model-owned instructions and policies together with that model's wire fields.
+static SOL_62: LazyLock<Value> = LazyLock::new(|| parse(include_str!("gpt-6.2-sol.json")));
+static ASTRA_62: LazyLock<Value> = LazyLock::new(|| parse(include_str!("gpt-6.2-astra.json")));
+static ASTRA_63: LazyLock<Value> = LazyLock::new(|| parse(include_str!("gpt-6.3-astra.json")));
 static LITE: LazyLock<Value> = LazyLock::new(|| parse(include_str!("lite.json")));
 static RESPONSES: LazyLock<Value> = LazyLock::new(|| parse(include_str!("responses.json")));
 static DEEPSEEK: LazyLock<Value> = LazyLock::new(|| parse(include_str!("deepseek.json")));
@@ -26,44 +31,12 @@ pub(super) fn is_persistent_model(id: &str) -> bool {
     leaf(id).eq_ignore_ascii_case("gpt-6.3-astra")
 }
 
-fn coding(id: &str, persistent: bool) -> Value {
+fn coding(id: &str) -> Value {
     let mut model = CODING.clone();
-    if matches!(id, "gpt-6.1-sol" | "gpt-6.1-terra" | "gpt-6.2-sol") {
+    if matches!(id, "gpt-6.1-sol" | "gpt-6.1-terra") {
         model["context_window"] = json!(500_000);
     }
-    if matches!(id, "gpt-6.2-sol" | "gpt-6.2-astra" | "gpt-6.3-astra") {
-        model["minimal_client_version"] = json!(if is_persistent_model(id) {
-            "0.177.0"
-        } else {
-            "0.166.0"
-        });
-        if is_persistent_model(id) {
-            model["input_modalities"] = json!(["text", "image", "audio"]);
-        }
-        model["experimental_supported_tools"] = json!([
-            "request_user_input_async",
-            "send_message_to_user_async",
-            "clock",
-            "literature_search_query",
-            "multi_agent_v2_in_code_mode"
-        ]);
-    }
-    if is_persistent_model(id) && persistent {
-        model["supported_reasoning_levels"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({
-                "effort": "persistent", "description": "Keep working on long-running tasks"
-            }));
-        // Let the client supply its current mode instructions, not a stale prompt.
-        model["model_messages"]["persistent_instructions"] = Value::Null;
-        model["model_messages"]["persistent_turn_budget"] = json!({
-            "instructions": "Use the time available to complete and verify the requested work. Check the clock during long tasks and respect the deadline.",
-            "deadline_template": "Task deadline: {{ deadline }}.",
-            "budget_seconds": 86400,
-            "refresh_interval_seconds": 43200
-        });
-    }
+
     if matches!(id, "gpt-6-luna" | "gpt-6-sol") {
         model["minimal_client_version"] = json!("0.155.0");
         model["default_reasoning_level"] = json!("medium");
@@ -100,10 +73,21 @@ pub(super) fn descriptor(
     desktop_defaults: bool,
 ) -> Value {
     let key = leaf(preset.unwrap_or(upstream)).to_ascii_lowercase();
-    let id = key.as_str();
+    let id = super::claude_alias(&key).unwrap_or(key.as_str());
     match id {
-        "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.1-terra" | "gpt-6-sol" | "gpt-6-luna"
-        | "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.3-astra" => coding(id, persistent),
+        "gpt-6.2-sol" => SOL_62.clone(),
+        "gpt-6.2-astra" => ASTRA_62.clone(),
+        "gpt-6.3-astra" => {
+            let mut model = ASTRA_63.clone();
+            if !persistent {
+                remove_effort(&mut model, "persistent");
+                let messages = model["model_messages"].as_object_mut().unwrap();
+                messages.remove("persistent_turn_budget");
+                messages.insert("persistent_instructions".into(), Value::Null);
+            }
+            model
+        }
+        "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.1-terra" | "gpt-6-sol" | "gpt-6-luna" => coding(id),
         "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna" => {
             let mut model = LITE.clone();
             if id != "gpt-5.6-sol" {
@@ -126,7 +110,7 @@ pub(super) fn descriptor(
         }
         "grok-4.6" => GROK.clone(),
         "kimi-k3" => KIMI.clone(),
-        "glm-5.3" | "glm-5.3-flash" | "opus-4.8" | "sonnet-4.6" => {
+        "glm-5.3" | "glm-5.3-flash" | "opus-4.8" | "sonnet-4.6" | "opus-5.5" | "sonnet-5" => {
             let mut model = MESSAGES.clone();
             if id.starts_with("glm-") {
                 model["default_reasoning_level"] = json!("high");

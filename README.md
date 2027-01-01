@@ -1,8 +1,10 @@
 # TianCaiSpaceHub
 
-**V1.2.0** · [下载与更新说明](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.2.0) · [版本记录](docs/releases/v1.2.0.md) · [文档目录](docs/README.md)
+**V1.2.2** · [下载与更新说明](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.2.2) · [版本记录](docs/releases/v1.2.2.md) · [文档目录](docs/README.md)
 
-本版新增可选的 [ChatGPT / Codex 预测消息](docs/customizations/codex-predictions.md)，支持切回会话恢复建议。增强启动支持自动复检，优化接入设置、小分队切页和下载中断后的重试。
+V1.2.2 改进[厂商模型列表获取和 Claude、GPT 型号适配](docs/dynamic-codex-models.zh-CN.md)，并在[独立生图与改图失败](docs/ai-gateway-image-generation-5.5-5.6.zh-CN.md)时提示排查方向。
+
+本版也包含 V1.2.0 的[可选预测消息](docs/customizations/codex-predictions.md)、增强启动自动复检、接入设置与小分队加载改进，以及下载重试和续传。切回会话时可恢复已有建议。
 
 ## 早期版本记录
 

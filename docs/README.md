@@ -1,5 +1,9 @@
 # TianCaiSpaceHub 文档总入口
 
+[V1.2.2 版本记录与验证](releases/v1.2.2.md) · [本次更新与 V1.2.0 回顾](../RELEASE_NOTES.md) · [四批改动怎么验收](upstream-v0.4.32-integration.md#四批验收入口) · [默认生图模型与失败提示](ai-gateway-image-generation-5.5-5.6.zh-CN.md#生图匹配与验收v122) · [请求日志](ai-gateway-request-log-detail-patch.zh-CN.md)
+
+[V1.2.1 本地测试批次](releases/v1.2.1.md) · [普通渠道获取模型](dynamic-codex-models.zh-CN.md#普通厂商获取模型v121) · [Claude 与 GPT 协议](dynamic-codex-models.zh-CN.md#claude-与-gpt-分型号能力v121) · [上游对照与取舍](upstream-v0.4.32-integration.md)
+
 [V1.2.0 正式版下载](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.2.0) · [发布与校验记录](releases/v1.2.0.md#正式发布) · [预测消息](customizations/codex-predictions.md) · [增强启动](customizations/codex-startup-repair.md#增强启动) · [交付与更新](customizations/desktop-and-packaging.md)
 
 [V1.1.22 · 切回会话恢复原预测](customizations/codex-predictions.md#切回会话) · [原生查询与 Hub 生成的分工](customizations/codex-predictions.md#哪些逻辑由客户端提供) · [Windows 测试交付](releases/v1.1.22.md)
@@ -397,7 +401,8 @@
 | [品牌、桌面与交付](customizations/desktop-and-packaging.md) | 产品与程序统一 TianCaiSpaceHub，配置/升级身份兼容；v0.4.30-5：系统关机放行、普通 × 隐藏托盘，Windows MSI 完整交互成功页提供“打开”和“完成”。Windows EXE 编译与静态核对通过，关机/安装待验收、包由 Actions 生成 |
 | [v0.4.28 整合](upstream-v0.4.28-integration.md) | 历史上游整合记录 |
 | [v0.4.29 整合](upstream-v0.4.29-integration.md) | 历史上游整合记录 |
-| [v0.4.30 整合](upstream-v0.4.30-integration.md) | 当前上游基线、12 项二开保留矩阵、冲突取舍和验收边界 |
+| [v0.4.30 整合](upstream-v0.4.30-integration.md) | 上次完整上游基线、12 项二开保留矩阵、冲突取舍和验收边界 |
+| [v0.4.31 / v0.4.32 选择性整合](upstream-v0.4.32-integration.md) | 普通渠道发现、Claude 识别与 OpenAI 官方协议快照及本地保留项 |
 
 ## 通用架构与配置
 
