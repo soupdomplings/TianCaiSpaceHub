@@ -1,6 +1,6 @@
 # 二开功能总表
 
-[V1.2.2 版本记录](../releases/v1.2.2.md) · TC-001 / 006 / 008 / 015。整合 V1.2.1 厂商目录获取、Claude 新型号与 GPT 分型号配置。[默认生图模型](../ai-gateway-image-generation-5.5-5.6.zh-CN.md#生图匹配与验收v122)保留单行选择，预设缺少渠道时提醒。独立生图报错区分配置、权限、接口与网络问题，旧型号无匹配时按条件建议手动选择 Sunburst。
+[V1.2.2](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.2.2) 已正式发布。[发布与校验记录](../releases/v1.2.2.md#正式发布) · TC-001 / 006 / 008 / 015。整合 V1.2.1 厂商目录获取、Claude 新型号与 GPT 分型号配置。[默认生图模型](../ai-gateway-image-generation-5.5-5.6.zh-CN.md#生图匹配与验收v122)保留单行选择，预设缺少渠道时提醒。独立生图报错区分配置、权限、接口与网络问题，旧型号无匹配时按条件建议手动选择 Sunburst。
 
 [V1.2.1 本地测试批次](../releases/v1.2.1.md) · TC-006 / 008 / 015。[普通厂商获取模型](../dynamic-codex-models.zh-CN.md#普通厂商获取模型v121)保留独立地址查询参数、限时重试并脱敏；Claude 新旧型号共存，GPT-6.2 / 6.3 使用分型号协议与指令。[上游选取和兼容边界](../upstream-v0.4.32-integration.md)。未正式发布。
 

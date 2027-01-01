@@ -1,6 +1,6 @@
 # TianCaiSpaceHub 文档总入口
 
-[V1.2.2 版本记录与验证](releases/v1.2.2.md) · [本次更新与 V1.2.0 回顾](../RELEASE_NOTES.md) · [四批改动怎么验收](upstream-v0.4.32-integration.md#四批验收入口) · [默认生图模型与失败提示](ai-gateway-image-generation-5.5-5.6.zh-CN.md#生图匹配与验收v122) · [请求日志](ai-gateway-request-log-detail-patch.zh-CN.md)
+[V1.2.2 正式版下载](https://github.com/soupdomplings/TianCaiSpaceHub/releases/tag/v1.2.2) · [发布与校验记录](releases/v1.2.2.md#正式发布) · [本次更新与 V1.2.0 回顾](../RELEASE_NOTES.md) · [四批改动怎么验收](upstream-v0.4.32-integration.md#四批验收入口) · [默认生图模型与失败提示](ai-gateway-image-generation-5.5-5.6.zh-CN.md#生图匹配与验收v122) · [请求日志](ai-gateway-request-log-detail-patch.zh-CN.md)
 
 [V1.2.1 本地测试批次](releases/v1.2.1.md) · [普通渠道获取模型](dynamic-codex-models.zh-CN.md#普通厂商获取模型v121) · [Claude 与 GPT 协议](dynamic-codex-models.zh-CN.md#claude-与-gpt-分型号能力v121) · [上游对照与取舍](upstream-v0.4.32-integration.md)
 

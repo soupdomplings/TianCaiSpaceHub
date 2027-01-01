@@ -25,3 +25,16 @@
 - 重新整理接入设置、模型列表、远程连接和工具页面。编辑模型时会保留草稿，同名厂商提示和操作反馈更清晰。
 - 天才小分队优先显示余额和密钥列表，组织工作台切页时可以复用近期结果，点击「刷新」即可获取最新数据。
 - Hub 更新中断后可以直接重试。客户端管理重新下载同一安装包时，符合条件的下载可从断点继续。
+
+## 下载安装
+
+| 系统 | v1.2.2 下载 |
+| --- | --- |
+| Windows x64 | [MSI 安装版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.2.2/TianCaiSpaceHub-v1.2.2-windows-x64.msi) · [ZIP 便携版](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.2.2/TianCaiSpaceHub-v1.2.2-windows-x64.zip) |
+| macOS（Apple 芯片与 Intel） | [通用 DMG](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.2.2/TianCaiSpaceHub-v1.2.2-macos-universal.dmg) |
+| 银河麒麟桌面 V10（试用） | [amd64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.2.2/TianCaiSpaceHub-1.2.2-Kylin-V10-amd64.deb) · [arm64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.2.2/TianCaiSpaceHub-1.2.2-Kylin-V10-arm64.deb) |
+| 统信桌面 UOS V20（试用） | [amd64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.2.2/TianCaiSpaceHub-1.2.2-UOS-V20-amd64.deb) · [arm64](https://github.com/soupdomplings/TianCaiSpaceHub/releases/download/v1.2.2/TianCaiSpaceHub-1.2.2-UOS-V20-arm64.deb) |
+
+Windows 和 macOS 用户可在 Hub「帮助 → 版本与维护 → 检查更新」获取新版。升级后请完全退出 ChatGPT / Codex，再从 Hub 增强启动。
+
+银河麒麟 V10 和统信 UOS V20 用户可运行 `dpkg --print-architecture` 查看架构，选择对应的 DEB。配套 SHA-256 校验文件位于下方 Assets。[选包和安装说明](https://github.com/soupdomplings/TianCaiSpaceHub/blob/v1.2.2/docs/customizations/kylin-uos.md)
